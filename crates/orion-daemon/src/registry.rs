@@ -4400,10 +4400,7 @@ fn agent_spawn_command_with(
     } else if harness.system.prepend_to_first_prompt {
         let mut first = Vec::new();
         if guidance {
-            first.push(CLAUDE_WORKTREE_GUIDANCE.to_string());
-            first.push(crate::sibling::CLAUDE_SPAWN_GUIDANCE.to_string());
-            first.push(crate::open_files::CLAUDE_OPEN_GUIDANCE.to_string());
-            first.push(crate::agent_run::CLAUDE_RUN_GUIDANCE.to_string());
+            first.extend(claude_guidance().map(str::to_string));
         }
         if let Some(prompt) = additional_system_prompt {
             first.push(prompt.to_string());
@@ -4464,8 +4461,20 @@ fn launch_system_prompt(
     }
 }
 
-/// One system-prompt flag carrying orion's guidance (worktree, spawn,
-/// then open) and whatever else the launch adds (the PR scope).
+/// orion's guidance, in the order it rides: worktree, spawn, open, run,
+/// then the plan's glance.
+fn claude_guidance() -> [&'static str; 5] {
+    [
+        CLAUDE_WORKTREE_GUIDANCE,
+        crate::sibling::CLAUDE_SPAWN_GUIDANCE,
+        crate::open_files::CLAUDE_OPEN_GUIDANCE,
+        crate::agent_run::CLAUDE_RUN_GUIDANCE,
+        crate::plan_glance::CLAUDE_PLAN_GUIDANCE,
+    ]
+}
+
+/// One system-prompt flag carrying orion's guidance ([`claude_guidance`])
+/// and whatever else the launch adds (the PR scope).
 fn push_system_prompt(
     args: &mut Vec<String>,
     flag: &str,
@@ -4474,10 +4483,7 @@ fn push_system_prompt(
 ) {
     let mut system_prompt = Vec::new();
     if guidance {
-        system_prompt.push(CLAUDE_WORKTREE_GUIDANCE);
-        system_prompt.push(crate::sibling::CLAUDE_SPAWN_GUIDANCE);
-        system_prompt.push(crate::open_files::CLAUDE_OPEN_GUIDANCE);
-        system_prompt.push(crate::agent_run::CLAUDE_RUN_GUIDANCE);
+        system_prompt.extend(claude_guidance());
     }
     if let Some(prompt) = additional {
         system_prompt.push(prompt);
@@ -4902,16 +4908,7 @@ pub(crate) mod tests {
     fn guided(flag: &str, args: &[&str]) -> Vec<String> {
         args.iter()
             .map(|s| s.to_string())
-            .chain([
-                flag.to_string(),
-                [
-                    CLAUDE_WORKTREE_GUIDANCE,
-                    crate::sibling::CLAUDE_SPAWN_GUIDANCE,
-                    crate::open_files::CLAUDE_OPEN_GUIDANCE,
-                    crate::agent_run::CLAUDE_RUN_GUIDANCE,
-                ]
-                .join("\n\n"),
-            ])
+            .chain([flag.to_string(), claude_guidance().join("\n\n")])
             .collect()
     }
 
@@ -5608,6 +5605,7 @@ pub(crate) mod tests {
         assert!(prompts[0].contains(CLAUDE_WORKTREE_GUIDANCE));
         assert!(prompts[0].contains(crate::sibling::CLAUDE_SPAWN_GUIDANCE));
         assert!(prompts[0].contains(crate::open_files::CLAUDE_OPEN_GUIDANCE));
+        assert!(prompts[0].contains(crate::plan_glance::CLAUDE_PLAN_GUIDANCE));
         assert!(prompts[0].contains("All work in this session must be scoped"));
         assert!(prompts[0].contains(pr_url));
         assert!(prompts[0].contains("/w/orion-worktrees/fix"));

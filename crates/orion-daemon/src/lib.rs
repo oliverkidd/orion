@@ -18,6 +18,7 @@ mod macos;
 pub mod metrics;
 pub mod open_files;
 pub mod phone;
+pub mod plan_glance;
 pub mod power;
 pub mod pr_scope;
 pub mod prompt_history;

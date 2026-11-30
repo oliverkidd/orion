@@ -23,7 +23,11 @@
 //!     answer…`, and `or reply in this thread` under them;
 //!   - a multi-select question, or several in one ask: every question in
 //!     bold with its options listed dim under it, and one `Answer…`;
-//!   - a plan: `Approve` and `Suggest changes…`;
+//!   - a plan: in place of the response, the plan at a glance — its
+//!     title and `## At a glance` section, which orion's guidance asks
+//!     every plan to open with (`plan_glance`), else its opening — then
+//!     `Approve` and `Suggest changes…`; the whole plan, and the
+//!     response before it, go in the thread;
 //!   - a permission prompt: `Yes` and `Type an answer…`;
 //!   - and on any of them from a session the bug fixer or the feature
 //!     builder started, `Not for orion: back to Triage` and `…:
@@ -144,6 +148,15 @@ pub const DM_WORDS_NOT_SENT: &str =
 const NOTHING_PICKED: &str = "Pick one, or write your own below";
 /// The line under a question's buttons.
 const REPLY_HERE: &str = "or reply in this thread";
+/// The line under a plan's glance.
+pub const FULL_PLAN_BELOW: &str = "Full plan in the thread ↓";
+/// The line under the opening of a plan written without a glance.
+pub const NO_GLANCE: &str =
+    "This plan has no “At a glance”: its opening is above, the full plan in the thread ↓";
+/// What the thread's copy of a plan starts with.
+const FULL_PLAN: &str = "*The full plan*";
+/// What the thread's copy of the response before a plan starts with.
+const IT_ALSO_SAID: &str = "*Before the plan, it said*";
 
 /// How long after an answer goes into a dialog the session is looked at
 /// again, to see that it took ([`DIDNT_TAKE`]); `ORION_PHONE_ANSWER_CHECK_MS`
@@ -285,6 +298,8 @@ pub fn build(ask: &Ask) -> Built {
         .said
         .map(|said| split(&mrkdwn(said)))
         .unwrap_or_default();
+    // What goes in the thread after anything past the block cap.
+    let mut thread: Vec<String> = Vec::new();
     let type_an_answer = || button("Type an answer…", ACTION_TYPE, "type");
     let closing = match ask.reason {
         // One tap where one tap will do.
@@ -332,12 +347,21 @@ pub fn build(ask: &Ask) -> Built {
                 },
             }
         }
+        // The plan at a glance; the whole of it, and what was said
+        // before it, in the thread.
         Some(WaitReason::Plan { plan }) => {
-            body.extend(split(&mrkdwn(plan)));
+            let at = crate::plan_glance::glance(plan);
+            let said = std::mem::take(&mut body);
+            body = glance_section(&at);
+            thread = with_label(FULL_PLAN, split(&mrkdwn(plan)));
+            thread.extend(with_label(IT_ALSO_SAID, said));
             let mut approve = button("Approve", ACTION_APPROVE, "approve");
             approve["style"] = "primary".into();
             Closing {
-                blocks: vec![section("*Approve this plan?*".into())],
+                blocks: vec![
+                    context(if at.found { FULL_PLAN_BELOW } else { NO_GLANCE }),
+                    section("*Approve this plan?*".into()),
+                ],
                 buttons: Some(vec![
                     approve,
                     button("Suggest changes…", ACTION_STEER, "steer"),
@@ -388,10 +412,11 @@ pub fn build(ask: &Ask) -> Built {
         + usize::from(closing.buttons.is_some())
         + usize::from(closing.reply_here);
     let room = MAX_BLOCKS - head.len() - tail;
-    let overflow = match body.len() > room {
+    let mut overflow = match body.len() > room {
         true => body.split_off(room),
         false => Vec::new(),
     };
+    overflow.extend(thread);
     head.extend(body.into_iter().map(section));
     head.extend(closing.blocks);
     if let Some(buttons) = closing.buttons {
@@ -407,6 +432,30 @@ pub fn build(ask: &Ask) -> Built {
         blocks: head,
         overflow,
     }
+}
+
+/// A plan's title and glance as one section, cut to it with `…` when
+/// the glance runs past one: the thread has the rest.
+fn glance_section(at: &crate::plan_glance::Glance) -> Vec<String> {
+    let text = match &at.title {
+        Some(title) => format!("# {title}\n\n{}", at.body),
+        None => at.body.clone(),
+    };
+    let mut pieces = split(&mrkdwn(&text));
+    if pieces.len() > 1 {
+        pieces.truncate(1);
+        pieces[0].push('…');
+    }
+    pieces
+}
+
+/// `pieces` with `label` above the first, as their own thread messages;
+/// none when there are none.
+fn with_label(label: &str, mut pieces: Vec<String>) -> Vec<String> {
+    if let Some(first) = pieces.first_mut() {
+        *first = format!("{label}\n\n{first}");
+    }
+    pieces
 }
 
 /// A lone single-select question: a button per option answers it.
@@ -684,21 +733,46 @@ pub(crate) fn escape(text: &str) -> String {
 }
 
 /// Claude's Markdown as Slack's mrkdwn, near enough: escaped, `**bold**`
-/// as `*bold*`, and a `#` heading as a bold line. Code blocks and lists
-/// read the same in both.
+/// as `*bold*`, a `#` heading as a bold line, and a `-` or `*` list item
+/// as a `•` bullet — one indented [`NESTED_FROM`] spaces or more as a `◦`
+/// under it, since Slack draws neither from Markdown. Inside a fenced
+/// code block every line stays as written.
 pub fn mrkdwn(text: &str) -> String {
+    let mut fenced = false;
     escape(text)
         .lines()
         .map(|line| {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                return line.to_string();
+            }
+            if fenced {
+                return line.to_string();
+            }
             let trimmed = line.trim_start_matches('#');
             let line = match trimmed.len() < line.len() && trimmed.starts_with(' ') {
                 true => format!("**{}**", trimmed.trim()),
-                false => line.to_string(),
+                false => bullet(line),
             };
             line.replace("**", "*")
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// How far a list item is indented to sit under the one above it.
+const NESTED_FROM: usize = 2;
+
+/// A Markdown list item (`- x`, `* x`) as Slack's `• x`, or `    ◦ x`
+/// when it is nested; any other line as it is. `**bold**` is no item.
+fn bullet(line: &str) -> String {
+    let item = line.trim_start();
+    let indent = line.len() - item.len();
+    match item.strip_prefix("- ").or_else(|| item.strip_prefix("* ")) {
+        Some(rest) if indent >= NESTED_FROM => format!("    ◦ {rest}"),
+        Some(rest) => format!("• {rest}"),
+        None => line.to_string(),
+    }
 }
 
 /// `text` in pieces of at most [`SECTION`] characters, each cut at
@@ -1843,21 +1917,54 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_shows_whole_with_approve_and_suggest_changes() {
-        let plan = WaitReason::Plan {
-            plan: "1. Back up\n2. Migrate".into(),
-        };
-        let built = build(&ask(None, Some(&plan)));
+    fn a_plan_shows_at_a_glance_with_the_whole_in_the_thread() {
+        let text = "# Dock the legend left\n\n## At a glance\n\n**Solves:** it can't.\n\n\
+                    ## Build steps\n\n1. Back up\n2. Migrate";
+        let plan = WaitReason::Plan { plan: text.into() };
+        let built = build(&ask(Some("I read the **code**."), Some(&plan)));
         assert_eq!(
             texts(&built.blocks)[2..],
             [
-                "1. Back up\n2. Migrate",
+                "*Dock the legend left*\n\n*Solves:* it can't.",
+                FULL_PLAN_BELOW,
                 "*Approve this plan?*",
                 "[Approve|Suggest changes…]"
             ]
         );
-        assert_eq!(built.blocks[4]["elements"][0]["style"], "primary");
-        assert_eq!(built.blocks[4]["elements"][1]["action_id"], "orion_steer");
+        assert_eq!(built.blocks[5]["elements"][0]["style"], "primary");
+        assert_eq!(built.blocks[5]["elements"][1]["action_id"], "orion_steer");
+        assert_eq!(
+            built.overflow,
+            [
+                format!("{FULL_PLAN}\n\n{}", mrkdwn(text)),
+                format!("{IT_ALSO_SAID}\n\nI read the *code*."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plan_without_a_glance_shows_its_opening_and_says_so() {
+        let text = format!("# Title\n\n{}", "a line of words\n".repeat(200));
+        let plan = WaitReason::Plan { plan: text.clone() };
+        let built = build(&ask(None, Some(&plan)));
+        let shown = texts(&built.blocks);
+        assert!(shown[2].starts_with("*Title*\n\na line of words"));
+        assert!(shown[2].ends_with("words…"));
+        assert!(shown[2].chars().count() < 1000);
+        assert_eq!(shown[3], NO_GLANCE);
+        assert!(built.overflow[0].starts_with(FULL_PLAN));
+        assert_eq!(built.overflow.len(), split(&mrkdwn(&text)).len());
+    }
+
+    #[test]
+    fn a_glance_past_one_section_is_cut_to_it() {
+        let text = format!("## At a glance\n\n{}", "word ".repeat(SECTION));
+        let plan = WaitReason::Plan { plan: text };
+        let built = build(&ask(None, Some(&plan)));
+        let shown = texts(&built.blocks);
+        assert!(shown[2].ends_with('…'));
+        assert!(shown[2].chars().count() <= SECTION + 1);
+        assert_eq!(shown[3], FULL_PLAN_BELOW);
     }
 
     #[test]
@@ -1892,6 +1999,24 @@ mod tests {
         assert_eq!(pieces[0].len(), SECTION - 2);
         assert_eq!(pieces[1], "&amp;tail");
         assert_eq!(mrkdwn("a < b && c"), "a &lt; b &amp;&amp; c");
+    }
+
+    #[test]
+    fn list_items_become_bullets_and_nest_under_them() {
+        let text = "**How**\n- `engine.ts`: carve\n  - nested\n* star\n*italic* line\n1. kept";
+        assert_eq!(
+            mrkdwn(text),
+            "*How*\n• `engine.ts`: carve\n    ◦ nested\n• star\n*italic* line\n1. kept"
+        );
+    }
+
+    #[test]
+    fn a_code_fence_is_left_as_written() {
+        let text = "- out\n```\n- in\n# not a heading\n**raw**\n```\n# Back";
+        assert_eq!(
+            mrkdwn(text),
+            "• out\n```\n- in\n# not a heading\n**raw**\n```\n*Back*"
+        );
     }
 
     #[test]

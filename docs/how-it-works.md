@@ -350,7 +350,11 @@
   continued in the thread past Slack's 50 blocks), then what it waits on. One single-select question
   is in bold with a button per option, `Type an answer…` and `or reply in this thread` under them. A
   multi-select question, or several in one ask, lists every question in bold with its options dim
-  under it, and one `Answer…`. A plan has `Approve` and `Suggest changes…`; a permission prompt
+  under it, and one `Answer…`. A plan shows at a glance instead of the response: its title and its `## At a glance` section — `Solves:`
+  in one line, then short bullets under `Before → after`, `How` and `Your calls` — which orion's appended
+  system prompt asks every Claude plan to open with (else its opening, cut near 900 characters); then
+  `Approve` and `Suggest changes…`, the whole plan and the response before it in the thread. Markdown list
+  items reach Slack as `•` bullets, nested ones as `◦`; a permission prompt
   `Yes` and `Type an answer…`. A button answers through the same keys an answer from orion types.
   `Type an answer…`, `Suggest changes…` and `Answer…` open a Slack modal: a text box, or for
   `Answer…` radio buttons or checkboxes per question, each with an optional "Or in your own words"

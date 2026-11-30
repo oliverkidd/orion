@@ -18,6 +18,7 @@ orion's launch prompt is the owner's standing agreement: committing, pushing and
 ## 3. Plan
 
 - Write the plan and wait for approval: every plan goes to the owner.
+- Open it with orion's `## At a glance` section: **Solves:** in one line, then short bullets under **Before → after** (for users), **How** (one area of existing code each) and **Your calls**. The owner reads that on their phone; the detail goes below it.
 - Say which files and areas change, what is reused, and anything that goes against a recorded rule.
 - For a bug with related tickets: say whether they look like one cause, and if they do, offer "fix the pattern" next to "fix this bug".
 - Large work: split it into phases, each one a pull request that stands on its own, or propose a multi-agent workflow.
