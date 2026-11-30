@@ -1,0 +1,19 @@
+.orion/decisions/harvested/checked.jsonl
+  s_5d5f7c6e64f299::t_f22ce6bd21a1f2 1-2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5842dd9aff0007bfddac8464a4faeb1f55807036",
+  "prompts": {},
+  "sessions": {
+    "s_5d5f7c6e64f299": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e39f0de8-1225-4ec7-a644-90f8daa13928",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
