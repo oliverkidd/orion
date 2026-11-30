@@ -6,6 +6,12 @@
 //! as it opens and again as anything under it changes, so the keys and
 //! the draw read the same list. Laying a column out is [`Board::slots`]'
 //! and [`Board::column_layout`]'s; drawing it is [`draw`]'s.
+//!
+//! The right column's lower section is the CALENDAR, not cards: this
+//! week's meetings one day at a time (`Tab` / `⇧Tab`, or a click on a day),
+//! one line each, the selected one with its keys under it — `space` picks
+//! it for meeting takeaways, `a` always reads its series, Enter places
+//! its takeaways ([`super::meetings::calendar`]).
 
 use chrono::Utc;
 use ratatui::layout::Rect;
@@ -30,11 +36,18 @@ pub mod keys {
     pub const DONE: Key = Key::new(&["cmd+d", "ctrl+d"], "done");
     pub const SNOOZE: Key = Key::new(&["cmd+z", "ctrl+z"], "snooze 1h");
     pub const BACK: Key = crate::nav::CLOSE.doing("back to the grid");
+    /// The CALENDAR's.
+    pub const DAY: Key = crate::nav::PANELS.doing("day");
+    pub const PICK: Key = Key::new(&["space"], "pick for takeaways");
+    pub const ALWAYS: Key = Key::new(&["a"], "always read the series");
+    pub const OPEN: Key = Key::new(&["enter"], "place takeaways");
 
     #[cfg(test)]
     #[test]
     fn every_board_key_parses() {
-        for key in [COLUMN, ITEM, JUMP, DONE, SNOOZE, BACK] {
+        for key in [
+            COLUMN, ITEM, JUMP, DONE, SNOOZE, BACK, DAY, PICK, ALWAYS, OPEN,
+        ] {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }
@@ -45,6 +58,8 @@ pub const SEARCH: &str = "type to jump to any project, session, PR, issue or mes
 
 /// A section's heading and the blank row under it.
 const HEAD: u16 = 2;
+/// The line under the CALENDAR's selected meeting that spells its keys.
+const KEYS_LINE: u16 = 1;
 /// A card: its two lines and the blank row after it.
 const CARD: u16 = 3;
 /// The blank row between two sections of a column.
@@ -57,6 +72,8 @@ pub enum Slot {
     Card(usize),
     /// A folded section's `+N more  →`: → or Enter unfolds it.
     More(Section),
+    /// A CALENDAR meeting, by its index in the shown day's rows.
+    Meeting(usize),
 }
 
 /// One section as a column lays it out.
@@ -66,7 +83,8 @@ pub struct Laid {
     /// Rows from the top of the column.
     pub top: u16,
     pub height: u16,
-    /// Its cards that are drawn, by index into [`Board::cards`]: every
+    /// Its cards that are drawn, by index into [`Board::cards`] — for the
+    /// CALENDAR, its meetings, by index into the shown day's rows: every
     /// one when unfolded, which the draw then windows.
     pub cards: Vec<usize>,
     /// How many are folded into `+N more`.
@@ -90,6 +108,15 @@ pub struct Board {
     pub hits: Vec<(Rect, usize, usize)>,
     /// The REPLY PANEL over the right two columns, while `r` has it up.
     pub reply: Option<super::reply::Panel>,
+    /// The CALENDAR's days (`meetings::calendar`).
+    pub calendar: Vec<super::meetings::CalDay>,
+    /// The day it shows, an index into `calendar`.
+    pub day: usize,
+    /// A day was chosen since the board opened: a refresh keeps it,
+    /// else it is today's.
+    day_chosen: bool,
+    /// Where each day's tab was drawn, for the pointer.
+    pub day_hits: Vec<(Rect, usize)>,
 }
 
 /// The rows a section of `n` cards needs to show them all.
@@ -97,12 +124,17 @@ fn needs(n: usize) -> u16 {
     HEAD + if n == 0 { 1 } else { n as u16 * CARD - 1 }
 }
 
-/// How `height` rows are shared by a column's two sections of `a` and `b`
-/// cards: each its need while both fit, else the smaller its need and the
-/// larger the rest, else half each.
-fn split(height: u16, a: usize, b: usize) -> (u16, u16) {
+/// The rows the CALENDAR needs for a day of `n` meetings: one each, and
+/// the selected one's keys.
+fn calendar_needs(n: usize) -> u16 {
+    HEAD + n.max(1) as u16 + KEYS_LINE
+}
+
+/// How `height` rows are shared by a column's two sections needing
+/// `need_a` and `need_b`: each its need while both fit, else the smaller
+/// its need and the larger the rest, else half each.
+fn split(height: u16, need_a: u16, need_b: u16) -> (u16, u16) {
     let avail = height.saturating_sub(GAP);
-    let (need_a, need_b) = (needs(a), needs(b));
     let top = if need_a + need_b <= avail || need_a <= avail / 2 {
         need_a.min(avail)
     } else if need_b <= avail - avail / 2 {
@@ -139,6 +171,60 @@ impl Board {
             .collect()
     }
 
+    /// Take a fresh CALENDAR, on the day chosen, else today's.
+    pub fn set_calendar(&mut self, days: Vec<super::meetings::CalDay>) {
+        if !self.day_chosen {
+            self.day = days.iter().position(|d| d.today).unwrap_or(0);
+        }
+        self.day = self.day.min(days.len().saturating_sub(1));
+        // The cursor stays on its meeting when meetings come and go.
+        let on = self.selected_meeting_in(2).map(|r| r.id.clone());
+        self.calendar = days;
+        let slots = self.slots(2);
+        let found = on.and_then(|id| {
+            slots.iter().position(
+                |s| matches!(s, Slot::Meeting(i) if self.day_rows().get(*i).is_some_and(|r| r.id == id)),
+            )
+        });
+        self.rows[2] = found.unwrap_or(self.rows[2].min(slots.len().saturating_sub(1)));
+    }
+
+    /// The meetings of the day the CALENDAR shows.
+    pub fn day_rows(&self) -> &[super::meetings::CalRow] {
+        self.calendar
+            .get(self.day)
+            .map_or(&[], |d| d.rows.as_slice())
+    }
+
+    /// `Tab` / `⇧Tab`, or a click on a day: the CALENDAR on another day,
+    /// held at the ends; the cursor on its first meeting.
+    pub fn show_day(&mut self, day: usize) {
+        self.day = day.min(self.calendar.len().saturating_sub(1));
+        self.day_chosen = true;
+        if self.column != 2 {
+            self.leave_column();
+            self.column = 2;
+        }
+        let slots = self.slots(2);
+        self.rows[2] = slots
+            .iter()
+            .position(|s| matches!(s, Slot::Meeting(_)))
+            .unwrap_or(self.rows[2].min(slots.len().saturating_sub(1)));
+    }
+
+    /// The CALENDAR meeting under the cursor.
+    pub fn selected_meeting(&self) -> Option<&super::meetings::CalRow> {
+        self.selected_meeting_in(self.column)
+    }
+
+    /// The CALENDAR meeting under `column`'s cursor.
+    fn selected_meeting_in(&self, column: usize) -> Option<&super::meetings::CalRow> {
+        match self.slots(column).get(self.rows[column])? {
+            Slot::Meeting(i) => self.day_rows().get(*i),
+            _ => None,
+        }
+    }
+
     /// The board's count: every card on it.
     pub fn count(&self) -> usize {
         self.cards.len()
@@ -152,18 +238,14 @@ impl Board {
                 section: open,
                 top: 0,
                 height: self.height,
-                cards: self.section_cards(open),
+                cards: self.items(open),
                 more: 0,
             }];
         }
         let heights: Vec<(u16, u16)> = match sections {
             [_] => vec![(0, self.height)],
             [a, b] => {
-                let (top, bottom) = split(
-                    self.height,
-                    self.section_cards(*a).len(),
-                    self.section_cards(*b).len(),
-                );
+                let (top, bottom) = split(self.height, self.need(*a), self.need(*b));
                 vec![(0, top), (top + GAP, bottom)]
             }
             _ => unreachable!("a column holds one or two sections"),
@@ -172,12 +254,17 @@ impl Board {
             .iter()
             .zip(heights)
             .map(|(&section, (top, height))| {
-                let mut cards = self.section_cards(section);
+                let mut cards = self.items(section);
                 let mut more = 0;
-                if needs(cards.len()) > height {
-                    // Room for the `+N more` row under the cards that fit.
-                    let shown = usize::from(height.saturating_sub(HEAD + 1) / CARD);
-                    more = cards.len() - shown;
+                if self.need(section) > height {
+                    // Room for the `+N more` row under the items that fit.
+                    let shown = match section {
+                        Section::Meetings => {
+                            usize::from(height.saturating_sub(HEAD + KEYS_LINE + 1))
+                        }
+                        _ => usize::from(height.saturating_sub(HEAD + 1) / CARD),
+                    };
+                    more = cards.len().saturating_sub(shown);
                     cards.truncate(shown);
                 }
                 Laid {
@@ -191,13 +278,34 @@ impl Board {
             .collect()
     }
 
+    /// What `section` lists, by index: its cards, or the CALENDAR's
+    /// meetings of the shown day.
+    fn items(&self, section: Section) -> Vec<usize> {
+        match section {
+            Section::Meetings => (0..self.day_rows().len()).collect(),
+            _ => self.section_cards(section),
+        }
+    }
+
+    /// The rows `section` needs to show everything.
+    fn need(&self, section: Section) -> u16 {
+        match section {
+            Section::Meetings => calendar_needs(self.day_rows().len()),
+            _ => needs(self.section_cards(section).len()),
+        }
+    }
+
     /// Column `column`'s cursor stops, top to bottom.
     pub fn slots(&self, column: usize) -> Vec<Slot> {
         self.column_layout(column)
             .into_iter()
             .flat_map(|laid| {
                 let more = (laid.more > 0).then_some(Slot::More(laid.section));
-                laid.cards.into_iter().map(Slot::Card).chain(more)
+                let item = match laid.section {
+                    Section::Meetings => Slot::Meeting,
+                    _ => Slot::Card,
+                };
+                laid.cards.into_iter().map(item).chain(more)
             })
             .collect()
     }
@@ -216,14 +324,14 @@ impl Board {
     pub fn selected(&self) -> Option<&Card> {
         match self.selected_slot()? {
             Slot::Card(i) => self.cards.get(i),
-            Slot::More(_) => None,
+            Slot::More(_) | Slot::Meeting(_) => None,
         }
     }
 
     fn selected_key_in(&self, column: usize) -> Option<CardKey> {
         match self.slots(column).get(self.rows[column])? {
             Slot::Card(i) => self.cards.get(*i).map(|c| c.key.clone()),
-            Slot::More(_) => None,
+            Slot::More(_) | Slot::Meeting(_) => None,
         }
     }
 
@@ -308,6 +416,18 @@ pub fn hints(board: &Board) -> Vec<Hint> {
     if board.reply.is_some() {
         return super::reply::hints();
     }
+    if let Some(row) = board.selected_meeting() {
+        let mut hints = vec![keys::DAY.hint(), keys::ITEM.hint()];
+        if !row.earlier {
+            hints.push(keys::PICK.hint().kept());
+            hints.push(keys::ALWAYS.hint());
+        }
+        if row.keys.iter().any(|(k, _)| *k == "enter") {
+            hints.push(keys::OPEN.hint());
+        }
+        hints.push(keys::BACK.hint().kept());
+        return hints;
+    }
     vec![
         Hint::new("type", "to jump"),
         keys::COLUMN.hint(),
@@ -327,8 +447,9 @@ fn glyph(card: &Card, th: Theme) -> (&'static str, ratatui::style::Color) {
     }
     match card.section {
         Section::Agents => match card.urgency {
-            2 => ("✕", th.err),
-            1 => ("●", th.err),
+            super::agents::CRASHED => ("✕", th.err),
+            super::agents::WAITING => ("●", th.err),
+            super::agents::PLAN_PARKED => ("○", th.muted),
             _ => ("●", th.done),
         },
         Section::Linear => ("◇", th.merged),
@@ -439,6 +560,27 @@ fn draw_column(f: &mut Frame, board: &mut Board, column: usize, area: Rect, th: 
     for laid in board.column_layout(column) {
         let top = area.y + laid.top;
         let bottom = (top + laid.height).min(area.bottom());
+        if laid.section == Section::Meetings {
+            let at = Spot {
+                column,
+                focused,
+                cursor,
+                slot,
+            };
+            slot += draw_calendar(
+                f,
+                board,
+                &laid,
+                Rect {
+                    y: top,
+                    height: bottom - top,
+                    ..area
+                },
+                at,
+                th,
+            );
+            continue;
+        }
         let mut y = top;
         let total = board.section_cards(laid.section).len();
         let heading = vec![
@@ -518,6 +660,215 @@ fn draw_column(f: &mut Frame, board: &mut Board, column: usize, area: Rect, th: 
             slot += 1;
         }
     }
+}
+
+/// Where a section sits among its column's cursor stops.
+#[derive(Clone, Copy)]
+struct Spot {
+    column: usize,
+    focused: bool,
+    cursor: usize,
+    /// The section's first slot.
+    slot: usize,
+}
+
+/// A CALENDAR row's mark colour.
+fn tone_color(tone: super::meetings::Tone, th: Theme) -> ratatui::style::Color {
+    use super::meetings::Tone;
+    match tone {
+        Tone::Read => th.done,
+        Tone::Picked => th.accent,
+        Tone::Failed => th.err,
+        Tone::Quiet | Tone::Off => th.dim,
+    }
+}
+
+/// Draw the CALENDAR in `area`: its heading with the days on the right,
+/// the shown day's meetings one a line, and under the selected one its
+/// keys. The slots it used.
+fn draw_calendar(
+    f: &mut Frame,
+    board: &mut Board,
+    laid: &Laid,
+    area: Rect,
+    at: Spot,
+    th: Theme,
+) -> usize {
+    board.day_hits.clear();
+    let bottom = area.bottom();
+    // The heading: `CALENDAR  pick meetings for takeaways   Mon Tue …`.
+    let tabs: Vec<(String, usize, bool, bool, bool)> = board
+        .calendar
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            (
+                d.label.clone(),
+                i,
+                i == board.day,
+                d.today,
+                d.rows.is_empty(),
+            )
+        })
+        .collect();
+    let tabs_w: u16 = tabs
+        .iter()
+        .map(|(l, ..)| l.chars().count() as u16 + 2)
+        .sum();
+    let title = "CALENDAR";
+    let note = "  pick meetings for takeaways";
+    let room = area.width.saturating_sub(tabs_w + 1);
+    let mut heading = vec![Span::styled(
+        title,
+        Style::default().fg(th.muted).add_modifier(Modifier::BOLD),
+    )];
+    if usize::from(room) >= title.len() + note.chars().count() {
+        heading.push(Span::styled(note, Style::default().fg(th.dim)));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(heading)),
+        Rect { height: 1, ..area },
+    );
+    if tabs_w + (title.len() as u16) < area.width {
+        let mut x = area.right() - tabs_w;
+        for (label, i, shown, today, empty) in tabs {
+            let w = label.chars().count() as u16 + 2;
+            let style = if shown {
+                Style::default()
+                    .fg(th.on_accent)
+                    .bg(th.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else if today {
+                Style::default()
+                    .fg(th.text)
+                    .add_modifier(Modifier::UNDERLINED)
+            } else if empty {
+                Style::default().fg(th.faint)
+            } else {
+                Style::default().fg(th.muted)
+            };
+            let rect = Rect {
+                x,
+                width: w,
+                height: 1,
+                ..area
+            };
+            f.render_widget(
+                Paragraph::new(Span::styled(format!(" {label} "), style)),
+                rect,
+            );
+            board.day_hits.push((rect, i));
+            x += w;
+        }
+    }
+    let mut y = area.y + HEAD;
+    let rows = board.day_rows().to_vec();
+    if rows.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "Nothing on the calendar",
+                Style::default().fg(th.dim),
+            )),
+            Rect {
+                y: y.min(bottom.saturating_sub(1)),
+                height: 1,
+                ..area
+            },
+        );
+        return 0;
+    }
+    let fit = usize::from(bottom.saturating_sub(y + KEYS_LINE)).max(1);
+    let first = if board.expanded == Some(Section::Meetings) {
+        crate::app::window_start(at.cursor.saturating_sub(at.slot), fit)
+    } else {
+        0
+    };
+    for (n, &i) in laid.cards.iter().enumerate() {
+        let this = at.slot + n;
+        if n < first {
+            continue;
+        }
+        if y + 1 > bottom {
+            break;
+        }
+        let row = &rows[i];
+        let selected = at.focused && at.cursor == this;
+        let rect = Rect {
+            y,
+            height: 1,
+            ..area
+        };
+        let color = tone_color(row.tone, th);
+        let always = if row.always { " ↻" } else { "" };
+        // The marker gutter, the time and its gap, the mark and its space,
+        // the status and its gap.
+        let status_w = row.status.chars().count();
+        let room = usize::from(area.width).saturating_sub(
+            1 + row.time.chars().count() + 2 + 2 + status_w + 2 + always.chars().count(),
+        );
+        let subject = crate::ui::truncate(&row.subject, room);
+        let pad = room.saturating_sub(subject.chars().count());
+        let subject_color = if row.tone == super::meetings::Tone::Off {
+            th.dim
+        } else {
+            th.text
+        };
+        let spans = vec![
+            Span::styled(row.time.clone(), Style::default().fg(th.dim)),
+            Span::raw("  "),
+            Span::styled(format!("{} ", row.glyph), Style::default().fg(color)),
+            Span::styled(subject, Style::default().fg(subject_color)),
+            Span::styled(always, Style::default().fg(th.merged)),
+            Span::raw(" ".repeat(pad + 2)),
+            Span::styled(row.status.clone(), Style::default().fg(color)),
+        ];
+        crate::ui::render_row(f, rect, spans, selected, true, th);
+        board.hits.push((rect, at.column, this));
+        y += 1;
+        // The selected meeting's keys, on the line under it.
+        if selected && !row.keys.is_empty() && y < bottom {
+            let mut keys = vec![Span::raw(" ".repeat(1 + row.time.chars().count() + 2))];
+            for (key, what) in &row.keys {
+                keys.push(Span::styled(
+                    format!(" {key} "),
+                    Style::default()
+                        .fg(th.on_accent)
+                        .bg(th.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                keys.push(Span::styled(
+                    format!(" {what}   "),
+                    Style::default().fg(th.muted),
+                ));
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(keys)),
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+            );
+            y += KEYS_LINE;
+        }
+    }
+    let mut used = laid.cards.len();
+    if laid.more > 0 {
+        let this = at.slot + used;
+        let rect = Rect {
+            y: y.min(bottom.saturating_sub(1)),
+            height: 1,
+            ..area
+        };
+        let spans = vec![Span::styled(
+            format!("+{} more  →", laid.more),
+            Style::default().fg(th.dim),
+        )];
+        crate::ui::render_row(f, rect, spans, at.focused && at.cursor == this, true, th);
+        board.hits.push((rect, at.column, this));
+        used += 1;
+    }
+    used
 }
 
 fn draw_card(
@@ -683,6 +1034,120 @@ mod tests {
         );
         assert!(header.contains("type to jump"), "{header}");
         assert!(!draw_with(None).contains('▸'));
+    }
+
+    fn day(label: &str, today: bool, rows: &[(&str, &str)]) -> super::super::meetings::CalDay {
+        use super::super::meetings::{CalDay, CalRow, Tone};
+        CalDay {
+            label: label.into(),
+            today,
+            rows: rows
+                .iter()
+                .map(|(id, status)| CalRow {
+                    id: (*id).into(),
+                    time: "09:45".into(),
+                    subject: format!("{id} sync"),
+                    always: false,
+                    glyph: "✓",
+                    tone: Tone::Read,
+                    status: (*status).into(),
+                    keys: vec![
+                        ("space", "don't read it".into()),
+                        ("enter", "place its takeaways".into()),
+                    ],
+                    earlier: false,
+                })
+                .collect(),
+        }
+    }
+
+    /// The CALENDAR opens on today, one cursor stop a meeting under Slack;
+    /// Tab walks the days, the cursor on the new day's first meeting.
+    #[test]
+    fn the_calendar_shows_today_and_tab_walks_the_days() {
+        let mut b = board(40, &[(Section::Slack, 1)]);
+        b.set_calendar(vec![
+            day("Mon", false, &[("standup", "")]),
+            day("Tue", true, &[("retro", "3 to place"), ("demo", "")]),
+            day("Wed", false, &[]),
+        ]);
+        assert_eq!(b.day, 1, "today");
+        assert_eq!(
+            b.slots(2),
+            [Slot::Card(0), Slot::Meeting(0), Slot::Meeting(1)]
+        );
+        b.sideways(true);
+        b.sideways(true);
+        b.step(1);
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("retro"));
+        let hints: Vec<String> = hints(&b).iter().map(|h| format!("{h:?}")).collect();
+        assert!(
+            hints.iter().any(|h| h.contains("pick for takeaways")),
+            "{hints:?}"
+        );
+        b.show_day(0);
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("standup"));
+        // A refresh keeps the day chosen; past the end it holds.
+        b.set_calendar(vec![
+            day("Mon", false, &[("standup", "")]),
+            day("Tue", true, &[]),
+        ]);
+        assert_eq!(b.day, 0);
+        b.show_day(9);
+        assert_eq!(b.day, 1);
+        assert_eq!(b.selected_meeting(), None, "nothing on that day");
+    }
+
+    /// A refresh that adds a meeting above the cursor keeps it on its own.
+    #[test]
+    fn a_refresh_keeps_the_calendar_cursor_on_its_meeting() {
+        let mut b = board(40, &[]);
+        b.set_calendar(vec![day("Mon", true, &[("retro", ""), ("demo", "")])]);
+        b.column = 2;
+        b.step(1);
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("demo"));
+        b.set_calendar(vec![day(
+            "Mon",
+            true,
+            &[("early", ""), ("retro", ""), ("demo", "")],
+        )]);
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("demo"));
+    }
+
+    /// Drawn: the heading with the days, one line a meeting with what
+    /// became of it, and the selected one's keys under it.
+    #[test]
+    fn the_calendar_draws_a_line_a_meeting_and_the_selected_ones_keys() {
+        use ratatui::backend::TestBackend;
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(150, 24)).unwrap();
+        let mut b = board(0, &[]);
+        b.set_calendar(vec![
+            day("Mon", true, &[("retro", "3 to place"), ("demo", "")]),
+            day("Tue", false, &[]),
+        ]);
+        b.column = 2;
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                draw(f, &mut b, &TextInput::new(), None, area, Theme::default())
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..24u16)
+            .map(|y| {
+                (0..150u16)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(text.contains("CALENDAR"), "{text}");
+        assert!(text.contains(" Mon  Tue "), "{text}");
+        assert!(text.contains("✓ retro sync"), "{text}");
+        assert!(text.contains("3 to place"), "{text}");
+        assert!(text.contains(" space  don't read it"), "{text}");
+        assert_eq!(b.day_hits.len(), 2);
+        assert_eq!(b.hits.iter().filter(|(_, c, _)| *c == 2).count(), 2);
     }
 
     #[test]

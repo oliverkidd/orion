@@ -13,6 +13,14 @@
 //! goes when you post there later — in the same thread, or at the top
 //! of the same conversation — and `⌘D` hides it until a new message.
 //!
+//! What you read in Slack itself counts too: the RESOLVER's `SlackRead`
+//! asks Slack how far you have read each waiting conversation
+//! (`conversations.info`'s `last_read`, and a thread's own through
+//! `conversations.replies`) while the board is open and every ten
+//! minutes besides ([`read_marks`]). A card whose newest message you
+//! have read is done, as `⌘D` would make it ([`land_reads`]). A card
+//! older than [`MAX_AGE`] isn't shown at all.
+//!
 //! The last [`KEEP_EVENTS`] messages are kept in memory; what they made
 //! ([`Kept`]) is saved in the needs-you store, so the cards outlive a
 //! restart. Sender names, channel names and permalinks come from Slack's
@@ -46,6 +54,15 @@ const BACKLOG_OVERLAP_SECS: u64 = 12 * 60 * 60;
 /// A message older than this when it arrives (a backlog's, a catch-up's)
 /// makes its card but rings no banner.
 const BANNER_FRESH_SECS: i64 = 10 * 60;
+
+/// A card whose newest message is older than this isn't shown: a message
+/// left this long is not one anybody is still waiting on you for.
+pub const MAX_AGE: chrono::Duration = chrono::Duration::days(3);
+/// The most conversations one read check asks Slack about, the newest
+/// first: under Slack's 50 calls a minute for each method.
+const MAX_READ_PLACES: usize = 30;
+/// How long a Slack rate limit holds the read checks off.
+pub const READ_PAUSE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// The subtypes that are someone saying something; every other
 /// (`message_changed`, `channel_join`, `bot_message`, …) is not.
@@ -450,13 +467,169 @@ pub struct Inbox;
 impl CardSource for Inbox {
     fn cards(&self, app: &App) -> Vec<Card> {
         let kept = &app.needs_you.store.slack;
-        let settings = &app.needs_you.slack.settings;
-        kept.waiting
-            .iter()
-            .filter(|w| wanted(kept, w, settings))
-            .map(|w| card(kept, w))
-            .collect()
+        listed(app).map(|w| card(kept, w)).collect()
     }
+}
+
+/// The conversations the SLACK section lists: their rule still on in
+/// Settings, and recent enough.
+fn listed(app: &App) -> impl Iterator<Item = &Waiting> {
+    let kept = &app.needs_you.store.slack;
+    let settings = &app.needs_you.slack.settings;
+    let now = Utc::now();
+    kept.waiting
+        .iter()
+        .filter(move |w| wanted(kept, w, settings) && recent_enough(w, now))
+}
+
+/// Whether `w`'s newest message is within [`MAX_AGE`] of `now`.
+fn recent_enough(w: &Waiting, now: DateTime<Utc>) -> bool {
+    now - time_of(&w.ts) < MAX_AGE
+}
+
+/// Where Slack keeps how far you have read a card's messages: its
+/// conversation, or — in a thread — the thread.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReadPlace {
+    pub channel: String,
+    /// The thread's `ts`, for a card in a thread.
+    pub thread: Option<String>,
+}
+
+impl ReadPlace {
+    fn of(w: &Waiting) -> ReadPlace {
+        ReadPlace {
+            channel: w.channel.clone(),
+            thread: w.root.clone().filter(|_| w.in_thread),
+        }
+    }
+}
+
+/// How far you have read one place: its `last_read` `ts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadMark {
+    pub place: ReadPlace,
+    pub last_read: String,
+}
+
+/// The Slack cards the board would show now, as their conversations.
+fn shown_waiting(app: &App) -> impl Iterator<Item = &Waiting> {
+    let kept = &app.needs_you.store.slack;
+    let now = Utc::now();
+    listed(app).filter(move |w| !app.needs_you.store.hides(&card(kept, w), now))
+}
+
+/// The places to ask Slack how far you have read: the shown cards',
+/// newest first, at most [`MAX_READ_PLACES`].
+pub fn read_places(app: &App) -> Vec<ReadPlace> {
+    let mut shown: Vec<&Waiting> = shown_waiting(app).collect();
+    shown.sort_by_key(|w| std::cmp::Reverse(ts_key(&w.ts)));
+    let mut places: Vec<ReadPlace> = Vec::new();
+    for w in shown {
+        let place = ReadPlace::of(w);
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places.truncate(MAX_READ_PLACES);
+    places
+}
+
+/// Whether the RESOLVER should ask how far you have read: Slack is
+/// signed in, the board may ask (`needs_you::asks`), and a card waits.
+pub fn reads(app: &App) -> bool {
+    app.slack_status.workspace.is_some() && super::asks() && shown_waiting(app).next().is_some()
+}
+
+/// Ask Slack how far you have read each of `places`. Blocks: run it
+/// under `spawn_blocking`. A place Slack says nothing of is left out; a
+/// rate limit stops the rest. With nothing read back at all, the first
+/// failure is the error.
+pub fn read_marks(places: &[ReadPlace]) -> Result<Vec<ReadMark>, String> {
+    let mut marks = Vec::new();
+    let mut failed: Option<String> = None;
+    for place in places {
+        match last_read(place) {
+            Ok(Some(last_read)) => marks.push(ReadMark {
+                place: place.clone(),
+                last_read,
+            }),
+            Ok(None) => {}
+            // A rate limit stops the rest; what was read back still counts.
+            Err(why) if why == "ratelimited" && marks.is_empty() => {
+                return Err("Slack rate limit (ratelimited)".into())
+            }
+            Err(why) if why == "ratelimited" => break,
+            Err(why) => {
+                tracing::debug!(?place, %why, "needs you: Slack read state");
+                failed.get_or_insert(match why.as_str() {
+                    "missing_scope" => "the Slack app can't read your read state: add im:read and mpim:read to its user scopes and reinstall it".into(),
+                    _ => why,
+                });
+            }
+        }
+    }
+    match (marks.is_empty(), failed) {
+        (true, Some(why)) => Err(why),
+        _ => Ok(marks),
+    }
+}
+
+/// `place`'s `last_read`: the conversation's from `conversations.info`, a
+/// thread's from the parent `conversations.replies` gives — there only
+/// while you follow the thread.
+fn last_read(place: &ReadPlace) -> Result<Option<String>, String> {
+    let (reply, path) = match &place.thread {
+        None => (
+            call("conversations.info", &[("channel", &place.channel)])?,
+            "/channel/last_read",
+        ),
+        Some(thread) => (
+            call(
+                "conversations.replies",
+                &[("channel", &place.channel), ("ts", thread), ("limit", "1")],
+            )?,
+            "/messages/0/last_read",
+        ),
+    };
+    Ok(reply
+        .pointer(path)
+        .and_then(Value::as_str)
+        .filter(|ts| ts_key(ts) > (0, 0))
+        .map(str::to_string))
+}
+
+/// The cards whose newest message `marks` say you have read, of `kept`.
+fn read_cards(kept: &Kept, marks: &[ReadMark]) -> Vec<Card> {
+    kept.waiting
+        .iter()
+        .filter(|w| {
+            let place = ReadPlace::of(w);
+            marks
+                .iter()
+                .any(|m| m.place == place && !later(&w.ts, &m.last_read))
+        })
+        .map(|w| card(kept, w))
+        .collect()
+}
+
+/// How far you have read landed: every card whose newest message you
+/// have read in Slack is done, as `⌘D` makes it — back with a new one.
+pub fn land_reads(app: &mut App, marks: &[ReadMark]) {
+    let now = Utc::now();
+    let read: Vec<Card> = read_cards(&app.needs_you.store.slack, marks)
+        .into_iter()
+        .filter(|c| !app.needs_you.store.hides(c, now))
+        .collect();
+    if read.is_empty() {
+        return;
+    }
+    for c in &read {
+        app.needs_you.store.done(c);
+    }
+    super::save(app);
+    super::refresh(app);
+    app.dirty = true;
 }
 
 /// A banner and sound owed for a message — its conversation as the
@@ -1172,5 +1345,111 @@ mod tests {
             ),
             "nothing seen: everything kept"
         );
+    }
+
+    /// A DM, a thread reply and a channel message, each waiting on you,
+    /// heard just now.
+    fn three_waiting(app: &mut App) -> (String, String, String) {
+        app.slack_status.user_id = Some(ME.into());
+        let (dm, root, chan) = (recent(1), recent(2), recent(3));
+        let mut kept = Kept::default();
+        kept.remember_thread("C1", &root);
+        let who = who();
+        apply(&mut kept, &msg("D1", "im", "U1", "hi", &dm), &who);
+        apply(
+            &mut kept,
+            &reply(msg("C1", "channel", "U2", "done?", &recent(4)), &root),
+            &who,
+        );
+        apply(
+            &mut kept,
+            &msg("C2", "channel", "U3", &format!("<@{ME}> look"), &chan),
+            &who,
+        );
+        app.needs_you.store.slack = kept;
+        (dm, root, chan)
+    }
+
+    fn slack_cards(app: &App) -> usize {
+        super::super::cards(app)
+            .iter()
+            .filter(|c| c.section == Section::Slack)
+            .count()
+    }
+
+    /// Read in Slack is done here: a conversation's `last_read` at or
+    /// past its newest message hides its card, a thread's by the
+    /// thread's own; one read short of it, or another place's, doesn't.
+    #[test]
+    fn what_you_read_in_slack_is_done_here() {
+        let mut app = App::new();
+        let (dm, root, chan) = three_waiting(&mut app);
+        assert_eq!(slack_cards(&app), 3);
+        let mut places = read_places(&app);
+        places.sort_by(|a, b| a.channel.cmp(&b.channel));
+        assert_eq!(
+            places,
+            [
+                ReadPlace {
+                    channel: "C1".into(),
+                    thread: Some(root.clone())
+                },
+                ReadPlace {
+                    channel: "C2".into(),
+                    thread: None
+                },
+                ReadPlace {
+                    channel: "D1".into(),
+                    thread: None
+                },
+            ]
+        );
+        let mark = |channel: &str, thread: Option<&str>, last_read: &str| ReadMark {
+            place: ReadPlace {
+                channel: channel.into(),
+                thread: thread.map(str::to_string),
+            },
+            last_read: last_read.into(),
+        };
+        land_reads(
+            &mut app,
+            &[
+                mark("D1", None, &dm),
+                // The channel's top level read says nothing of its thread.
+                mark("C1", None, &recent(30)),
+                // Read up to just before the mention.
+                mark("C2", None, &root),
+            ],
+        );
+        assert_eq!(slack_cards(&app), 2, "the DM is read");
+        land_reads(&mut app, &[mark("C1", Some(&root), &recent(30))]);
+        assert_eq!(slack_cards(&app), 1, "the thread is read");
+        land_reads(&mut app, &[mark("C2", None, &chan)]);
+        assert_eq!(slack_cards(&app), 0);
+        assert!(read_places(&app).is_empty());
+        // A new message in a read DM brings it back.
+        let later = recent(40);
+        let mut kept = app.needs_you.store.slack.clone();
+        apply(&mut kept, &msg("D1", "im", "U1", "again", &later), &who());
+        app.needs_you.store.slack = kept;
+        assert_eq!(slack_cards(&app), 1);
+    }
+
+    /// A card whose newest message is older than [`MAX_AGE`] isn't
+    /// shown, nor asked about.
+    #[test]
+    fn an_old_card_is_not_shown() {
+        let mut app = App::new();
+        app.slack_status.user_id = Some(ME.into());
+        let old = format!(
+            "{}.000000",
+            (Utc::now() - MAX_AGE - chrono::Duration::minutes(1)).timestamp()
+        );
+        let mut kept = Kept::default();
+        apply(&mut kept, &msg("D1", "im", "U1", "hi", &old), &who());
+        assert_eq!(kept.waiting.len(), 1);
+        app.needs_you.store.slack = kept;
+        assert_eq!(slack_cards(&app), 0);
+        assert!(read_places(&app).is_empty());
     }
 }

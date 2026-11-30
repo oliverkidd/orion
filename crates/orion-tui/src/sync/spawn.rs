@@ -114,7 +114,9 @@ pub fn spawn(app: &App, ticket: Ticket<QueryKey>) {
     match ticket.key.provider() {
         Provider::GitHub => super::github::spawn(app, ticket, tx),
         Provider::Linear => super::linear::spawn(app, ticket, tx),
-        Provider::Usage | Provider::Microsoft => super::services::spawn(app, ticket, tx),
+        Provider::Usage | Provider::Microsoft | Provider::Slack => {
+            super::services::spawn(app, ticket, tx)
+        }
         Provider::Local => super::local::spawn(app, ticket, tx),
     }
 }

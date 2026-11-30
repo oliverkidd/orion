@@ -403,6 +403,9 @@ pub enum SettingKind {
     MicrosoftFooterMeeting,
     /// MICROSOFT 365 › **Takeaways from Teams transcripts** (`microsoft.takeaways`).
     MicrosoftTakeaways,
+    /// MICROSOFT 365 › **Read every Teams meeting**
+    /// (`microsoft.takeaways_every_meeting`).
+    MicrosoftEveryMeeting,
     /// A project's **Link to meeting takeaways**
     /// (`projects.<repo>.takeaways`): whether takeaways may land in it.
     TakeawaysLink,
@@ -789,6 +792,12 @@ pub const CONNECTIONS_SETTINGS: &[SettingSpec] = &[
         kind: SettingKind::MicrosoftTakeaways,
         label: "Takeaways from Teams transcripts",
         hint: "When a Teams meeting's transcript lands, pull out the takeaways for you to place in your todos",
+        group: "MICROSOFT 365",
+    },
+    SettingSpec {
+        kind: SettingKind::MicrosoftEveryMeeting,
+        label: "Read every Teams meeting",
+        hint: "Off: takeaways read only the meetings you pick on the {palette} board's calendar (space) and the series you always read (a). On: every Teams meeting that ends",
         group: "MICROSOFT 365",
     },
     SettingSpec {
@@ -1617,6 +1626,9 @@ pub struct MicrosoftSettings {
     pub footer_meeting: bool,
     /// Takeaways from Teams transcripts.
     pub takeaways: bool,
+    /// Every Teams meeting's transcript read, not only the ones picked on
+    /// the NEEDS YOU board's calendar.
+    pub takeaways_every_meeting: bool,
 }
 
 impl Default for MicrosoftSettings {
@@ -1626,6 +1638,7 @@ impl Default for MicrosoftSettings {
             tenant: "organizations".into(),
             footer_meeting: true,
             takeaways: true,
+            takeaways_every_meeting: false,
         }
     }
 }
@@ -2835,6 +2848,9 @@ impl Config {
             SettingKind::Connection(_) => NOT_CONNECTED.into(),
             SettingKind::MicrosoftFooterMeeting => on_off(self.microsoft.footer_meeting).into(),
             SettingKind::MicrosoftTakeaways => on_off(self.microsoft.takeaways).into(),
+            SettingKind::MicrosoftEveryMeeting => {
+                on_off(self.microsoft.takeaways_every_meeting).into()
+            }
             SettingKind::Away(field) => self.away_value(field),
             SettingKind::Slack(field) => self.slack_value(field),
             SettingKind::CodeReviews => on_off(self.inbox.code_reviews).into(),
@@ -3000,6 +3016,9 @@ impl Config {
             }
             SettingKind::MicrosoftTakeaways => {
                 self.microsoft.takeaways = !self.microsoft.takeaways;
+            }
+            SettingKind::MicrosoftEveryMeeting => {
+                self.microsoft.takeaways_every_meeting = !self.microsoft.takeaways_every_meeting;
             }
             SettingKind::Away(field) => {
                 let away = &mut self.away;
@@ -5635,6 +5654,10 @@ mod tests {
                     "Takeaways from Teams transcripts",
                     SettingKind::MicrosoftTakeaways
                 ),
+                (
+                    "Read every Teams meeting",
+                    SettingKind::MicrosoftEveryMeeting
+                ),
             ]
         );
         let mut cfg = Config::default();
@@ -5644,6 +5667,9 @@ mod tests {
         assert_eq!(cfg.value_label(SettingKind::MicrosoftFooterMeeting), "off");
         cfg.cycle_kind(SettingKind::MicrosoftTakeaways, 0);
         assert!(!cfg.microsoft.takeaways);
+        assert_eq!(cfg.value_label(SettingKind::MicrosoftEveryMeeting), "off");
+        cfg.cycle_kind(SettingKind::MicrosoftEveryMeeting, 0);
+        assert!(cfg.microsoft.takeaways_every_meeting);
     }
 
     /// A project's **Link to meeting takeaways** is on until switched off,

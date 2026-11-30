@@ -1,9 +1,14 @@
 //! MEETING TAKEAWAYS: a Teams meeting's transcript, read for what was
 //! agreed and placed in your todos for you to check.
 //!
-//! * **Watching.** Every online meeting on the calendar (read every half
-//!   hour while this is on, `App::microsoft.events`) is noted as it is
-//!   seen; once one has ended it is kept ([`Kept`], `<data dir>/automations/meeting-takeaways.json`)
+//! * **Picking.** Only the meetings you pick are read: `space` on one in
+//!   the NEEDS YOU board's CALENDAR ([`toggle_pick`]), or `a` for every
+//!   sitting of its series ([`toggle_series`]); **Read every Teams
+//!   meeting** reads them all. A sitting of an always-read series can be
+//!   skipped. Picking one that has already ended reads it now ([`chosen`]).
+//! * **Watching.** Every picked online meeting on the calendar (this week,
+//!   read every half hour while this is on, `App::microsoft.events`) is
+//!   noted while it is still ahead; once one has ended it is kept ([`Kept`], `<data dir>/automations/meeting-takeaways.json`)
 //!   and its transcript looked for at [`LOOKS_AFTER`] — 2, 10 and 30
 //!   minutes after it ended — then given up on
 //!   ([`crate::microsoft::transcripts`]; the RESOLVER's `Transcript`,
@@ -199,6 +204,20 @@ impl Meeting {
         }
     }
 
+    /// Its looks for a transcript run from `now`, as though it had just
+    /// ended: a retry, or a pick after it ended.
+    pub fn look_from(&mut self, now: DateTime<Utc>) {
+        if now > self.end + LOOKS_AFTER[0] {
+            self.end = now - LOOKS_AFTER[0];
+        }
+    }
+
+    /// Whether it waits on you: takeaways to place, or a read that failed
+    /// (Enter places them, or reads it again).
+    pub fn waits_on_you(&self) -> bool {
+        matches!(self.stage, Stage::ToPlace | Stage::Failed(_))
+    }
+
     /// Whether a look for its transcript is due at `now`: waiting for one,
     /// and the next of [`LOOKS_AFTER`] has come.
     pub fn look_due(&self, now: DateTime<Utc>) -> bool {
@@ -246,6 +265,138 @@ impl Meeting {
 pub struct Kept {
     #[serde(default)]
     pub meetings: Vec<Meeting>,
+    /// Calendar events picked to be read, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picked: Vec<String>,
+    /// Sittings of an always-read series (or, with **Read every Teams
+    /// meeting**, any meeting) left out, by event id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    /// The series every sitting of which is read (`seriesMasterId`s).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<String>,
+}
+
+/// Whether meeting takeaways read `event`: one you skipped, never; else
+/// every meeting with **Read every Teams meeting** on (`every`), and
+/// otherwise the ones you picked and the sittings of the series you
+/// always read.
+pub fn chosen(kept: &Kept, every: bool, event: &Event) -> bool {
+    if kept.skipped.contains(&event.id) {
+        return false;
+    }
+    every
+        || kept.picked.contains(&event.id)
+        || event
+            .series
+            .as_ref()
+            .is_some_and(|s| kept.series.contains(s))
+}
+
+/// Whether `event` is a Teams meeting a transcript can be read from.
+pub fn readable(event: &Event) -> bool {
+    event.online && event.join_url.is_some()
+}
+
+/// `space` on a calendar meeting: picked to be read, or no longer. One
+/// that has ended is read now; one not read any more leaves the panel
+/// unless it was read already.
+pub fn toggle_pick(app: &mut App, id: &str) {
+    let Some(event) = app.microsoft.events.iter().find(|e| e.id == id).cloned() else {
+        return;
+    };
+    if !readable(&event) {
+        app.flash = Some(crate::flash::Flash::done(format!(
+            "{}: no Teams link, so no transcript to read",
+            event.subject
+        )));
+        return;
+    }
+    let every = app.microsoft.settings.takeaways_every_meeting;
+    let now = Utc::now();
+    let shared = &mut app.automations.meetings;
+    let on = !chosen(&shared.kept, every, &event);
+    let kept = &mut shared.kept;
+    kept.picked.retain(|x| x != id);
+    kept.skipped.retain(|x| x != id);
+    if on && !chosen(kept, every, &event) {
+        kept.picked.push(id.to_string());
+    } else if !on && chosen(kept, every, &event) {
+        kept.skipped.push(id.to_string());
+    }
+    let note = if on {
+        if event.end <= now && shared.meeting(id).is_none() {
+            let mut meeting = Meeting::ended(&event);
+            meeting.look_from(now);
+            shared.kept.meetings.push(meeting);
+            format!("Meeting takeaways: reading {}", event.subject)
+        } else if event.end <= now {
+            format!("Meeting takeaways: {} is read already", event.subject)
+        } else {
+            format!("Meeting takeaways: {} is read when it ends", event.subject)
+        }
+    } else {
+        shared.watching.remove(id);
+        let unread = shared.meeting(id).is_some_and(|m| {
+            matches!(
+                m.stage,
+                Stage::Waiting | Stage::NoTranscript | Stage::Failed(_)
+            )
+        });
+        if unread && !shared.in_flight.contains(id) {
+            shared.kept.meetings.retain(|m| m.id != id);
+        }
+        format!("Meeting takeaways: not reading {}", event.subject)
+    };
+    shared.save();
+    app.flash = Some(crate::flash::Flash::done(note));
+    crate::needs_you::refresh(app);
+    app.dirty = true;
+}
+
+/// `a` on a calendar meeting: every sitting of its series read from now
+/// on, or no longer. A one-off meeting has no series.
+pub fn toggle_series(app: &mut App, id: &str) {
+    let Some(event) = app.microsoft.events.iter().find(|e| e.id == id).cloned() else {
+        return;
+    };
+    let Some(series) = event.series.clone().filter(|_| readable(&event)) else {
+        app.flash = Some(crate::flash::Flash::done(format!(
+            "{}: a one-off meeting, so no series to always read",
+            event.subject
+        )));
+        return;
+    };
+    let sittings: Vec<String> = app
+        .microsoft
+        .events
+        .iter()
+        .filter(|e| e.series.as_deref() == Some(series.as_str()))
+        .map(|e| e.id.clone())
+        .collect();
+    let shared = &mut app.automations.meetings;
+    let kept = &mut shared.kept;
+    let on = !kept.series.contains(&series);
+    kept.series.retain(|s| *s != series);
+    // The series' sittings go back to following it.
+    kept.picked.retain(|x| !sittings.contains(x));
+    kept.skipped.retain(|x| !sittings.contains(x));
+    if on {
+        kept.series.push(series);
+    }
+    shared.save();
+    app.flash = Some(crate::flash::Flash::done(match on {
+        true => format!(
+            "Meeting takeaways: every {} is read from now on",
+            event.subject
+        ),
+        false => format!(
+            "Meeting takeaways: {} is read only when you pick it",
+            event.subject
+        ),
+    }));
+    crate::needs_you::refresh(app);
+    app.dirty = true;
 }
 
 /// What the engine keeps for meeting takeaways (`Engine::meetings`).
@@ -507,9 +658,7 @@ pub fn retry(app: &mut App, id: &str) {
     // now.
     if !reading {
         meeting.looks = 0;
-        if Utc::now() > meeting.end + LOOKS_AFTER[0] {
-            meeting.end = Utc::now() - LOOKS_AFTER[0];
-        }
+        meeting.look_from(Utc::now());
     }
     let subject = meeting.subject.clone();
     shared.save();
@@ -522,15 +671,35 @@ pub fn retry(app: &mut App, id: &str) {
     app.dirty = true;
 }
 
-/// The calendar's online meetings noted; each one that has ended kept.
+/// The calendar's picked online meetings noted while still ahead (one
+/// that ended before it was seen is read only when picked, which reads it
+/// at once); each one that has ended kept. Picks of meetings neither on
+/// the calendar nor kept are forgotten.
 fn watch(app: &mut App, now: DateTime<Utc>) {
+    let every = app.microsoft.settings.takeaways_every_meeting;
     let shared = &mut app.automations.meetings;
-    for event in &app.microsoft.events {
-        if event.online && event.join_url.is_some() {
+    let events = &app.microsoft.events;
+    for event in events {
+        if readable(event) && event.end > now && chosen(&shared.kept, every, event) {
             shared
                 .watching
                 .entry(event.id.clone())
                 .or_insert_with(|| event.clone());
+        }
+    }
+    let kept = &shared.kept;
+    shared.watching.retain(|_, e| chosen(kept, every, e));
+    if !events.is_empty() {
+        let kept = &mut shared.kept;
+        let meetings = &kept.meetings;
+        let known = |id: &String| {
+            events.iter().any(|e| &e.id == id) || meetings.iter().any(|m| &m.id == id)
+        };
+        let before = (kept.picked.len(), kept.skipped.len());
+        kept.picked.retain(known);
+        kept.skipped.retain(known);
+        if (kept.picked.len(), kept.skipped.len()) != before {
+            shared.save();
         }
     }
     let ended: Vec<Event> = shared
@@ -1021,6 +1190,76 @@ mod tests {
         ]
     }
 
+    /// A meeting on the calendar `start`..`end` minutes from now, a
+    /// sitting of `series` when given.
+    fn event(id: &str, series: Option<&str>, start: i64, end: i64) -> Event {
+        let now = Utc::now();
+        Event {
+            id: id.into(),
+            subject: id.into(),
+            start: now + chrono::Duration::minutes(start),
+            end: now + chrono::Duration::minutes(end),
+            online: true,
+            join_url: Some(format!("https://teams/{id}")),
+            series: series.map(str::to_string),
+        }
+    }
+
+    /// Only what you pick is read: a meeting picked, the sittings of a
+    /// series always read less one skipped, and — picked after it ended —
+    /// one read at once; **Read every Teams meeting** reads the rest.
+    #[test]
+    fn only_picked_meetings_and_always_read_series_are_read() {
+        let mut app = App::new();
+        app.microsoft.events = vec![
+            event("one-off", None, 30, 60),
+            event("standup-tue", Some("standup"), 60, 75),
+            event("standup-wed", Some("standup"), 120, 135),
+            event("done", None, -90, -60),
+            event("lunch", None, 200, 260),
+        ];
+        app.microsoft.events[4].join_url = None;
+        let watched = |app: &mut App| {
+            watch(app, Utc::now());
+            let mut ids: Vec<String> = app.automations.meetings.watching.keys().cloned().collect();
+            ids.sort();
+            ids
+        };
+        assert!(watched(&mut app).is_empty(), "nothing picked, nothing read");
+
+        toggle_series(&mut app, "standup-tue");
+        assert_eq!(watched(&mut app), ["standup-tue", "standup-wed"]);
+        toggle_pick(&mut app, "standup-wed");
+        assert_eq!(watched(&mut app), ["standup-tue"], "one sitting skipped");
+        toggle_pick(&mut app, "one-off");
+        assert_eq!(watched(&mut app), ["one-off", "standup-tue"]);
+        toggle_pick(&mut app, "one-off");
+        assert_eq!(watched(&mut app), ["standup-tue"], "and unpicked");
+
+        // Picked after it ended: read now, its looks from now.
+        toggle_pick(&mut app, "done");
+        let kept = app.automations.meetings.meeting("done").expect("kept");
+        assert_eq!(kept.stage, Stage::Waiting);
+        assert!(kept.look_due(Utc::now()));
+        toggle_pick(&mut app, "done");
+        assert!(
+            app.automations.meetings.meeting("done").is_none(),
+            "unpicked before it was read"
+        );
+
+        // No Teams link: nothing to pick.
+        toggle_pick(&mut app, "lunch");
+        assert!(app.automations.meetings.kept.picked.is_empty());
+
+        // Every meeting, less the sitting skipped.
+        app.microsoft.settings.takeaways_every_meeting = true;
+        assert_eq!(watched(&mut app), ["one-off", "standup-tue"]);
+        // The series off again: its sittings follow it, skip and all.
+        toggle_series(&mut app, "standup-tue");
+        assert!(app.automations.meetings.kept.series.is_empty());
+        assert!(app.automations.meetings.kept.skipped.is_empty());
+    }
+
     fn meeting() -> Meeting {
         Meeting::ended(&Event {
             id: "evt-1".into(),
@@ -1029,6 +1268,7 @@ mod tests {
             end: Utc.with_ymd_and_hms(2026, 11, 8, 10, 32, 0).unwrap(),
             online: true,
             join_url: Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc".into()),
+            series: None,
         })
     }
 
@@ -1234,6 +1474,9 @@ mod tests {
                 f.stage = Stage::Failed("403".into());
                 f
             }],
+            picked: vec!["evt-3".into()],
+            skipped: vec!["evt-4".into()],
+            series: vec!["series-1".into()],
         };
         let json = serde_json::to_string(&kept).unwrap();
         assert!(json.contains(r#""stage":"added","detail":2"#), "{json}");

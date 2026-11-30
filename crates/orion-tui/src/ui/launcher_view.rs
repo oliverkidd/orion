@@ -4872,7 +4872,7 @@ mod tests {
                     direct: true,
                     user: "U1".into(),
                     text: "hi".into(),
-                    ts: format!("{i}.0"),
+                    ts: format!("{}.0", chrono::Utc::now().timestamp() - 60 + i as i64),
                     why: crate::needs_you::slack::Why::Direct,
                     keyword: None,
                 });

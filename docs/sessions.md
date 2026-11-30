@@ -787,8 +787,8 @@ Automations                                       2 of at most 3 running · caps
   the login loop · c on its row to answer`). `c` on the row (or a click on the pane's line) opens its
   words and buttons; `1`–`9` presses one. On the Needs you board (`⌘K`) the session's own card
   stands for it: it waits on you for as long as the card is up, saying what the card asks
-  (`◆ Review: no pictures`), and `Enter` lands on it. Only a card about no live session — a ticket
-  held for you — is listed on the board itself. Once you count as away (the
+  (`◆ Review: no pictures`), and `Enter` lands on it. The cards themselves are not listed on the
+  board, so a card about no checkout — the week's fixes, the day's new rules — waits for Slack. Once you count as away (the
   screen locked, idle, or `⌘⇧A`; see [How it works](how-it-works.md#phone-bridge)) and it isn't
   quiet hours, the cards still open go to Slack, once each, and new ones go straight there. A press
   in either place closes the card in the other. A thin ticket's question to its reporter goes to
@@ -1089,10 +1089,16 @@ listed.
 
 ### Meeting takeaways
 
-When a Teams meeting on your calendar ends, meeting takeaways waits for its transcript, reads it for
-what was agreed, and puts the takeaways in front of you to place in your todos. It needs Microsoft 365
+When a Teams meeting you picked ends, meeting takeaways waits for its transcript, reads it for what
+was agreed, and puts the takeaways in front of you to place in your todos. It needs Microsoft 365
 signed in, and **Takeaways from Teams transcripts** on (Settings › Connections); it is on in
 Settings › Factory out of the box.
+
+- **Picking.** The Needs you board's CALENDAR (`⌘K`, under Slack) lists this week's meetings.
+  `space` on one picks it — read when it ends, or at once when it already has — and `space` again
+  unpicks it; `a` reads every sitting of its series from now on (`↻`), and `space` on one of those
+  skips that sitting. Nothing else is read, so a working block or a lunch never costs a read —
+  unless **Read every Teams meeting** is on (Settings › Connections › MICROSOFT 365).
 
 - **The transcript.** orion finds the meeting by its join link and looks for that sitting's
   transcript every 2 minutes, for up to an hour after the meeting ends. No transcript by then reads
@@ -1102,8 +1108,9 @@ Settings › Factory out of the box.
   Projects): its **What it is**, its todo groups and its open Linear tickets. Blue sky's groups are
   in it too. Each takeaway comes back with its owner, the project (or Blue sky) and group it belongs
   in, a priority and, where it is about one, an open ticket. The ones that name you start accepted.
-- **Needs you › MEETINGS** shows `Standup` / `3 takeaways for you to place`. A read that failed
-  shows why, and Enter reads it again.
+- **Needs you › CALENDAR** marks a read meeting `✓ … 3 to place`, and Enter on it places them. One
+  that failed is `✗ couldn't read it`, and Enter reads it again. A meeting from before this week
+  that still has takeaways to place waits under the calendar's `Earlier` day.
 - The panel's **MEETINGS** list says where each meeting is: `3 to place`, `2 added`, `nothing for
   you`, `no transcript`. Enter on one opens it.
 

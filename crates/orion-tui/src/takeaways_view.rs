@@ -874,6 +874,7 @@ mod tests {
                 .unwrap(),
             online: true,
             join_url: None,
+            series: None,
         });
         m.stage = Stage::ToPlace;
         m.takeaways = vec![

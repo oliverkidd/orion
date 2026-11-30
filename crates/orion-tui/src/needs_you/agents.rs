@@ -1,6 +1,8 @@
 //! The board's AGENTS column: every session that wants you, of every
-//! kind, in one list — crashed first, then waiting on you (the longest
-//! first), then finished and unread.
+//! kind, in one list — crashed first, then waiting on you, then finished
+//! and unread, the newest first in each; last, the automations' sessions
+//! parked on the plan they wrote (a feature builder's first plan), which
+//! wait on a read rather than an answer.
 //!
 //! Which sessions count is the PALETTE's attention tiering
 //! ([`crate::palette::session_tier`]) with the PROJECT TABS' rule for a
@@ -21,10 +23,12 @@ use super::model::{Card, CardSource, CardTarget, Section};
 use crate::app::App;
 use crate::palette::PaletteTier;
 
-/// Urgency within the column: a crash over a question over a finish.
-const CRASHED: u8 = 2;
-const WAITING: u8 = 1;
-const FINISHED: u8 = 0;
+/// Urgency within the column: a crash over a question over a finish over
+/// an automation's plan.
+pub(super) const CRASHED: u8 = 3;
+pub(super) const WAITING: u8 = 2;
+pub(super) const FINISHED: u8 = 1;
+pub(super) const PLAN_PARKED: u8 = 0;
 
 /// The reason half of a card's second line — what the session wants of
 /// you: `asks a question`, `plan to approve`, `needs permission for
@@ -124,6 +128,16 @@ impl CardSource for Agents {
                     (None, false) => continue,
                 };
                 let wait = reason_of(app, agent);
+                // An automation's session holding its plan for you sits
+                // below the sessions you are working with.
+                let urgency = match (agent.automation.is_some(), wait) {
+                    (true, Some(WaitReason::Plan { .. }))
+                        if agent.status == AgentStatus::NeedsFeedback =>
+                    {
+                        PLAN_PARKED
+                    }
+                    _ => urgency,
+                };
                 // A question or a permission prompt says more than the
                 // card; a plan with nothing to build is the card's.
                 let asks_itself = agent.status == AgentStatus::NeedsFeedback
@@ -244,7 +258,7 @@ mod tests {
     /// The column's order: crashed, then waiting — the longest first —
     /// then finished; a session at rest is no card.
     #[test]
-    fn the_column_runs_crashed_then_waiting_longest_first_then_finished() {
+    fn the_column_runs_crashed_then_waiting_then_finished_newest_first_and_parked_plans_last() {
         use orion_core::{Project, ProjectId, Worktree};
         let mut app = App::new();
         app.tree.projects.push(Project {
@@ -273,7 +287,17 @@ mod tests {
             at("resting", AgentStatus::Finished, false, 2),
             at("asked first", AgentStatus::NeedsFeedback, false, 100),
             at("crashed", AgentStatus::Terminated, false, 500),
+            Agent {
+                automation: Some("feature_builder".into()),
+                ..at("builder", AgentStatus::NeedsFeedback, false, 900)
+            },
         ];
+        app.needs_you.reasons.insert(
+            AgentId("builder".into()),
+            WaitReason::Plan {
+                plan: "1. …".into(),
+            },
+        );
         app.needs_you.reasons.insert(
             AgentId("crashed".into()),
             WaitReason::Crash { exit_code: Some(1) },
@@ -293,9 +317,10 @@ mod tests {
             order,
             [
                 ("crashed", "agent · web · crashed, exit 1"),
-                ("asked first", "agent · web · waiting for you"),
                 ("asked later", "agent · web · plan to approve"),
+                ("asked first", "agent · web · waiting for you"),
                 ("finished", "agent · web · done"),
+                ("builder", "Feature builder · web · plan to approve"),
             ]
         );
     }

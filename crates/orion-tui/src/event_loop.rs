@@ -8211,6 +8211,30 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 KeyCode::Left => palette.board.sideways(false),
                 KeyCode::Right => palette.board.sideways(true),
                 _ if keys::JUMP.matches(&key) => activate::needs_you_card(app, out),
+                // The CALENDAR: Tab walks its days wherever the cursor is;
+                // space and `a` act on the meeting under it, and type
+                // anywhere else, as `r` does off a Slack card.
+                KeyCode::Tab | KeyCode::BackTab if !palette.board.calendar.is_empty() => {
+                    let day = match key.code {
+                        KeyCode::Tab => palette.board.day + 1,
+                        _ => palette.board.day.saturating_sub(1),
+                    };
+                    palette.board.show_day(day);
+                }
+                _ if keys::PICK.matches(&key)
+                    && palette.board.selected_meeting().is_some_and(|r| !r.earlier) =>
+                {
+                    if let Some(id) = palette.board.selected_meeting().map(|r| r.id.clone()) {
+                        crate::automations::meeting_takeaways::toggle_pick(app, &id);
+                    }
+                }
+                _ if keys::ALWAYS.matches(&key)
+                    && palette.board.selected_meeting().is_some_and(|r| !r.earlier) =>
+                {
+                    if let Some(id) = palette.board.selected_meeting().map(|r| r.id.clone()) {
+                        crate::automations::meeting_takeaways::toggle_series(app, &id);
+                    }
+                }
                 _ if keys::DONE.matches(&key) => crate::needs_you::done(app),
                 _ if keys::SNOOZE.matches(&key) => crate::needs_you::snooze(app),
                 // `r` on a SLACK card: the REPLY PANEL. On any other card
@@ -11953,14 +11977,31 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, out: &mut Vec<ClientRequest>) 
                 MouseEventKind::ScrollUp => board.step(-1),
                 MouseEventKind::ScrollDown => board.step(1),
                 MouseEventKind::Down(MouseButton::Left) => {
+                    // A day's tab shows that day, as Tab walks to it.
+                    let day = board
+                        .day_hits
+                        .iter()
+                        .find(|(rect, _)| rect.contains(mouse_pos))
+                        .map(|&(_, day)| day);
                     let hit = board
                         .hits
                         .iter()
                         .find(|(rect, _, _)| rect.contains(mouse_pos))
                         .map(|&(_, column, row)| (column, row));
-                    if let Some((column, row)) = hit {
+                    if let Some(day) = day {
+                        board.show_day(day);
+                    } else if let Some((column, row)) = hit {
+                        // A click on a meeting selects it; on the one
+                        // selected, it is Enter.
+                        let on_meeting = matches!(
+                            board.slots(column).get(row),
+                            Some(crate::needs_you::board::Slot::Meeting(_))
+                        );
+                        let already = board.column == column && board.row(column) == row;
                         board.select(column, row);
-                        activate::needs_you_card(app, out);
+                        if !on_meeting || already {
+                            activate::needs_you_card(app, out);
+                        }
                     }
                 }
                 _ => {}
@@ -27127,9 +27168,15 @@ mod tests {
         // Nothing typed: the NEEDS YOU BOARD, every section empty.
         assert!(text.contains("Needs you"), "the board:\n{text}");
         assert!(text.contains("type to jump to any"), "its search:\n{text}");
+        // The CALENDAR, in the meetings' place, has nothing on it.
         for section in crate::needs_you::model::Section::ALL {
+            if section == crate::needs_you::model::Section::Meetings {
+                continue;
+            }
             assert!(text.contains(section.empty()), "{section:?}:\n{text}");
         }
+        assert!(text.contains("CALENDAR"), "the calendar:\n{text}");
+        assert!(text.contains("Nothing on the calendar"), "{text}");
         // Typed, the jump list.
         for c in "agent".chars() {
             press(&mut app, KeyCode::Char(c), KeyModifiers::NONE, &mut out);
@@ -37488,6 +37535,14 @@ mod tests {
         }
     }
 
+    /// A Slack `ts` `n` seconds past a fixed point an hour ago: recent
+    /// enough for the board to show (`slack::MAX_AGE`), the same for the
+    /// whole test.
+    fn slack_ts(n: u64) -> String {
+        let hour_ago = (chrono::Utc::now().timestamp() as u64 - 3600) / 3600 * 3600;
+        format!("{}.000000", hour_ago + n)
+    }
+
     /// A mention of you in a thread of `#eng`, its newest message at `ts`:
     /// one SLACK card on the board.
     fn slack_mention(app: &mut App, ts: &str) {
@@ -37503,7 +37558,7 @@ mod tests {
             user: Some("U1".into()),
             text: "<@U0ME> can you look?".into(),
             ts: ts.into(),
-            thread_ts: Some("10.000000".into()),
+            thread_ts: Some(slack_ts(10)),
             subtype: None,
         };
         crate::needs_you::slack::heard(app, m, "{}");
@@ -37542,78 +37597,6 @@ mod tests {
             .collect()
     }
 
-    /// A digit on the NEEDS YOU BOARD types — a search may start with
-    /// one — even on a FACTORY card; the card's buttons take digits only
-    /// once Enter has opened them as a menu.
-    #[test]
-    fn a_factory_cards_buttons_take_digits_only_from_its_menu() {
-        use crate::factory::cards::{self, Button, Card as SlackCard, CardState, Recipient};
-        with_seeded_presets(|| {
-            let mut app = parity_tree();
-            let mut out = Vec::new();
-            let key = "week:2026-11-14";
-            cards::post(
-                &mut app,
-                SlackCard {
-                    key: key.into(),
-                    to: Recipient::Owner,
-                    context: "Week in review".into(),
-                    title: "The week".into(),
-                    body: vec!["Two fixes".into()],
-                    buttons: vec![
-                        Button::tap("approve", "Approve"),
-                        Button::tap("skip", "Skip"),
-                    ],
-                    image: None,
-                },
-            );
-            let state = |app: &App| {
-                app.factory_cards
-                    .iter()
-                    .find(|p| p.card.key == key)
-                    .map(|p| p.state.clone())
-            };
-            press(&mut app, KeyCode::Char('k'), KeyModifiers::SUPER, &mut out);
-            drawn_board_hits(&mut app);
-            let on_card = |app: &App| {
-                match &app.overlay {
-                Some(Overlay::Palette(p)) => p.board.selected().is_some_and(|c| {
-                    matches!(&c.target, crate::needs_you::model::CardTarget::Factory { key: k } if k == key)
-                }),
-                _ => false,
-            }
-            };
-            for _ in 0..20 {
-                if on_card(&app) {
-                    break;
-                }
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            assert!(on_card(&app), "the cursor on the factory card");
-
-            press(&mut app, KeyCode::Char('2'), KeyModifiers::NONE, &mut out);
-            assert_eq!(state(&app), Some(CardState::Open), "not pressed");
-            let Some(Overlay::Palette(palette)) = &app.overlay else {
-                panic!("the palette went");
-            };
-            assert_eq!(palette.query.as_str(), "2", "typed into the search");
-
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            drawn_board_hits(&mut app);
-            for _ in 0..20 {
-                if on_card(&app) {
-                    break;
-                }
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Menu(_))), "its menu");
-            press(&mut app, KeyCode::Char('2'), KeyModifiers::NONE, &mut out);
-            assert!(app.overlay.is_none(), "the menu went");
-            assert_eq!(state(&app), Some(CardState::Closed("Skip".into())));
-        });
-    }
-
     /// Enter on a SLACK card opens it in Slack and marks it done, so an
     /// answer given there that orion never hears doesn't leave it up —
     /// and a newer message brings it back.
@@ -37622,13 +37605,13 @@ mod tests {
         with_seeded_presets(|| {
             let mut app = parity_tree();
             let mut out = Vec::new();
-            slack_mention(&mut app, "11.000000");
+            slack_mention(&mut app, &slack_ts(11));
             assert_eq!(slack_cards(&app), 1);
             board_on_slack(&mut app, &mut out);
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert!(app.overlay.is_none(), "the board went");
             assert_eq!(slack_cards(&app), 0, "done as it opened");
-            slack_mention(&mut app, "12.000000");
+            slack_mention(&mut app, &slack_ts(12));
             assert_eq!(slack_cards(&app), 1, "a newer message brings it back");
         });
     }
@@ -37641,14 +37624,14 @@ mod tests {
         with_seeded_presets(|| {
             let mut app = parity_tree();
             let mut out = Vec::new();
-            slack_mention(&mut app, "11.000000");
+            slack_mention(&mut app, &slack_ts(11));
             board_on_slack(&mut app, &mut out);
             press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
             assert_eq!(
                 app.needs_you.reply_asks,
                 [Ask::Read {
                     channel: "C1".into(),
-                    thread: Some("10.000000".into()),
+                    thread: Some(slack_ts(10)),
                 }],
                 "the thread is read for the panel"
             );
@@ -37659,8 +37642,8 @@ mod tests {
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             let post = Ask::Post {
                 channel: "C1".into(),
-                root: Some("10.000000".into()),
-                thread: Some("10.000000".into()),
+                root: Some(slack_ts(10)),
+                thread: Some(slack_ts(10)),
                 text: "on it\ntoday".into(),
             };
             assert_eq!(
@@ -37695,7 +37678,7 @@ mod tests {
         with_seeded_presets(|| {
             let mut app = parity_tree();
             let mut out = Vec::new();
-            slack_mention(&mut app, "11.000000");
+            slack_mention(&mut app, &slack_ts(11));
             board_on_slack(&mut app, &mut out);
             press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
             type_into(&mut app, "on it", &mut out);
@@ -37739,7 +37722,7 @@ mod tests {
         with_seeded_presets(|| {
             let typed = |out: &mut Vec<ClientRequest>| {
                 let mut app = parity_tree();
-                slack_mention(&mut app, "11.000000");
+                slack_mention(&mut app, &slack_ts(11));
                 board_on_slack(&mut app, out);
                 press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, out);
                 type_into(&mut app, "on it", out);

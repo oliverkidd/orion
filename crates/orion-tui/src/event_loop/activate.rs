@@ -77,6 +77,12 @@ pub(super) fn needs_you_card(app: &mut App, out: &mut Vec<ClientRequest>) {
             return;
         }
         Some(Slot::Card(_)) => palette.board.selected().cloned(),
+        Some(Slot::Meeting(_)) => {
+            if let Some(row) = palette.board.selected_meeting().cloned() {
+                crate::needs_you::meetings::enter(app, &row);
+            }
+            return;
+        }
         None => None,
     };
     let Some(card) = card else {

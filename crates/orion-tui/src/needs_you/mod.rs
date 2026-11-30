@@ -4,9 +4,10 @@
 //!
 //! [`model`] is what the board is made of: the cards each source offers,
 //! the column and section each sits in, and what Done and Snooze hide.
-//! The sources are [`agents`], [`factory`] (the software factory's Slack
-//! cards, in the agents' column), [`linear`], [`reviews`], [`slack`] and
-//! [`meetings`]; [`board`] lays the cards out, walks them and draws them,
+//! The sources are [`agents`], [`linear`], [`reviews`], [`slack`] and
+//! [`meetings`]. The software factory's cards are not on the board: they
+//! sit on the rows of the sessions and worktrees they are about, and
+//! [`factory`] answers them there; [`board`] lays the cards out, walks them and draws them,
 //! and [`reply`] answers a Slack card from orion (`r`). [`State`] is what the app
 //! keeps for it between frames: the store, what the last polls heard,
 //! and why each session waits.
@@ -98,9 +99,8 @@ pub struct State {
 
 /// Every card a source offers now, hidden or not.
 fn offered(app: &App) -> Vec<Card> {
-    let sources: [&dyn CardSource; 6] = [
+    let sources: [&dyn CardSource; 5] = [
         &agents::Agents,
-        &factory::Factory,
         &linear::Inbox,
         &reviews::Reviews,
         &slack::Inbox,
@@ -133,9 +133,11 @@ pub fn refresh(app: &mut App) {
         return;
     }
     let fresh = cards(app);
+    let calendar = meetings::calendar(app);
     let kept = &app.needs_you.store.slack;
     if let Some(crate::app::Overlay::Palette(palette)) = &mut app.overlay {
         palette.board.set_cards(fresh);
+        palette.board.set_calendar(calendar);
         // The names Slack has given since the panel opened.
         if let Some(panel) = &mut palette.board.reply {
             panel.users.clone_from(&kept.users);

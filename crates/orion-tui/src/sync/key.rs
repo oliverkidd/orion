@@ -57,6 +57,9 @@ pub enum QueryKey {
     Calendar,
     /// One meeting's transcript, by meeting id.
     Transcript(String),
+    /// How far you have read each Slack conversation the NEEDS YOU board
+    /// waits on (`needs_you::slack::read_marks`): one key for the section.
+    SlackRead,
     // ---- Local ----
     /// A checkout's git status.
     GitStatus(WorktreeId),
@@ -74,6 +77,8 @@ pub enum Provider {
     Microsoft,
     /// The Claude and Cursor usage endpoints.
     Usage,
+    /// Slack's Web API, as the installing user.
+    Slack,
     /// git and the disk: never rate limited.
     Local,
 }
@@ -88,6 +93,7 @@ impl QueryKey {
             LinearView(_) | LinearInbox(_) | LinearIntake(_) | LinearTeams(_) => Provider::Linear,
             Usage(_) => Provider::Usage,
             Calendar | Transcript(_) => Provider::Microsoft,
+            SlackRead => Provider::Slack,
             GitStatus(_) | BaseFetch(_) => Provider::Local,
         }
     }
@@ -103,6 +109,7 @@ impl Provider {
     pub fn max_in_flight(self) -> usize {
         match self {
             Provider::GitHub => 4,
+            Provider::Slack => 1,
             Provider::Linear | Provider::Microsoft | Provider::Usage | Provider::Local => 2,
         }
     }
@@ -118,9 +125,11 @@ impl Provider {
     pub fn min_reask(self) -> std::time::Duration {
         match self {
             Provider::Local => std::time::Duration::from_secs(2),
-            Provider::GitHub | Provider::Linear | Provider::Microsoft | Provider::Usage => {
-                std::time::Duration::from_secs(5)
-            }
+            Provider::GitHub
+            | Provider::Linear
+            | Provider::Microsoft
+            | Provider::Usage
+            | Provider::Slack => std::time::Duration::from_secs(5),
         }
     }
 
@@ -132,6 +141,7 @@ impl Provider {
             Provider::Linear => "Linear",
             Provider::Microsoft => "Microsoft",
             Provider::Usage => "usage",
+            Provider::Slack => "Slack",
             Provider::Local => "git",
         }
     }

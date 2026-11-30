@@ -1,13 +1,12 @@
-//! The board's FACTORY cards: the software factory cards posted to you,
-//! still open (`App::factory_cards`, `factory::cards`) and about no live
-//! session — a ticket held for you, the day's new rules, the week's
-//! fixes, a pull request whose session is gone — in the AGENTS column,
-//! marked `◆`, with the Slack card's own buttons. A card about a live
-//! session isn't listed: that session's own card is, waiting on you with
-//! what the card asks (`needs_you::agents`), and `c` on its row answers
-//! it, in context. A card reaches Slack only once you go away.
+//! FACTORY cards answered in orion: the software factory cards posted to
+//! you, still open (`App::factory_cards`, `factory::cards`). They are not
+//! on the NEEDS YOU board — it is for jumping to sessions, and a ticket
+//! held for you or the week's fixes crowded them out. A card about a
+//! session or worktree sits on that row (`◆ card`), and `c` there answers
+//! it; a session with one up waits on you on the board with what the card
+//! asks (`needs_you::agents`). A card reaches Slack only once you go away.
 //!
-//! - **Enter** on one opens its buttons as a menu, the card's words above
+//! - **`c`** on a card's row opens its buttons as a menu, the card's words above
 //!   them; there **1–9** presses the button of that number at once. On
 //!   the board itself a digit types, as any key does: a search may start
 //!   with one. A button that asks for words (`Reply…`) opens a box for
@@ -24,15 +23,9 @@
 //! Only the cards that went to you are mirrored: a thin ticket's question
 //! to its reporter is theirs to answer.
 
-use chrono::{DateTime, Utc};
-
-use super::model::{Card, CardSource, CardTarget, Section};
 use crate::app::{App, ContextMenu, MenuAction, MenuItem, Overlay, PromptKind};
 use crate::factory::cards::{self, CardState, Posted};
 
-/// Where a factory card sorts among the sessions: with the ones waiting
-/// on you.
-const URGENCY: u8 = 1;
 /// The widest line of a card's words in its menu.
 const MENU_TEXT_W: usize = 72;
 /// The most lines of a card's words its menu shows.
@@ -46,40 +39,6 @@ fn open(app: &App) -> impl Iterator<Item = &Posted> {
 /// The open card under `key`.
 fn posted<'a>(app: &'a App, key: &str) -> Option<&'a Posted> {
     open(app).find(|p| p.card.key == key)
-}
-
-/// The FACTORY cards' source.
-pub struct Factory;
-
-impl CardSource for Factory {
-    fn cards(&self, app: &App) -> Vec<Card> {
-        open(app)
-            .filter(|p| {
-                !matches!(
-                    cards::place_of(app, &p.card.key),
-                    Some(cards::Place::Session(_))
-                )
-            })
-            .map(|p| {
-                let labels: Vec<&str> = p.card.buttons.iter().map(|b| b.label.as_str()).collect();
-                let mut sub = p.card.context.clone();
-                if !labels.is_empty() {
-                    sub.push_str(&format!(" · {}", labels.join(" · ")));
-                }
-                Card::new(
-                    Section::Agents,
-                    CardTarget::Factory {
-                        key: p.card.key.clone(),
-                    },
-                    p.card.title.clone(),
-                    sub,
-                    DateTime::from_timestamp_millis(p.at_ms).unwrap_or_else(Utc::now),
-                    URGENCY,
-                )
-                .with_mark(("◆", app.theme.accent))
-            })
-            .collect()
-    }
 }
 
 /// Enter on the card under `key`: its buttons as a menu, numbered as the
@@ -264,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn every_open_card_to_you_is_mirrored_with_its_buttons() {
+    fn only_the_open_cards_to_you_are_answerable_and_none_is_on_the_board() {
         let mut app = App::new();
         cards::post(&mut app, slack_card("issue:RIPLO-1"));
         let mut theirs = slack_card("issue:RIPLO-2");
@@ -272,14 +231,13 @@ mod tests {
         cards::post(&mut app, theirs);
         cards::post(&mut app, slack_card("issue:RIPLO-3"));
         cards::close(&mut app, "issue:RIPLO-3", "Skipped");
-        let mirrored = Factory.cards(&app);
-        assert_eq!(mirrored.len(), 1);
-        let card = &mirrored[0];
-        assert_eq!(card.title, "Fix the login loop");
-        assert_eq!(card.sub, "Bug fixer · riplo-os · Approve · Reply…");
-        assert_eq!(card.section, Section::Agents);
-        assert_eq!(card.key.0, "factory:issue:RIPLO-1");
-        assert_eq!(card.mark.map(|m| m.0), Some("◆"));
+        let open: Vec<&str> = open(&app).map(|p| p.card.key.as_str()).collect();
+        assert_eq!(open, ["issue:RIPLO-1"], "only the open one to you");
+        // None of them is a card on the NEEDS YOU board.
+        assert!(crate::needs_you::cards(&app).iter().all(|c| !matches!(
+            c.target,
+            crate::needs_you::model::CardTarget::Factory { .. }
+        )));
     }
 
     #[test]
@@ -313,7 +271,7 @@ mod tests {
         assert_eq!(key, "week:2026-11-14");
         let blocks = card.blocks.as_array().unwrap();
         assert_eq!(blocks.last().unwrap()["elements"][0]["text"], "✓ Approve");
-        assert!(Factory.cards(&app).is_empty(), "gone from the board");
+        assert_eq!(open(&app).count(), 0, "no longer open");
         assert!(
             !press_nth(&mut app, "week:2026-11-14", 1),
             "and from its keys"
@@ -347,7 +305,7 @@ mod tests {
         assert!(press_nth(&mut app, "pr:https://x.y/7:verdict", 1));
         assert_eq!(crate::open_url::take_opened(), ["https://x.y/7"]);
         assert_eq!(app.outbox.len(), sent, "nothing dispatched or closed");
-        assert_eq!(Factory.cards(&app).len(), 1, "still on the board");
+        assert_eq!(open(&app).count(), 1, "still open");
     }
 
     #[test]
@@ -367,10 +325,10 @@ mod tests {
     }
 
     #[test]
-    fn a_press_on_slack_takes_the_card_off_the_board() {
+    fn a_press_on_slack_closes_the_card_here() {
         let mut app = App::new();
         cards::post(&mut app, slack_card("issue:RIPLO-1"));
         cards::on_action(&mut app, "issue:RIPLO-1", "approve", None, true);
-        assert!(Factory.cards(&app).is_empty());
+        assert_eq!(open(&app).count(), 0);
     }
 }

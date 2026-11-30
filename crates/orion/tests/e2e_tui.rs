@@ -527,7 +527,7 @@ fn tui_cmd_k_is_the_needs_you_board_until_you_type() {
         "No Linear issues waiting for you",
         "No code reviews waiting for you",
         "No Slack messages waiting for you",
-        "No meetings waiting for you",
+        "Nothing on the calendar",
     ] {
         tui.wait_for_text(empty);
     }

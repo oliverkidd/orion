@@ -287,13 +287,14 @@ when one is running or starts within the hour (`▸ Standup in 12m · Teams`, on
 connected). Three columns:
 
 1. **AGENTS** — every session that wants you, of every kind, in one list: crashed first, then
-   waiting on you (the longest waiting first), then finished and unread. A card reads its name and
-   how long ago, then `agent · project · reason` — `asks a question`, `plan to approve`,
+   waiting on you, then finished and unread, the newest first in each. An automation's session
+   parked on the plan it wrote (a feature builder's first plan) comes last. A card reads its name
+   and how long ago, then `agent · project · reason` — `asks a question`, `plan to approve`,
    `needs permission for Bash`, `crashed, exit 1`, `draft PR #12 ready`, `done`. A session with a
    software factory card up about it waits on you while the card is up, the reason saying what the
-   card asks (`◆ Review: no pictures`): `Enter` lands on it, and `c` there answers the card. A
-   factory card about no live session — a ticket held for you, the day's new rules — is a card of
-   its own here, marked `◆`, whose `Enter` lists its buttons.
+   card asks (`◆ Review: no pictures`): `Enter` lands on it, and `c` there answers the card. Factory
+   cards themselves are not on the board: one about a worktree sits on its row, and the rest — the
+   week's fixes, the day's new rules — reach you on Slack once you step away.
 2. **LINEAR** — one card per live ticket of yours: those assigned to you in triage, todo or a
    started state (never the backlog, done or cancelled), and those your unread notifications are
    about (mentions, new comments on issues you're in, issues given to you). A card reads
@@ -305,9 +306,14 @@ connected). Three columns:
    list, and messages with your keywords (Settings › Connections › SLACK). A card reads the
    sender's name and the message's first line, then `direct message` or `#channel · mentions you`;
    a conversation's later messages move its one card on. It goes by itself when you post there
-   later, in the same thread or at the top of the same DM or channel — over **MEETINGS**: a Teams
-   meeting whose takeaways are ready to place, `Standup` over `3 takeaways for you to place`
-   ([Meeting takeaways](sessions.md#meeting-takeaways)).
+   later, in the same thread or at the top of the same DM or channel — over the **CALENDAR**: this
+   week's meetings, Monday to Sunday, one day at a time (the days on the heading's right, today's
+   underlined; `Earlier` too while a meeting from before this week still has takeaways to place).
+   One line a meeting: its time, a mark, its subject (`↻` for a series you always read) and what
+   became of it — `○` not picked, `◉` picked (`reads at end`, `reading…`), `✓` read (`3 to
+   place`), `✗` no transcript, `·` no Teams link. The selected one spells its keys on the line
+   under it. Only the meetings you pick here are read for
+   [meeting takeaways](sessions.md#meeting-takeaways), unless **Read every Teams meeting** is on.
 
 A section with more cards than fit ends on `+N more  →`; `→` on it (or a click) unfolds it over its
 column, `←` folds it back. An empty section says so — `No agents waiting for you`, `No Linear issues
@@ -321,6 +327,10 @@ waiting for you`, and so on — and nothing else.
 | `Enter`, a click | jump to it: a session waiting on you attaches, a finished one is landed on, a Linear issue opens in the issues modal, a pull request is landed on in its project (or opens in the browser when it is no orion project's), a Slack message opens in Slack by its link — and is marked done, as `⌘D` does, so it comes back only with a newer message — a meeting opens its takeaways to place |
 | `⌘D` | done: the card goes until it changes — the session waits again, the ticket changes or a new comment or Slack message lands — and a Linear card's notifications are marked read in Linear |
 | `r` | on a Slack card, the REPLY PANEL in place of the right two columns (below); on any other card it types |
+| `Tab` / `⇧Tab`, a click on a day | the CALENDAR's next or previous day, the cursor on its first meeting |
+| `space` | on a calendar meeting: picked for meeting takeaways — read when it ends, or now when it has — or no longer; on a sitting of a series you always read, skipped. Elsewhere it types |
+| `a` | on a calendar meeting: every sitting of its series read from now on, or no longer. Elsewhere it types |
+| `Enter`, a click | on a calendar meeting with takeaways to place, its takeaways (one that couldn't be read is read again); on any other, as `space`. A first click on a meeting only selects it |
 | `⌘Z` | snooze: the card goes for an hour |
 | `Esc` | back to the grid |
 

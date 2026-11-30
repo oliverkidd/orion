@@ -1,16 +1,18 @@
-//! The CALENDAR: the signed-in user's meetings from now to twelve hours
-//! on, read from Graph's `calendarView` off the loop by the RESOLVER
+//! The CALENDAR: the signed-in user's meetings this week, Monday to
+//! Sunday in local time ([`week_of`]), read from Graph's `calendarView` off the loop by the RESOLVER
 //! (`QueryKey::Calendar`, `sync::services`) — every [`DEFAULT_INTERVAL`]
 //! while MEETING TAKEAWAYS is on and needs it, and otherwise only as the
 //! footer's next meeting comes on screen or the window takes focus back,
 //! when the last read is that old ([`interval`]; the e2e tests turn it
-//! off). The footer shows the next one ([`footer_text`]); meeting
-//! takeaways read the list (`App::microsoft.events`) for online meetings
-//! that have ended.
+//! off), and while the NEEDS YOU board is open. The footer shows the next
+//! one ([`footer_text`]); the board's CALENDAR lists them by day for you
+//! to pick the ones meeting takeaways read; meeting takeaways read the
+//! list (`App::microsoft.events`) for picked online meetings that have
+//! ended.
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
 
 use super::graph;
@@ -24,9 +26,6 @@ pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// How far ahead a meeting shows in the footer.
 pub const SOON: chrono::Duration = chrono::Duration::minutes(60);
-
-/// How far ahead a read of the calendar looks.
-const AHEAD: chrono::Duration = chrono::Duration::hours(12);
 
 /// The most of a meeting's subject the footer spends cells on.
 const SUBJECT_MAX: usize = 28;
@@ -44,6 +43,9 @@ pub struct Event {
     /// Its join link, for an online meeting — what
     /// `/me/onlineMeetings?$filter=JoinWebUrl eq '…'` finds it by.
     pub join_url: Option<String>,
+    /// The recurring series it is a sitting of (Graph's `seriesMasterId`);
+    /// None for a one-off.
+    pub series: Option<String>,
 }
 
 impl Event {
@@ -59,23 +61,38 @@ pub fn interval() -> Option<Duration> {
     orion_core::env::secs_override(orion_core::env::MICROSOFT_POLL_SECS, DEFAULT_INTERVAL)
 }
 
-/// The `calendarView` ask for `now` to twelve hours on.
-pub fn path(now: DateTime<Utc>) -> String {
+/// The week `now` falls in, in its own time zone: Monday's midnight to the
+/// next Monday's.
+pub fn week_of<Tz: TimeZone>(now: &DateTime<Tz>) -> (DateTime<Utc>, DateTime<Utc>) {
+    let monday = crate::todos::monday(now.date_naive());
+    let midnight = |day: chrono::NaiveDate| {
+        let naive = day.and_hms_opt(0, 0, 0).unwrap_or_default();
+        now.timezone()
+            .from_local_datetime(&naive)
+            .earliest()
+            .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc))
+    };
+    (midnight(monday), midnight(monday + chrono::Days::new(7)))
+}
+
+/// The `calendarView` ask for `from` to `to`.
+pub fn path(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
     let at = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
     format!(
         "/me/calendarView?startDateTime={}&endDateTime={}\
-         &$select=id,subject,start,end,isAllDay,isCancelled,isOnlineMeeting,onlineMeeting\
-         &$orderby=start/dateTime&$top=50",
-        at(now),
-        at(now + AHEAD),
+         &$select=id,subject,start,end,isAllDay,isCancelled,isOnlineMeeting,onlineMeeting,seriesMasterId\
+         &$orderby=start/dateTime&$top=200",
+        at(from),
+        at(to),
     )
 }
 
-/// Read the calendar (blocking).
+/// Read this week's calendar (blocking).
 pub fn fetch(ms: &MicrosoftSettings, now: DateTime<Utc>) -> Result<Vec<Event>, String> {
     // Times in UTC, so they parse without a zone table.
     let headers = ["Prefer: outlook.timezone=\"UTC\"".to_string()];
-    let body = graph::get(ms, &path(now), &headers)?;
+    let (from, to) = week_of(&now.with_timezone(&chrono::Local));
+    let body = graph::get(ms, &path(from, to), &headers)?;
     parse(&body)
 }
 
@@ -102,6 +119,8 @@ struct RawEvent {
     is_online_meeting: bool,
     #[serde(default)]
     online_meeting: Option<RawOnline>,
+    #[serde(default)]
+    series_master_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +157,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<Event>, String> {
                     .unwrap_or_else(|| "Meeting".into()),
                 online: e.is_online_meeting,
                 join_url: e.online_meeting.and_then(|o| o.join_url),
+                series: e.series_master_id.filter(|s| !s.is_empty()),
             })
         })
         .collect();
@@ -254,12 +274,22 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_covers_now_to_twelve_hours_on() {
-        let path = path(at(9, 30));
+    fn the_ask_covers_this_week_monday_to_sunday() {
+        // Sunday 8 November 2026: the week began on Monday the 2nd.
+        let (from, to) = week_of(&at(9, 30));
+        let path = path(from, to);
         assert!(path.starts_with(
-            "/me/calendarView?startDateTime=2026-11-08T09:30:00Z&endDateTime=2026-11-08T21:30:00Z"
+            "/me/calendarView?startDateTime=2026-11-02T00:00:00Z&endDateTime=2026-11-09T00:00:00Z"
         ));
         assert!(path.contains("$select=id,subject,start,end,"));
+        assert!(path.contains("seriesMasterId"));
+        // A Monday is its own week's first day; in a zone ahead of UTC,
+        // its midnight is the Sunday evening before in UTC.
+        let tz = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let monday = tz.with_ymd_and_hms(2026, 11, 9, 8, 0, 0).unwrap();
+        let (from, to) = week_of(&monday);
+        assert_eq!(from, Utc.with_ymd_and_hms(2026, 11, 8, 22, 0, 0).unwrap());
+        assert_eq!(to, Utc.with_ymd_and_hms(2026, 11, 15, 22, 0, 0).unwrap());
     }
 
     #[test]
@@ -300,6 +330,7 @@ mod tests {
             end: at(11, 0),
             online: true,
             join_url: None,
+            series: None,
         }];
         let text = footer_text(&events, at(9, 50)).unwrap();
         assert!(text.chars().count() < 50, "{text}");

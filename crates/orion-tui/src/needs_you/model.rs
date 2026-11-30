@@ -212,12 +212,18 @@ pub trait CardSource {
     fn cards(&self, app: &App) -> Vec<Card>;
 }
 
-/// `cards` in board order: most urgent first, then the longest waiting.
+/// `cards` in board order: most urgent first, then — for AGENTS, which
+/// you open the board to jump between — the newest, and for every other
+/// section the longest waiting.
 pub fn sort(cards: &mut [Card]) {
+    let age = |c: &Card| match c.section {
+        Section::Agents => -c.since.timestamp_millis(),
+        _ => c.since.timestamp_millis(),
+    };
     cards.sort_by(|a, b| {
         b.urgency
             .cmp(&a.urgency)
-            .then(a.since.cmp(&b.since))
+            .then(age(a).cmp(&age(b)))
             .then_with(|| a.key.cmp(&b.key))
     });
 }

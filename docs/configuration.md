@@ -162,9 +162,12 @@ column's cards on the [Needs you board](keys.md#needs-you-k); turning a row off 
 made. A thread counts as yours once you post in it, or when you started it. Channels are matched
 by name (`#eng`), which orion asks Slack for once per channel; a keyword matches anywhere in a
 message, any case. **Banner and sound** rings the feedback sound and, while orion's window is in
-the background, posts a desktop notification naming the sender. An app made from an older copy of
-the manifest lacks the `channels:read` and `groups:read` user scopes that name channels: add them
-under OAuth & Permissions and reinstall. The factory's Slack cards also need the bot scopes
+the background, posts a desktop notification naming the sender. A card goes when you post in its
+conversation or thread, when you have read its newest message in Slack itself (asked every two
+minutes while the board is open and every ten besides), or once its newest message is three days
+old. An app made from an older copy of the manifest lacks the `channels:read` and `groups:read`
+user scopes that name channels, or the `im:read` and `mpim:read` ones that say how far you have
+read a direct message: add them under OAuth & Permissions and reinstall. The factory's Slack cards also need the bot scopes
 `users:read`, `users:read.email` (a card to a ticket's reporter, found by email) and `files:write`
 (a PR's pictures in its card's thread); phone messages work without them, and the first card that
 needs one says to reinstall the app.
@@ -189,6 +192,9 @@ needs one says to reinstall the app.
   [Your next meeting](sessions.md#your-next-meeting).
 - **Takeaways from Teams transcripts** (`microsoft.takeaways`): off, [meeting takeaways](sessions.md#meeting-takeaways)
   never asks Microsoft for a transcript, whatever its own **On** says.
+- **Read every Teams meeting** (`microsoft.takeaways_every_meeting`, off): off, meeting takeaways
+  read only the meetings you pick on the Needs you board's CALENDAR (`space`) and the sittings of
+  the series you always read (`a`); on, every Teams meeting that ends, less the sittings you skip.
 
 orion signs in with these delegated permissions: `User.Read`, `Calendars.Read`,
 `OnlineMeetings.Read`, `OnlineMeetingTranscript.Read.All` and `offline_access`.
@@ -583,6 +589,7 @@ window is focused and you are not away:
 | The pull request a cursor rests on | 1 min | 30 s while its checks run |
 | A checkout's pull request, for a branch no open list has (never the base branch) | 5 min | — |
 | Needs you's reviews and Linear notifications | 1 min | — |
+| How far you have read the Slack cards' conversations | 2 min while the board is open, else 10 min | — |
 | The Linear view | 1 min (5 min for the selected project's prefetch) | — |
 | Account usage | 10 min | — |
 | The selected checkout's changed files, lines and `⇡⇣` | every selection | 15 s, besides every change THE GIT WATCHER sees |

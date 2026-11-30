@@ -111,6 +111,9 @@ pub fn policy(key: &QueryKey) -> Policy {
         // Each look is scheduled by its meeting (`LOOKS_AFTER`), and a
         // failed one counts as a look.
         Transcript(_) => shown(mins(2)),
+        // One call per waiting conversation, under Slack's 50 a minute:
+        // two minutes fresh while the board is open.
+        SlackRead => shown(mins(2)),
         // A checkout's read. The selected one is read every time it is
         // selected (no sooner than THE FLOOR, `Provider::min_reask`, after
         // the last read) and whenever the GIT WATCHER says it changed;

@@ -3844,10 +3844,6 @@ mod tests {
         assert!(flash.ends_with("c on its row to answer"), "{flash}");
         assert_eq!(place_of(&app, key), Some(session.clone()));
         assert_eq!(waiting_at(&app, &session), 1);
-        assert!(
-            crate::needs_you::factory::Factory.cards(&app).is_empty(),
-            "its session stands for it"
-        );
         let agents = crate::needs_you::agents::Agents.cards(&app);
         assert_eq!(agents.len(), 1, "the session waits on you");
         assert!(
@@ -3857,19 +3853,16 @@ mod tests {
             "{}",
             agents[0].sub
         );
-        // Its session archived: the worktree wears it instead, and the
-        // board lists the card itself.
+        // Its session archived: the worktree wears it instead.
         app.tree.agents[0].archived = true;
         let worktree = Place::Worktree(WorktreeId("w7".into()));
         assert_eq!(place_of(&app, key), Some(worktree.clone()));
         assert_eq!(waiting_at(&app, &worktree), 1);
-        assert_eq!(crate::needs_you::factory::Factory.cards(&app).len(), 1);
         app.tree.agents[0].archived = false;
         // Answered in orion: gone everywhere, and closed for the daemon.
         app.outbox.clear();
         crate::needs_you::factory::press(&mut app, key, "build", Some("Do it".into()));
         assert_eq!(waiting_at(&app, &session), 0);
-        assert!(crate::needs_you::factory::Factory.cards(&app).is_empty());
         assert!(app
             .outbox
             .iter()

@@ -4,8 +4,9 @@
 //! | Key | Asked | Lands in |
 //! |---|---|---|
 //! | `Usage(account)` | the ACCOUNT USAGE modal (`⇧U`); once as an agent picker or a launch box opens, or the factory is about to choose an account ([`glance_usage`]); 10 min stale | `usage::land` |
-//! | `Calendar` | every 30 min while MEETING TAKEAWAYS is on; else as the footer's next meeting comes on screen or the window takes focus back, 30 min stale | `microsoft::land_calendar` |
+//! | `Calendar` (this week) | every 30 min while MEETING TAKEAWAYS is on; else as the footer's next meeting or the NEEDS YOU board's calendar comes on screen or the window takes focus back, 30 min stale | `microsoft::land_calendar` |
 //! | `Transcript(meeting)` | at 2, 10 and 30 minutes after a meeting ends, while MEETING TAKEAWAYS is on | `meeting_takeaways::land` |
+//! | `SlackRead` | while the NEEDS YOU board is open (2 min stale), and every [`SLACK_READ_EVERY`] while Slack cards wait | `needs_you::slack::land_reads` |
 //!
 //! A usage endpoint's 429 pauses every usage read for an hour
 //! (`gate::USAGE_PAUSE`); Graph's pauses Microsoft for ten minutes
@@ -23,6 +24,11 @@ use crate::fetch::Ticket;
 /// this only paces one whose look is held off — a backoff, a pause.
 const TRANSCRIPT_DUE: Duration = Duration::from_secs(60);
 
+/// How often the Slack cards waiting on you are checked against what you
+/// have read in Slack with the board shut, so the header's count drops
+/// too.
+pub const SLACK_READ_EVERY: Duration = Duration::from_secs(10 * 60);
+
 /// What the screen shows of these services: every account's usage while
 /// the ACCOUNT USAGE modal is up, and the calendar while the footer's
 /// next meeting is on and Microsoft 365 is signed in.
@@ -34,11 +40,16 @@ pub fn visible(app: &App) -> Vec<(QueryKey, Seen)> {
         }
     }
     let ms = &app.microsoft.settings;
-    if ms.footer_meeting
+    // The footer's next meeting, and the NEEDS YOU board's calendar.
+    let board = matches!(app.overlay, Some(Overlay::Palette(_)));
+    if (ms.footer_meeting || board)
         && app.microsoft.connected(ms)
         && crate::microsoft::calendar::interval().is_some()
     {
         seen.push((QueryKey::Calendar, Seen::Shown));
+    }
+    if board && crate::needs_you::slack::reads(app) {
+        seen.push((QueryKey::SlackRead, Seen::Shown));
     }
     seen
 }
@@ -47,6 +58,9 @@ pub fn visible(app: &App) -> Vec<(QueryKey, Seen)> {
 /// hour, and each ended meeting's transcript when its next look is due.
 pub fn needs(app: &App) -> Vec<(QueryKey, Duration)> {
     let mut needs = Vec::new();
+    if crate::needs_you::slack::reads(app) {
+        needs.push((QueryKey::SlackRead, SLACK_READ_EVERY));
+    }
     if !crate::automations::meeting_takeaways::watching(app) {
         return needs;
     }
@@ -93,6 +107,8 @@ pub enum Answer {
         found: crate::automations::meeting_takeaways::Found,
         error: Option<FetchError>,
     },
+    /// How far each waiting Slack conversation was read.
+    SlackRead(Result<Vec<crate::needs_you::slack::ReadMark>, FetchError>),
 }
 
 impl Answer {
@@ -103,6 +119,7 @@ impl Answer {
                 error.as_ref().map_or(Ok(()), Err)
             }
             Answer::Calendar(events) => events.as_ref().map(|_| ()),
+            Answer::SlackRead(marks) => marks.as_ref().map(|_| ()),
         }
     }
 }
@@ -201,6 +218,20 @@ pub fn spawn(app: &App, ticket: Ticket<QueryKey>, tx: tokio::sync::mpsc::Unbound
                 );
             });
         }
+        QueryKey::SlackRead => {
+            let places = crate::needs_you::slack::read_places(app);
+            tokio::spawn(async move {
+                let marks = tokio::task::spawn_blocking(move || {
+                    crate::needs_you::slack::read_marks(&places)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .map_err(|why| {
+                    gate::failure(why, crate::needs_you::slack::READ_PAUSE, Instant::now())
+                });
+                send(ticket, Answer::SlackRead(marks));
+            });
+        }
         other => {
             tracing::debug!(key = ?other, "no service fetch answers this key");
             let answer = super::spawn::Answer::Unanswered;
@@ -220,6 +251,9 @@ pub fn land(app: &mut App, key: QueryKey, answer: Answer) {
     match (key, answer) {
         (QueryKey::Usage(id), Answer::Usage { result, .. }) => {
             crate::usage::land(app, crate::usage::Answer { id, result });
+        }
+        (QueryKey::SlackRead, Answer::SlackRead(Ok(marks))) => {
+            crate::needs_you::slack::land_reads(app, &marks);
         }
         (QueryKey::Calendar, Answer::Calendar(events)) => {
             let events = events.map_err(|e| e.summary());
@@ -355,6 +389,7 @@ mod tests {
             end,
             online: true,
             join_url: Some("https://teams/x".into()),
+            series: None,
         };
         app.automations
             .meetings
