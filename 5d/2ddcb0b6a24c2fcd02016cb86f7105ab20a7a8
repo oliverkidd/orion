@@ -1,0 +1,39 @@
+crates/orion-tui/src/ui.rs
+  s_f978b3c8549639::t_71070c34885ffa 4252-4258,4317
+crates/orion-tui/src/links.rs
+  s_f978b3c8549639::t_f3ba2630c585ee 59-70,72-89,93-129,134-138,145-147,153-165,184-207,289,294,297-308,310-322,547
+  s_f978b3c8549639::t_efce19c286966b 130-133
+  s_f978b3c8549639::t_91e8c8ea0284f6 265,638-640,647-664,666-673,681-686,690-699
+  s_f978b3c8549639::t_002a26c95578a7 641-646,674-680
+  s_f978b3c8549639::t_71070c34885ffa 139-144,148-152,166-183
+  s_f978b3c8549639::t_acb1e9f28933b9 687-689
+  s_f978b3c8549639::t_e52756c7d9915b 665
+  s_b37c1bfa07c474::t_46eda142f9d58e 700
+crates/orion-tui/src/event_loop.rs
+  s_f978b3c8549639::t_71070c34885ffa 22846,22879
+  s_f978b3c8549639::t_91e8c8ea0284f6 6278,6314,22880-22882
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d2ddcb0b6a24c2fcd02016cb86f7105ab20a7a8",
+  "prompts": {},
+  "sessions": {
+    "s_b37c1bfa07c474": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b4aa36cd-48aa-491e-a6e0-c674349162e5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    },
+    "s_f978b3c8549639": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9c794a2b-5f1a-457c-92eb-374985424a06",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
