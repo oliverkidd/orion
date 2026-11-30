@@ -56,10 +56,153 @@ pub fn visible_links(screen: &vt100::Screen) -> Vec<TermLink> {
 /// Scan the visible screen for file-path references (`src/app.rs:12`,
 /// `Cargo.toml`, `/abs/path.py`, `a/diff/path.ts`), joining wrapped rows
 /// the way `visible_links` does.
-pub fn visible_file_links(screen: &vt100::Screen) -> Vec<FileLink> {
+///
+/// A path the CLI broke across rows itself is joined too. Claude (Ink)
+/// wraps its own text, hard-breaking a word longer than its column — a
+/// `/private/tmp/claude-501/…/scratchpad/plan.md` almost always is — and
+/// ends each row with a real line break, so the terminal never marks the
+/// row wrapped and the scan would see a dead head and a tail that names
+/// nothing. A path running to a row's end is joined with the path
+/// starting the next row(s) when `is_file` says the joined path is one
+/// (resolved as a click would: against the session's worktree).
+pub fn visible_file_links(screen: &vt100::Screen, is_file: impl Fn(&str) -> bool) -> Vec<FileLink> {
+    let mut lines: Vec<Vec<(char, (u16, u16))>> = Vec::new();
+    for_each_logical_line(screen, |line| lines.push(line.to_vec()));
     let mut links = Vec::new();
-    for_each_logical_line(screen, |line| scan_file_line(line, &mut links));
+    // Where each line's scan starts: past a path a hard break carried onto it.
+    let mut from = vec![0; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        match hard_wrapped_path(&lines, i, from[i], &is_file) {
+            Some(joined) => {
+                scan_file_line(&line[from[i]..joined.head], &mut links);
+                links.push(joined.link);
+                from[joined.last] = joined.resume;
+                i = joined.last;
+            }
+            None => {
+                scan_file_line(&line[from[i]..], &mut links);
+                i += 1;
+            }
+        }
+    }
     links
+}
+
+/// Rows a hard-broken path is followed across, at most.
+const MAX_HARD_WRAP_ROWS: usize = 8;
+
+/// A path [`hard_wrapped_path`] joined across rows: the link, where it
+/// starts on its first line (`head`), and the line it ends on (`last`)
+/// with the index that line's scan resumes from.
+struct HardWrapped {
+    link: FileLink,
+    head: usize,
+    last: usize,
+    resume: usize,
+}
+
+/// The path that runs off the end of `lines[i]` (scanned from `from`) and
+/// carries on at the start of the line(s) after, when `is_file` says the
+/// joined path is a file. The longest join that is one wins, so a path
+/// spanning three rows isn't cut at the second.
+fn hard_wrapped_path(
+    lines: &[Vec<(char, (u16, u16))>],
+    i: usize,
+    from: usize,
+    is_file: &impl Fn(&str) -> bool,
+) -> Option<HardWrapped> {
+    let line = &lines[i];
+    let end = last_nonblank(line)? + 1;
+    if end <= from || !is_path_char(line[end - 1].0) {
+        return None;
+    }
+    let mut head = end;
+    while head > from && is_path_char(line[head - 1].0) {
+        head -= 1;
+    }
+    // A URL owns its span, here as in the scan.
+    let word = line[..head]
+        .iter()
+        .rposition(|&(c, _)| c == ' ')
+        .map_or(0, |p| p + 1);
+    let in_url = line[word..end]
+        .windows(3)
+        .any(|w| matches!(w, [(':', _), ('/', _), ('/', _)]));
+    if in_url {
+        return None;
+    }
+    let mut pieces: Vec<(char, (u16, u16))> = line[head..end].to_vec();
+    // (line, where its piece starts, the join through the rest of it)
+    let mut tries = Vec::new();
+    for (j, next) in lines
+        .iter()
+        .enumerate()
+        .skip(i + 1)
+        .take(MAX_HARD_WRAP_ROWS)
+    {
+        let Some(h0) = first_nonblank(next) else {
+            break;
+        };
+        let h1 = h0
+            + next[h0..]
+                .iter()
+                .take_while(|&&(c, _)| is_path_char(c))
+                .count();
+        if h1 == h0 {
+            break;
+        }
+        let mut joined = pieces.clone();
+        // The rest of the row, so a `:12` after the path is read too.
+        joined.extend_from_slice(&next[h0..]);
+        tries.push((j, h0, pieces.len(), joined));
+        // Only a row the path fills can carry it on to the next.
+        if last_nonblank(next) != Some(h1 - 1) {
+            break;
+        }
+        pieces.extend_from_slice(&next[h0..h1]);
+    }
+    tries
+        .into_iter()
+        .rev()
+        .find_map(|(last, h0, before, joined)| {
+            let (token, line_no, len) = read_path(&joined, 0);
+            // A slash in it, so a word ending one row of prose and a name
+            // starting the next aren't asked of the disk.
+            let path = token.contains('/') && path_qualifies(&token, line_no.is_some());
+            (path && is_file(&token)).then(|| HardWrapped {
+                link: FileLink {
+                    path: token,
+                    line: line_no,
+                    segments: segments_of(&joined[..len]),
+                },
+                head,
+                last,
+                resume: h0 + len - before,
+            })
+        })
+}
+
+fn first_nonblank(line: &[(char, (u16, u16))]) -> Option<usize> {
+    line.iter().position(|&(c, _)| c != ' ')
+}
+
+fn last_nonblank(line: &[(char, (u16, u16))]) -> Option<usize> {
+    line.iter().rposition(|&(c, _)| c != ' ')
+}
+
+/// The cells of `span` as one inclusive `(row, col_start, col_end)`
+/// segment per run of adjacent cells.
+fn segments_of(span: &[(char, (u16, u16))]) -> Vec<(u16, u16, u16)> {
+    let mut segments: Vec<(u16, u16, u16)> = Vec::new();
+    for &(_, (col, row)) in span {
+        match segments.last_mut() {
+            Some(seg) if seg.0 == row && seg.2 + 1 == col => seg.2 = col,
+            _ => segments.push((row, col, col)),
+        }
+    }
+    segments
 }
 
 /// Walk the screen one logical line at a time: each entry is a char plus
@@ -119,13 +262,7 @@ fn scan_line(line: &[(char, (u16, u16))], links: &mut Vec<TermLink>) {
             continue;
         }
         let url: String = line[i..end].iter().map(|&(c, _)| c).collect();
-        let mut segments: Vec<(u16, u16, u16)> = Vec::new();
-        for &(_, (col, row)) in &line[i..end] {
-            match segments.last_mut() {
-                Some(seg) if seg.0 == row && seg.2 + 1 == col => seg.2 = col,
-                _ => segments.push((row, col, col)),
-            }
-        }
+        let segments = segments_of(&line[i..end]);
         links.push(TermLink { url, segments });
         i = end;
     }
@@ -149,40 +286,40 @@ fn scan_file_line(line: &[(char, (u16, u16))], links: &mut Vec<FileLink>) {
             i += 1;
             continue;
         }
-        let start = i;
-        let mut end = i;
-        while end < n && is_path_char(line[end].0) {
-            end += 1;
-        }
-        // A trailing dot is sentence context ("see src/app.rs."), never an
-        // extension.
-        let mut tok_end = end;
-        while tok_end > start && line[tok_end - 1].0 == '.' {
-            tok_end -= 1;
-        }
-        let token: String = line[start..tok_end].iter().map(|&(c, _)| c).collect();
-        let (line_no, suffix_len) = if tok_end == end {
-            line_suffix(&line[end..])
-        } else {
-            (None, 0) // "src/app.rs." — the dot severs any suffix
-        };
+        let (token, line_no, end) = read_path(line, i);
         if path_qualifies(&token, line_no.is_some()) {
-            let span = &line[start..end + suffix_len];
-            let mut segments: Vec<(u16, u16, u16)> = Vec::new();
-            for &(_, (col, row)) in span {
-                match segments.last_mut() {
-                    Some(seg) if seg.0 == row && seg.2 + 1 == col => seg.2 = col,
-                    _ => segments.push((row, col, col)),
-                }
-            }
             links.push(FileLink {
                 path: token,
                 line: line_no,
-                segments,
+                segments: segments_of(&line[i..end]),
             });
         }
-        i = end + suffix_len;
+        i = end;
     }
+}
+
+/// The path-character run starting at `start`: its token (trailing dots
+/// dropped), the line its `:12`-style suffix names, and the index past
+/// the run and suffix.
+fn read_path(line: &[(char, (u16, u16))], start: usize) -> (String, Option<u64>, usize) {
+    let n = line.len();
+    let mut end = start;
+    while end < n && is_path_char(line[end].0) {
+        end += 1;
+    }
+    // A trailing dot is sentence context ("see src/app.rs."), never an
+    // extension.
+    let mut tok_end = end;
+    while tok_end > start && line[tok_end - 1].0 == '.' {
+        tok_end -= 1;
+    }
+    let token: String = line[start..tok_end].iter().map(|&(c, _)| c).collect();
+    let (line_no, suffix_len) = if tok_end == end {
+        line_suffix(&line[end..])
+    } else {
+        (None, 0) // "src/app.rs." — the dot severs any suffix
+    };
+    (token, line_no, end + suffix_len)
 }
 
 /// Parse a `:12`, `:12:5` (line:col), `#L12`, or `†L12` suffix at the head
@@ -407,7 +544,7 @@ mod tests {
     fn screen_files(cols: u16, data: &[u8]) -> Vec<FileLink> {
         let mut parser = vt100::Parser::new(24, cols, 0);
         parser.process(data);
-        visible_file_links(parser.screen())
+        visible_file_links(parser.screen(), |_| false)
     }
 
     #[test]
@@ -496,6 +633,69 @@ mod tests {
         let got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(got, ["a/src/lib.rs", "/Users/x/proj/main.py"]);
         assert_eq!(files[1].line, Some(3));
+    }
+
+    /// Claude's own wrapping: a path longer than its column broken over
+    /// rows with real line breaks and the column's indent before each
+    /// continuation, as the scratchpad paths it prints are.
+    const HARD_WRAPPED: &[u8] = concat!(
+        "saved to /private/tmp/claude-501/-Users-x-Projects\r\n",
+        "  -orion-wt/9c794a2b-5f1a/scratchpad/plan\r\n",
+        "  .md:12 and src/app.rs too",
+    )
+    .as_bytes();
+    const SCRATCH: &str =
+        "/private/tmp/claude-501/-Users-x-Projects-orion-wt/9c794a2b-5f1a/scratchpad/plan.md";
+
+    fn hard_files(is_file: impl Fn(&str) -> bool) -> Vec<FileLink> {
+        let mut parser = vt100::Parser::new(24, 60, 0);
+        parser.process(HARD_WRAPPED);
+        visible_file_links(parser.screen(), is_file)
+    }
+
+    #[test]
+    fn a_path_claude_broke_across_rows_is_one_link_when_it_is_a_file() {
+        let files = hard_files(|p| p == SCRATCH);
+        let got: Vec<(&str, Option<u64>)> =
+            files.iter().map(|f| (f.path.as_str(), f.line)).collect();
+        assert_eq!(got, [(SCRATCH, Some(12)), ("src/app.rs", None)]);
+        // Every row of it clicks, the `:12` too, and not the indents.
+        assert_eq!(
+            files[0].segments,
+            [(0, 9, 49), (1, 2, 40), (2, 2, 7)],
+            "{:?}",
+            files[0].segments
+        );
+        assert!(!files[0].contains((1, 1)));
+    }
+
+    #[test]
+    fn a_shorter_join_wins_when_only_it_is_a_file() {
+        // The second row fills its line, but the file ends with it.
+        let mut parser = vt100::Parser::new(24, 40, 0);
+        parser.process(b"see /tmp/a/b\r\n  /c.md\r\n  x.rs here");
+        let files = visible_file_links(parser.screen(), |p| p == "/tmp/a/b/c.md");
+        let got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(got, ["/tmp/a/b/c.md", "x.rs"]);
+        assert_eq!(files[0].segments, [(0, 4, 11), (1, 2, 6)]);
+    }
+
+    #[test]
+    fn broken_rows_that_join_to_no_file_scan_as_they_did() {
+        let files = hard_files(|_| false);
+        let got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        // What qualifies on its own row: the stray `.md` a click used to
+        // go looking for in the worktree.
+        assert_eq!(got, [".md", "src/app.rs"]);
+    }
+
+    #[test]
+    fn prose_and_urls_are_not_joined_across_rows() {
+        let mut parser = vt100::Parser::new(24, 40, 0);
+        parser.process(b"see https://x.dev/a/b\r\n/c.md and the\r\nnotes.md here");
+        let files = visible_file_links(parser.screen(), |_| true);
+        let got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(got, ["/c.md", "notes.md"]);
     }
 
     #[test]

@@ -4249,6 +4249,13 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
     app.term_area = inner;
     app.hits.push((inner, HitTarget::TerminalPane));
 
+    // What a path broken over rows is checked against, as a click on it
+    // resolves it (`event_loop::open_file_link`).
+    let root = crate::event_loop::attached_worktree_root(app);
+    let is_file = |path: &str| match &root {
+        Some(root) => crate::event_loop::resolve_file_link(root, path).is_some(),
+        None => std::path::Path::new(path).is_file(),
+    };
     let links = match &app.term {
         // Booting: the grid is empty because the CLI hasn't painted yet, so
         // there is nothing to render and nothing to scan for links. A word
@@ -4307,7 +4314,7 @@ fn draw_terminal(f: &mut Frame, app: &mut App, area: Rect) {
             }
             (
                 crate::links::visible_links(term.parser.screen()),
-                crate::links::visible_file_links(term.parser.screen()),
+                crate::links::visible_file_links(term.parser.screen(), is_file),
             )
         }
         // The LAUNCHER VIEW's pane with nothing in it — a project with no

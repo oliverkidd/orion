@@ -6275,7 +6275,7 @@ fn attached_worktree(app: &App) -> Option<&orion_core::Worktree> {
 }
 
 /// [`attached_worktree`]'s checkout dir.
-fn attached_worktree_root(app: &App) -> Option<std::path::PathBuf> {
+pub(crate) fn attached_worktree_root(app: &App) -> Option<std::path::PathBuf> {
     attached_worktree(app).map(|w| w.path.clone())
 }
 
@@ -6311,7 +6311,7 @@ fn file_link_matches(files: &[String], path: &str) -> Vec<String> {
 /// printed, then with the git-diff `a/`/`b/` prefix stripped. Returns the
 /// argument to hand the editor — relative paths stay relative, since the
 /// editor runs with the worktree as cwd.
-fn resolve_file_link(root: &std::path::Path, path: &str) -> Option<String> {
+pub(crate) fn resolve_file_link(root: &std::path::Path, path: &str) -> Option<String> {
     let mut candidates = vec![path];
     for prefix in ["a/", "b/"] {
         if let Some(rest) = path.strip_prefix(prefix) {
@@ -22843,7 +22843,7 @@ mod tests {
         app.term_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         app.hits.push((app.term_area, HitTarget::TerminalPane));
         app.term_file_links =
-            crate::links::visible_file_links(app.term.as_ref().unwrap().parser.screen());
+            crate::links::visible_file_links(app.term.as_ref().unwrap().parser.screen(), |_| false);
         assert_eq!(app.term_file_links.len(), 1);
 
         let alt = |column| MouseEvent {
@@ -22876,8 +22876,10 @@ mod tests {
             app.term = Some(term);
             app.term_area = ratatui::layout::Rect::new(0, 0, 80, 24);
             app.hits.push((app.term_area, HitTarget::TerminalPane));
-            app.term_file_links =
-                crate::links::visible_file_links(app.term.as_ref().unwrap().parser.screen());
+            app.term_file_links = crate::links::visible_file_links(
+                app.term.as_ref().unwrap().parser.screen(),
+                |_| false,
+            );
             app.focus = Focus::Projects;
             handle_mouse(
                 &mut app,
