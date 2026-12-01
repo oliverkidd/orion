@@ -51,7 +51,8 @@
 //! nested there right under the cursor's row — the field for its first
 //! item open in it once it is named. `⌘F` opens the filter, which keeps the
 //! headers over the items that match. Lines pasted in are an item each
-//! ([`pasted_lines`]): into a new item's field, or — with no field open —
+//! ([`pasted_lines`]) — a line a terminal wrapped one item with the line
+//! it ran on from: into a new item's field, or — with no field open —
 //! right after the cursor's item.
 //!
 //! `Enter` sends an agent at an item — the QUICK PROMPT over the modal,
@@ -1038,11 +1039,16 @@ pub(crate) fn paste(app: &mut App, text: &str) -> bool {
         return false;
     };
     let lines = pasted_lines(text);
+    // Lines read as one item — a terminal's wrapped line — are that item,
+    // never their raw text with its indents and bullet.
+    let wrapped = lines.len() == 1 && text.trim().contains('\n');
     if let Some((kind, input)) = &mut view.input {
         // Lines into a new item's field are an item each: the first goes
         // on what was typed, the field opens again under the last.
         if matches!(kind, InputKind::Item { .. }) && lines.len() > 1 {
             add_lines(app, &lines);
+        } else if wrapped {
+            input.insert_str(&lines[0]);
         } else {
             input.insert_str(&text.replace(['\r', '\n'], " "));
         }
@@ -1059,8 +1065,8 @@ pub(crate) fn paste(app: &mut App, text: &str) -> bool {
         return true;
     }
     // Lines with no field open are an item each too, from right after the
-    // cursor's item, the field left shut.
-    if lines.len() > 1 {
+    // cursor's item, the field left shut — a wrapped line as one.
+    if lines.len() > 1 || wrapped {
         start_item(app);
         add_lines(app, &lines);
         if let Some(view) = view_mut(app) {
@@ -1109,21 +1115,70 @@ fn add_lines(app: &mut App, lines: &[String]) {
 /// notes app or a word processor copies out.
 const BULLETS: [&str; 6] = ["- ", "* ", "+ ", "• ", "◦ ", "▪ "];
 
-/// Each line of `text` that has anything on it, as one item: its bullet,
-/// if it has one, a task box, a surrounding `**…**` and a `;` closing it
-/// taken off.
+/// How far short of the paste's widest line a line can stop and still be
+/// read as one a terminal wrapped: the word that would not fit on it.
+const WRAP_SLACK: usize = 20;
+
+/// The narrowest a paste's widest line can be for any of it to be read as
+/// wrapped: below it, its lines are a list of short ones.
+const MIN_WRAP: usize = 60;
+
+/// Each line of `text` that has anything on it, as one item: its bullet
+/// or number, if it has one, a task box, a surrounding `**…**` and a `;`
+/// closing it taken off.
+///
+/// A line a terminal wrapped is one item with the line it ran on from, as
+/// Claude Code's output copies out: an indented line with no bullet, after
+/// one that ran (near enough) the paste's full width, goes onto that item.
+/// A blank line, a bullet, a short line or one at the margin ends the
+/// item, so a list copied from a notes app stays an item a line.
 pub fn pasted_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| {
-            let line = line.trim();
-            let line = BULLETS
-                .iter()
-                .find_map(|b| line.strip_prefix(b))
-                .unwrap_or(line);
-            tidy(line.trim_end_matches(';')).to_string()
-        })
-        .filter(|line| !line.is_empty())
+    use unicode_width::UnicodeWidthStr;
+
+    let wrap = text
+        .lines()
+        .map(|l| l.trim_end().width())
+        .max()
+        .unwrap_or(0);
+    let mut items: Vec<String> = Vec::new();
+    let mut ran_full = false;
+    for raw in text.lines() {
+        let raw = raw.trim_end();
+        let line = raw.trim_start();
+        if line.is_empty() {
+            ran_full = false;
+            continue;
+        }
+        let marker = strip_marker(line);
+        let indented = line.len() < raw.len();
+        match items.last_mut() {
+            Some(item) if marker.is_none() && ran_full && indented => {
+                item.push(' ');
+                item.push_str(line);
+            }
+            _ => items.push(marker.unwrap_or(line).to_string()),
+        }
+        ran_full = wrap >= MIN_WRAP && raw.width() + WRAP_SLACK >= wrap;
+    }
+    items
+        .into_iter()
+        .map(|item| tidy(item.trim_end_matches(';')).to_string())
+        .filter(|item| !item.is_empty())
         .collect()
+}
+
+/// `line` after its bullet, or its `1.` / `1)` number: None when it has
+/// neither.
+fn strip_marker(line: &str) -> Option<&str> {
+    if let Some(rest) = BULLETS.iter().find_map(|b| line.strip_prefix(b)) {
+        return Some(rest);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=3).contains(&digits) {
+        return None;
+    }
+    let rest = &line[digits..];
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
 }
 
 /// `text` with a task box and a surrounding `**…**` taken off.
@@ -3273,6 +3328,44 @@ mod tests {
                 "bold",
             ]
         );
+    }
+
+    /// A point copied out of Claude Code, wrapped at the terminal's width,
+    /// is one item — its number off — and the next point another.
+    #[test]
+    fn a_wrapped_terminal_line_is_one_item() {
+        let text = "  6) i wonder if we should remove the search bar from top of all pages since it just a button for cmd k effectively and instead just\n  have floating chip bottom of screen like we do in editor (use similar component) which si search bar with cmd k not cmd j which\n  somes on homepage? or maybes thats dumb/confising and we could just show cmd k top cente of homepage embedded in page?\n  7) and a short one";
+        assert_eq!(
+            pasted_lines(text),
+            [
+                "i wonder if we should remove the search bar from top of all pages since it just a button for cmd k effectively and instead just have floating chip bottom of screen like we do in editor (use similar component) which si search bar with cmd k not cmd j which somes on homepage? or maybes thats dumb/confising and we could just show cmd k top cente of homepage embedded in page?",
+                "and a short one",
+            ]
+        );
+        // A Markdown list's hanging indent, and prose with no bullet in
+        // the terminal's indent, both wrapped.
+        let hanging = "  1. the first point runs on well past the width of the terminal it was\n     written in, so the rest of it is on the next line\n  2. second";
+        assert_eq!(
+            pasted_lines(hanging),
+            [
+                "the first point runs on well past the width of the terminal it was written in, so the rest of it is on the next line",
+                "second",
+            ]
+        );
+        let prose = "  no bullet at all, yet the terminal wrapped it right here because it ran\n  out of room";
+        assert_eq!(pasted_lines(prose).len(), 1);
+    }
+
+    /// Lines from a notes app stay an item each: short ones, a heading at
+    /// the margin after a long point, and plain lines however long.
+    #[test]
+    fn a_list_is_never_read_as_wrapped() {
+        assert_eq!(pasted_lines("fix login\nadd tests\nship it").len(), 3);
+        let headed = "- a point long enough to run near the paste's widest line, as wide\nTomorrow\n- another";
+        assert_eq!(pasted_lines(headed).len(), 3);
+        let plain =
+            "a todo long enough to be the widest line of the paste by a long way\nand another";
+        assert_eq!(pasted_lines(plain).len(), 2);
     }
 
     /// The tabs stand as the grid's do, a drag there moving them here too,
