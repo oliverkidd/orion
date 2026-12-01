@@ -2,6 +2,6 @@
 # Knowledge: orion
 1 topics in 1 areas, recorded from merged pull requests. One line per area: its topics, then its rules.
 
-- platform-and-infra: pr-contract — 4 rules
+- platform-and-infra: pr-contract — 1 rule
 
 Topic pages: .orion/decisions/harvested/<area>/<topic>.md
