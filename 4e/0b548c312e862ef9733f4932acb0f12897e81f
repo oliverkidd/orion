@@ -1,0 +1,14 @@
+CLAUDE.md
+  h_460e25644b9301 3-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4e0b548c312e862ef9733f4932acb0f12897e81f",
+  "prompts": {},
+  "humans": {
+    "h_460e25644b9301": {
+      "author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
