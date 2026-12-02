@@ -7,11 +7,14 @@
 //! the draw read the same list. Laying a column out is [`Board::slots`]'
 //! and [`Board::column_layout`]'s; drawing it is [`draw`]'s.
 //!
-//! The right column's lower section is the CALENDAR, not cards: this
-//! week's meetings one day at a time (`Tab` / `⇧Tab`, or a click on a day),
-//! one line each, the selected one with its keys under it — `space` picks
-//! it for meeting takeaways, `a` always reads its series, Enter places
-//! its takeaways ([`super::meetings::calendar`]).
+//! The right column's lower section is the CALENDAR, not cards: under its
+//! heading the meetings that wait on you, pinned from any day; then the
+//! days (`Tab` / `⇧Tab`, or a click on a day) and the shown one's
+//! meetings, one line each; and at its foot two fixed lines with every
+//! key it answers — `enter` places takeaways or retries a failed read,
+//! `x` dismisses a pinned one, `space` transcribes one meeting, `a` its
+//! whole series — a key that does nothing on the selected meeting faint,
+//! so nothing moves as the cursor does ([`super::meetings::calendar`]).
 
 use chrono::Utc;
 use ratatui::layout::Rect;
@@ -38,15 +41,15 @@ pub mod keys {
     pub const BACK: Key = crate::nav::CLOSE.doing("back to the grid");
     /// The CALENDAR's.
     pub const DAY: Key = crate::nav::PANELS.doing("day");
-    pub const PICK: Key = Key::new(&["space"], "pick for takeaways");
-    pub const ALWAYS: Key = Key::new(&["a"], "always read the series");
-    pub const OPEN: Key = Key::new(&["enter"], "place takeaways");
+    pub const PICK: Key = Key::new(&["space"], "transcribe");
+    pub const ALWAYS: Key = Key::new(&["a"], "series");
+    pub const DISMISS: Key = Key::new(&["x"], "dismiss");
 
     #[cfg(test)]
     #[test]
     fn every_board_key_parses() {
         for key in [
-            COLUMN, ITEM, JUMP, DONE, SNOOZE, BACK, DAY, PICK, ALWAYS, OPEN,
+            COLUMN, ITEM, JUMP, DONE, SNOOZE, BACK, DAY, PICK, ALWAYS, DISMISS,
         ] {
             assert!(key.parses(), "{:?}", key.chords);
         }
@@ -58,8 +61,12 @@ pub const SEARCH: &str = "type to jump to any project, session, PR, issue or mes
 
 /// A section's heading and the blank row under it.
 const HEAD: u16 = 2;
-/// The line under the CALENDAR's selected meeting that spells its keys.
-const KEYS_LINE: u16 = 1;
+/// The CALENDAR's foot: a rule and the two lines of its keys.
+const KEYS_BLOCK: u16 = 3;
+/// The CALENDAR's heading, and the line of its days.
+const CAL_HEAD: u16 = 2;
+/// Where the CALENDAR's second keys column starts, and its third.
+const KEY_COLS: [u16; 2] = [26, 41];
 /// A card: its two lines and the blank row after it.
 const CARD: u16 = 3;
 /// The blank row between two sections of a column.
@@ -110,6 +117,8 @@ pub struct Board {
     pub reply: Option<super::reply::Panel>,
     /// The CALENDAR's days (`meetings::calendar`).
     pub calendar: Vec<super::meetings::CalDay>,
+    /// The meetings pinned above them, waiting on you.
+    pub pinned: Vec<super::meetings::CalRow>,
     /// The day it shows, an index into `calendar`.
     pub day: usize,
     /// A day was chosen since the board opened: a refresh keeps it,
@@ -124,10 +133,11 @@ fn needs(n: usize) -> u16 {
     HEAD + if n == 0 { 1 } else { n as u16 * CARD - 1 }
 }
 
-/// The rows the CALENDAR needs for a day of `n` meetings: one each, and
-/// the selected one's keys.
-fn calendar_needs(n: usize) -> u16 {
-    HEAD + n.max(1) as u16 + KEYS_LINE
+/// The rows the CALENDAR needs for `pinned` meetings and a day of
+/// `n`: the heading, the pinned ones and a blank under them, the days,
+/// one line a meeting (or that there are none), and its keys.
+fn calendar_needs(pinned: usize, n: usize) -> u16 {
+    CAL_HEAD + pinned as u16 + u16::from(pinned > 0) + n.max(1) as u16 + KEYS_BLOCK
 }
 
 /// How `height` rows are shared by a column's two sections needing
@@ -172,21 +182,36 @@ impl Board {
     }
 
     /// Take a fresh CALENDAR, on the day chosen, else today's.
-    pub fn set_calendar(&mut self, days: Vec<super::meetings::CalDay>) {
+    pub fn set_calendar(&mut self, calendar: super::meetings::Calendar) {
+        let days = calendar.days;
         if !self.day_chosen {
             self.day = days.iter().position(|d| d.today).unwrap_or(0);
         }
         self.day = self.day.min(days.len().saturating_sub(1));
         // The cursor stays on its meeting when meetings come and go.
-        let on = self.selected_meeting_in(2).map(|r| r.id.clone());
+        let on = self
+            .selected_meeting_in(2)
+            .map(|r| (r.pinned, r.id.clone()));
         self.calendar = days;
+        self.pinned = calendar.pinned;
         let slots = self.slots(2);
-        let found = on.and_then(|id| {
-            slots.iter().position(
-                |s| matches!(s, Slot::Meeting(i) if self.day_rows().get(*i).is_some_and(|r| r.id == id)),
-            )
+        let found = on.and_then(|(pinned, id)| {
+            slots.iter().position(|s| {
+                matches!(s, Slot::Meeting(i) if self
+                    .meeting_row(*i)
+                    .is_some_and(|r| r.pinned == pinned && r.id == id))
+            })
         });
         self.rows[2] = found.unwrap_or(self.rows[2].min(slots.len().saturating_sub(1)));
+    }
+
+    /// The CALENDAR's meeting `i`: the pinned ones first, then the shown
+    /// day's.
+    pub fn meeting_row(&self, i: usize) -> Option<&super::meetings::CalRow> {
+        match i.checked_sub(self.pinned.len()) {
+            None => self.pinned.get(i),
+            Some(i) => self.day_rows().get(i),
+        }
     }
 
     /// The meetings of the day the CALENDAR shows.
@@ -206,9 +231,10 @@ impl Board {
             self.column = 2;
         }
         let slots = self.slots(2);
+        let pinned = self.pinned.len();
         self.rows[2] = slots
             .iter()
-            .position(|s| matches!(s, Slot::Meeting(_)))
+            .position(|s| matches!(s, Slot::Meeting(i) if *i >= pinned))
             .unwrap_or(self.rows[2].min(slots.len().saturating_sub(1)));
     }
 
@@ -220,7 +246,7 @@ impl Board {
     /// The CALENDAR meeting under `column`'s cursor.
     fn selected_meeting_in(&self, column: usize) -> Option<&super::meetings::CalRow> {
         match self.slots(column).get(self.rows[column])? {
-            Slot::Meeting(i) => self.day_rows().get(*i),
+            Slot::Meeting(i) => self.meeting_row(*i),
             _ => None,
         }
     }
@@ -256,14 +282,12 @@ impl Board {
             .map(|(&section, (top, height))| {
                 let mut cards = self.items(section);
                 let mut more = 0;
-                if self.need(section) > height {
+                if self.need(section) > height && section == Section::Meetings {
+                    cards = self.calendar_fit(height);
+                    more = self.pinned.len() + self.day_rows().len() - cards.len();
+                } else if self.need(section) > height {
                     // Room for the `+N more` row under the items that fit.
-                    let shown = match section {
-                        Section::Meetings => {
-                            usize::from(height.saturating_sub(HEAD + KEYS_LINE + 1))
-                        }
-                        _ => usize::from(height.saturating_sub(HEAD + 1) / CARD),
-                    };
+                    let shown = usize::from(height.saturating_sub(HEAD + 1) / CARD);
                     more = cards.len().saturating_sub(shown);
                     cards.truncate(shown);
                 }
@@ -279,10 +303,10 @@ impl Board {
     }
 
     /// What `section` lists, by index: its cards, or the CALENDAR's
-    /// meetings of the shown day.
+    /// meetings ([`Board::meeting_row`]).
     fn items(&self, section: Section) -> Vec<usize> {
         match section {
-            Section::Meetings => (0..self.day_rows().len()).collect(),
+            Section::Meetings => (0..self.pinned.len() + self.day_rows().len()).collect(),
             _ => self.section_cards(section),
         }
     }
@@ -290,9 +314,21 @@ impl Board {
     /// The rows `section` needs to show everything.
     fn need(&self, section: Section) -> u16 {
         match section {
-            Section::Meetings => calendar_needs(self.day_rows().len()),
+            Section::Meetings => calendar_needs(self.pinned.len(), self.day_rows().len()),
             _ => needs(self.section_cards(section).len()),
         }
+    }
+
+    /// The CALENDAR's meetings that fit `height` rows over a `+N more`:
+    /// the day keeps up to half the room, the pinned ones the rest.
+    fn calendar_fit(&self, height: u16) -> Vec<usize> {
+        let (pinned, day) = (self.pinned.len(), self.day_rows().len());
+        let fixed = CAL_HEAD + KEYS_BLOCK + 1 + u16::from(pinned > 0) + u16::from(day == 0);
+        let room = usize::from(height.saturating_sub(fixed));
+        let keep = day.min(room / 2);
+        let pins = pinned.min(room - keep);
+        let days = day.min(room - pins);
+        (0..pins).chain(pinned..pinned + days).collect()
     }
 
     /// Column `column`'s cursor stops, top to bottom.
@@ -416,17 +452,14 @@ pub fn hints(board: &Board) -> Vec<Hint> {
     if board.reply.is_some() {
         return super::reply::hints();
     }
-    if let Some(row) = board.selected_meeting() {
-        let mut hints = vec![keys::DAY.hint(), keys::ITEM.hint()];
-        if !row.earlier {
-            hints.push(keys::PICK.hint().kept());
-            hints.push(keys::ALWAYS.hint());
-        }
-        if row.keys.iter().any(|(k, _)| *k == "enter") {
-            hints.push(keys::OPEN.hint());
-        }
-        hints.push(keys::BACK.hint().kept());
-        return hints;
+    // A meeting's own keys are the CALENDAR's foot, not the border's.
+    if board.selected_meeting().is_some() {
+        return vec![
+            keys::DAY.hint(),
+            keys::ITEM.hint(),
+            keys::COLUMN.hint(),
+            keys::BACK.hint().kept(),
+        ];
     }
     vec![
         Hint::new("type", "to jump"),
@@ -683,9 +716,9 @@ fn tone_color(tone: super::meetings::Tone, th: Theme) -> ratatui::style::Color {
     }
 }
 
-/// Draw the CALENDAR in `area`: its heading with the days on the right,
-/// the shown day's meetings one a line, and under the selected one its
-/// keys. The slots it used.
+/// Draw the CALENDAR in `area`: its heading, with how many meetings wait
+/// on you on its right; those meetings; the days; the shown day's
+/// meetings, one a line; and at its foot the keys. The slots it used.
 fn draw_calendar(
     f: &mut Frame,
     board: &mut Board,
@@ -695,171 +728,84 @@ fn draw_calendar(
     th: Theme,
 ) -> usize {
     board.day_hits.clear();
-    let bottom = area.bottom();
-    // The heading: `CALENDAR  pick meetings for takeaways   Mon Tue …`.
-    let tabs: Vec<(String, usize, bool, bool, bool)> = board
-        .calendar
-        .iter()
-        .enumerate()
-        .map(|(i, d)| {
-            (
-                d.label.clone(),
-                i,
-                i == board.day,
-                d.today,
-                d.rows.is_empty(),
-            )
-        })
-        .collect();
-    let tabs_w: u16 = tabs
-        .iter()
-        .map(|(l, ..)| l.chars().count() as u16 + 2)
-        .sum();
-    let title = "CALENDAR";
-    let note = "  pick meetings for takeaways";
-    let room = area.width.saturating_sub(tabs_w + 1);
-    let mut heading = vec![Span::styled(
-        title,
-        Style::default().fg(th.muted).add_modifier(Modifier::BOLD),
-    )];
-    if usize::from(room) >= title.len() + note.chars().count() {
-        heading.push(Span::styled(note, Style::default().fg(th.dim)));
-    }
+    let line = |y: u16| Rect {
+        y,
+        height: 1,
+        ..area
+    };
+    let pinned = board.pinned.len();
     f.render_widget(
-        Paragraph::new(Line::from(heading)),
-        Rect { height: 1, ..area },
+        Paragraph::new(Span::styled(
+            "CALENDAR",
+            Style::default().fg(th.muted).add_modifier(Modifier::BOLD),
+        )),
+        line(area.y),
     );
-    if tabs_w + (title.len() as u16) < area.width {
-        let mut x = area.right() - tabs_w;
-        for (label, i, shown, today, empty) in tabs {
-            let w = label.chars().count() as u16 + 2;
-            let style = if shown {
-                Style::default()
-                    .fg(th.on_accent)
-                    .bg(th.accent)
-                    .add_modifier(Modifier::BOLD)
-            } else if today {
-                Style::default()
-                    .fg(th.text)
-                    .add_modifier(Modifier::UNDERLINED)
-            } else if empty {
-                Style::default().fg(th.faint)
-            } else {
-                Style::default().fg(th.muted)
-            };
-            let rect = Rect {
-                x,
-                width: w,
-                height: 1,
-                ..area
-            };
-            f.render_widget(
-                Paragraph::new(Span::styled(format!(" {label} "), style)),
-                rect,
-            );
-            board.day_hits.push((rect, i));
-            x += w;
-        }
-    }
-    let mut y = area.y + HEAD;
-    let rows = board.day_rows().to_vec();
-    if rows.is_empty() {
+    if pinned > 0 {
         f.render_widget(
             Paragraph::new(Span::styled(
-                "Nothing on the calendar",
-                Style::default().fg(th.dim),
-            )),
-            Rect {
-                y: y.min(bottom.saturating_sub(1)),
-                height: 1,
-                ..area
-            },
+                format!("{pinned} need you "),
+                Style::default().fg(th.err),
+            ))
+            .alignment(ratatui::layout::Alignment::Right),
+            line(area.y),
         );
-        return 0;
     }
-    let fit = usize::from(bottom.saturating_sub(y + KEYS_LINE)).max(1);
+    // The meetings run from under the heading to over the keys.
+    let bottom = area.bottom().saturating_sub(KEYS_BLOCK);
+    let mut y = area.y + 1;
+    let fit = usize::from(bottom.saturating_sub(y + 2)).max(1);
     let first = if board.expanded == Some(Section::Meetings) {
         crate::app::window_start(at.cursor.saturating_sub(at.slot), fit)
     } else {
         0
     };
+    let mut days_drawn = false;
     for (n, &i) in laid.cards.iter().enumerate() {
-        let this = at.slot + n;
         if n < first {
             continue;
         }
-        if y + 1 > bottom {
+        if i >= pinned && !days_drawn {
+            y = draw_days(f, board, area, y, bottom, pinned > 0 && n > first, th);
+            days_drawn = true;
+        }
+        if y >= bottom {
             break;
         }
-        let row = &rows[i];
-        let selected = at.focused && at.cursor == this;
-        let rect = Rect {
-            y,
-            height: 1,
-            ..area
+        let Some(row) = board.meeting_row(i).cloned() else {
+            continue;
         };
-        let color = tone_color(row.tone, th);
-        let always = if row.always { " ↻" } else { "" };
-        // The marker gutter, the time and its gap, the mark and its space,
-        // the status and its gap.
-        let status_w = row.status.chars().count();
-        let room = usize::from(area.width).saturating_sub(
-            1 + row.time.chars().count() + 2 + 2 + status_w + 2 + always.chars().count(),
-        );
-        let subject = crate::ui::truncate(&row.subject, room);
-        let pad = room.saturating_sub(subject.chars().count());
-        let subject_color = if row.tone == super::meetings::Tone::Off {
-            th.dim
-        } else {
-            th.text
-        };
-        let spans = vec![
-            Span::styled(row.time.clone(), Style::default().fg(th.dim)),
-            Span::raw("  "),
-            Span::styled(format!("{} ", row.glyph), Style::default().fg(color)),
-            Span::styled(subject, Style::default().fg(subject_color)),
-            Span::styled(always, Style::default().fg(th.merged)),
-            Span::raw(" ".repeat(pad + 2)),
-            Span::styled(row.status.clone(), Style::default().fg(color)),
-        ];
-        crate::ui::render_row(f, rect, spans, selected, true, th);
+        let this = at.slot + n;
+        let rect = line(y);
+        draw_meeting(f, &row, rect, at.focused && at.cursor == this, th);
         board.hits.push((rect, at.column, this));
         y += 1;
-        // The selected meeting's keys, on the line under it.
-        if selected && !row.keys.is_empty() && y < bottom {
-            let mut keys = vec![Span::raw(" ".repeat(1 + row.time.chars().count() + 2))];
-            for (key, what) in &row.keys {
-                keys.push(Span::styled(
-                    format!(" {key} "),
-                    Style::default()
-                        .fg(th.on_accent)
-                        .bg(th.accent)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                keys.push(Span::styled(
-                    format!(" {what}   "),
-                    Style::default().fg(th.muted),
-                ));
-            }
+    }
+    if !days_drawn {
+        y = draw_days(
+            f,
+            board,
+            area,
+            y,
+            bottom,
+            pinned > 0 && laid.cards.len() > first,
+            th,
+        );
+        if board.day_rows().is_empty() && y < bottom {
             f.render_widget(
-                Paragraph::new(Line::from(keys)),
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
+                Paragraph::new(Span::styled(
+                    "Nothing on the calendar",
+                    Style::default().fg(th.dim),
+                )),
+                line(y),
             );
-            y += KEYS_LINE;
+            y += 1;
         }
     }
     let mut used = laid.cards.len();
     if laid.more > 0 {
         let this = at.slot + used;
-        let rect = Rect {
-            y: y.min(bottom.saturating_sub(1)),
-            height: 1,
-            ..area
-        };
+        let rect = line(y.min(bottom.saturating_sub(1)));
         let spans = vec![Span::styled(
             format!("+{} more  →", laid.more),
             Style::default().fg(th.dim),
@@ -868,7 +814,177 @@ fn draw_calendar(
         board.hits.push((rect, at.column, this));
         used += 1;
     }
+    let row = at
+        .focused
+        .then(|| board.selected_meeting())
+        .flatten()
+        .map(|r| r.keys.clone())
+        .unwrap_or_default();
+    draw_calendar_keys(f, &row, area, bottom, th);
     used
+}
+
+/// The CALENDAR's days at `y` — after a blank under the pinned meetings
+/// when `gap` — each a tab the pointer can click. The next free line.
+fn draw_days(
+    f: &mut Frame,
+    board: &mut Board,
+    area: Rect,
+    mut y: u16,
+    bottom: u16,
+    gap: bool,
+    th: Theme,
+) -> u16 {
+    if gap {
+        y += 1;
+    }
+    if y >= bottom {
+        return y;
+    }
+    let mut x = area.x;
+    for (i, day) in board.calendar.iter().enumerate() {
+        let w = day.label.chars().count() as u16 + 2;
+        if x + w > area.right() {
+            break;
+        }
+        let style = if i == board.day {
+            Style::default()
+                .fg(th.on_accent)
+                .bg(th.accent)
+                .add_modifier(Modifier::BOLD)
+        } else if day.today {
+            Style::default()
+                .fg(th.text)
+                .add_modifier(Modifier::UNDERLINED)
+        } else if day.rows.is_empty() {
+            Style::default().fg(th.faint)
+        } else {
+            Style::default().fg(th.muted)
+        };
+        let rect = Rect {
+            x,
+            y,
+            width: w,
+            height: 1,
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(format!(" {} ", day.label), style)),
+            rect,
+        );
+        board.day_hits.push((rect, i));
+        x += w;
+    }
+    y + 1
+}
+
+/// One CALENDAR meeting: whether it is read (`●` `○` `·`, or a pinned
+/// one's `✗` `✓`), `↻` for a series you always read, when, what, and on
+/// the right what became of it.
+fn draw_meeting(
+    f: &mut Frame,
+    row: &super::meetings::CalRow,
+    rect: Rect,
+    selected: bool,
+    th: Theme,
+) {
+    let always = if row.always { "↻ " } else { "  " };
+    let status_w = row.status.chars().count();
+    let room = usize::from(rect.width)
+        .saturating_sub(1 + 2 + 2 + row.time.chars().count() + 2 + status_w + 2);
+    let subject = crate::ui::truncate(&row.subject, room);
+    let pad = room.saturating_sub(subject.chars().count());
+    let subject_color = match row.mark_tone {
+        super::meetings::Tone::Off => th.dim,
+        _ => th.text,
+    };
+    let spans = vec![
+        Span::styled(
+            format!("{} ", row.mark),
+            Style::default().fg(tone_color(row.mark_tone, th)),
+        ),
+        Span::styled(always, Style::default().fg(th.merged)),
+        Span::styled(row.time.clone(), Style::default().fg(th.dim)),
+        Span::raw("  "),
+        Span::styled(subject, Style::default().fg(subject_color)),
+        Span::raw(" ".repeat(pad + 2)),
+        Span::styled(
+            row.status.clone(),
+            Style::default().fg(tone_color(row.tone, th)),
+        ),
+    ];
+    crate::ui::render_row(f, rect, spans, selected, true, th);
+}
+
+/// The CALENDAR's foot, from `top`: a rule, then every key it answers in
+/// the same place whatever is selected — `enter`, `x` and `tab` on the
+/// first line, `space` and `a` on the second — the ones that do nothing
+/// on the selected meeting faint.
+fn draw_calendar_keys(
+    f: &mut Frame,
+    keys: &super::meetings::RowKeys,
+    area: Rect,
+    top: u16,
+    th: Theme,
+) {
+    if top + KEYS_BLOCK > area.bottom() {
+        return;
+    }
+    let line = |y: u16| Rect {
+        y,
+        height: 1,
+        ..area
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(usize::from(area.width)),
+            Style::default().fg(th.faint),
+        )),
+        line(top),
+    );
+    let key = |cap: &str, label: Option<&str>, fallback: &str, warn: bool| -> Vec<Span<'static>> {
+        let (cap_style, label_style) = match label {
+            Some(_) => (
+                Style::default()
+                    .fg(th.on_accent)
+                    .bg(if warn { th.err } else { th.accent })
+                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(th.muted),
+            ),
+            None => (Style::default().fg(th.faint), Style::default().fg(th.faint)),
+        };
+        vec![
+            Span::styled(format!(" {cap} "), cap_style),
+            Span::styled(format!(" {}", label.unwrap_or(fallback)), label_style),
+        ]
+    };
+    let lines = [
+        vec![
+            key("enter", keys.enter, "enter", false),
+            key("x", keys.dismiss.then_some("dismiss"), "dismiss", true),
+            key("tab", Some("day"), "day", false),
+        ],
+        vec![
+            key("space", keys.space, "transcribe", false),
+            key("a", keys.series, "series", false),
+        ],
+    ];
+    for (n, cells) in lines.into_iter().enumerate() {
+        let y = top + 1 + n as u16;
+        let starts = [0, KEY_COLS[0], KEY_COLS[1]];
+        for (cell, start) in cells.into_iter().zip(starts) {
+            if start >= area.width {
+                break;
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(cell)),
+                Rect {
+                    x: area.x + start,
+                    width: area.width - start,
+                    ..line(y)
+                },
+            );
+        }
+    }
 }
 
 fn draw_card(
@@ -1036,29 +1152,63 @@ mod tests {
         assert!(!draw_with(None).contains('▸'));
     }
 
+    fn meeting(id: &str, status: &str, pinned: bool) -> super::super::meetings::CalRow {
+        use super::super::meetings::{CalRow, RowKeys, Tone, PLACE};
+        CalRow {
+            id: id.into(),
+            time: if pinned { "Mon 09:45" } else { "09:45" }.into(),
+            subject: format!("{id} sync"),
+            mark: if pinned { "✓" } else { "●" },
+            mark_tone: Tone::Read,
+            always: false,
+            status: status.into(),
+            tone: Tone::Read,
+            pinned,
+            keys: RowKeys {
+                enter: Some(PLACE),
+                dismiss: pinned,
+                space: (!pinned).then_some("don't transcribe"),
+                series: None,
+            },
+        }
+    }
+
     fn day(label: &str, today: bool, rows: &[(&str, &str)]) -> super::super::meetings::CalDay {
-        use super::super::meetings::{CalDay, CalRow, Tone};
-        CalDay {
+        super::super::meetings::CalDay {
             label: label.into(),
             today,
             rows: rows
                 .iter()
-                .map(|(id, status)| CalRow {
-                    id: (*id).into(),
-                    time: "09:45".into(),
-                    subject: format!("{id} sync"),
-                    always: false,
-                    glyph: "✓",
-                    tone: Tone::Read,
-                    status: (*status).into(),
-                    keys: vec![
-                        ("space", "don't read it".into()),
-                        ("enter", "place its takeaways".into()),
-                    ],
-                    earlier: false,
-                })
+                .map(|(id, status)| meeting(id, status, false))
                 .collect(),
         }
+    }
+
+    fn cal(days: Vec<super::super::meetings::CalDay>) -> super::super::meetings::Calendar {
+        super::super::meetings::Calendar {
+            pinned: Vec::new(),
+            days,
+        }
+    }
+
+    fn screen(b: &mut Board, width: u16, height: u16) -> String {
+        use ratatui::backend::TestBackend;
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                draw(f, b, &TextInput::new(), None, area, Theme::default())
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
     }
 
     /// The CALENDAR opens on today, one cursor stop a meeting under Slack;
@@ -1066,11 +1216,11 @@ mod tests {
     #[test]
     fn the_calendar_shows_today_and_tab_walks_the_days() {
         let mut b = board(40, &[(Section::Slack, 1)]);
-        b.set_calendar(vec![
+        b.set_calendar(cal(vec![
             day("Mon", false, &[("standup", "")]),
             day("Tue", true, &[("retro", "3 to place"), ("demo", "")]),
             day("Wed", false, &[]),
-        ]);
+        ]));
         assert_eq!(b.day, 1, "today");
         assert_eq!(
             b.slots(2),
@@ -1080,18 +1230,13 @@ mod tests {
         b.sideways(true);
         b.step(1);
         assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("retro"));
-        let hints: Vec<String> = hints(&b).iter().map(|h| format!("{h:?}")).collect();
-        assert!(
-            hints.iter().any(|h| h.contains("pick for takeaways")),
-            "{hints:?}"
-        );
         b.show_day(0);
         assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("standup"));
         // A refresh keeps the day chosen; past the end it holds.
-        b.set_calendar(vec![
+        b.set_calendar(cal(vec![
             day("Mon", false, &[("standup", "")]),
             day("Tue", true, &[]),
-        ]);
+        ]));
         assert_eq!(b.day, 0);
         b.show_day(9);
         assert_eq!(b.day, 1);
@@ -1102,52 +1247,105 @@ mod tests {
     #[test]
     fn a_refresh_keeps_the_calendar_cursor_on_its_meeting() {
         let mut b = board(40, &[]);
-        b.set_calendar(vec![day("Mon", true, &[("retro", ""), ("demo", "")])]);
+        b.set_calendar(cal(vec![day("Mon", true, &[("retro", ""), ("demo", "")])]));
         b.column = 2;
         b.step(1);
         assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("demo"));
-        b.set_calendar(vec![day(
+        b.set_calendar(cal(vec![day(
             "Mon",
             true,
             &[("early", ""), ("retro", ""), ("demo", "")],
-        )]);
+        )]));
         assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("demo"));
     }
 
-    /// Drawn: the heading with the days, one line a meeting with what
-    /// became of it, and the selected one's keys under it.
+    /// Drawn: the heading, the days, one line a meeting with whether it
+    /// is read and what became of it, and every key at the foot — the
+    /// selected meeting's lit, the rest faint but still there.
     #[test]
-    fn the_calendar_draws_a_line_a_meeting_and_the_selected_ones_keys() {
-        use ratatui::backend::TestBackend;
-        let mut terminal = ratatui::Terminal::new(TestBackend::new(150, 24)).unwrap();
+    fn the_calendar_draws_a_line_a_meeting_and_every_key_at_its_foot() {
         let mut b = board(0, &[]);
-        b.set_calendar(vec![
+        b.set_calendar(cal(vec![
             day("Mon", true, &[("retro", "3 to place"), ("demo", "")]),
             day("Tue", false, &[]),
-        ]);
+        ]));
         b.column = 2;
-        terminal
-            .draw(|f| {
-                let area = f.area();
-                draw(f, &mut b, &TextInput::new(), None, area, Theme::default())
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer().clone();
-        let text: String = (0..24u16)
-            .map(|y| {
-                (0..150u16)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    + "\n"
-            })
-            .collect();
+        let text = screen(&mut b, 150, 24);
         assert!(text.contains("CALENDAR"), "{text}");
+        assert!(!text.contains("need you"), "nothing pinned: {text}");
         assert!(text.contains(" Mon  Tue "), "{text}");
-        assert!(text.contains("✓ retro sync"), "{text}");
+        assert!(text.contains("●   09:45  retro sync"), "{text}");
         assert!(text.contains("3 to place"), "{text}");
-        assert!(text.contains(" space  don't read it"), "{text}");
+        assert!(text.contains(" enter  place takeaways"), "{text}");
+        assert!(text.contains(" x  dismiss"), "faint, but there: {text}");
+        assert!(text.contains(" space  don't transcribe"), "{text}");
+        assert!(text.contains(" a  series"), "faint, but there: {text}");
         assert_eq!(b.day_hits.len(), 2);
         assert_eq!(b.hits.iter().filter(|(_, c, _)| *c == 2).count(), 2);
+    }
+
+    /// The meetings that wait on you sit under the heading, above the
+    /// days; the cursor walks them first, Tab lands on the day's first
+    /// meeting, and a refresh keeps the cursor on a pinned one.
+    #[test]
+    fn pinned_meetings_sit_above_the_days() {
+        let mut b = board(40, &[]);
+        let pinned = vec![meeting("acme", "couldn't read it", true)];
+        b.set_calendar(super::super::meetings::Calendar {
+            pinned: pinned.clone(),
+            days: vec![day("Mon", true, &[("retro", "")])],
+        });
+        b.column = 2;
+        assert_eq!(b.slots(2), [Slot::Meeting(0), Slot::Meeting(1)]);
+        assert_eq!(b.selected_meeting().map(|r| r.pinned), Some(true));
+        let text = screen(&mut b, 150, 30);
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+        assert!(text.contains("1 need you"), "{text}");
+        assert!(at("CALENDAR") < at("acme sync"), "{text}");
+        let tabs = at("retro sync") - 1;
+        assert!(
+            lines[tabs].contains(" Mon "),
+            "the days over the day's meetings: {text}"
+        );
+        assert!(at("acme sync") < tabs - 1, "a blank between: {text}");
+        assert!(text.contains("Mon 09:45"), "{text}");
+        assert!(text.contains(" x  dismiss"), "{text}");
+        b.show_day(0);
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("retro"));
+        b.step(-1);
+        b.set_calendar(super::super::meetings::Calendar {
+            pinned: [meeting("older", "no transcript", true)]
+                .into_iter()
+                .chain(pinned)
+                .collect(),
+            days: vec![day("Mon", true, &[("retro", "")])],
+        });
+        assert_eq!(b.selected_meeting().map(|r| r.id.as_str()), Some("acme"));
+    }
+
+    /// Too many to fit: the day keeps up to half the room, the pinned
+    /// ones the rest, and `+N more` unfolds the lot.
+    #[test]
+    fn a_crowded_calendar_folds_its_pinned_meetings_and_its_day() {
+        let mut b = board(20, &[]);
+        let ids: Vec<String> = (0..30).map(|i| format!("p{i}")).collect();
+        b.set_calendar(super::super::meetings::Calendar {
+            pinned: ids
+                .iter()
+                .map(|id| meeting(id, "couldn't read it", true))
+                .collect(),
+            days: vec![day("Mon", true, &[("a", ""), ("b", ""), ("c", "")])],
+        });
+        let laid = b.column_layout(2).pop().unwrap();
+        // 20 rows: Slack's need, a gap, then the calendar's share of it.
+        let room = usize::from(laid.height - (CAL_HEAD + KEYS_BLOCK + 2));
+        let days = laid.cards.iter().filter(|i| **i >= 30).count();
+        assert_eq!(days, 3.min(room / 2), "{laid:?}");
+        assert_eq!(laid.cards.len(), room, "{laid:?}");
+        assert_eq!(laid.more, 33 - room);
+        let text = screen(&mut b, 150, 26);
+        assert!(text.contains(" enter "), "the keys still show: {text}");
     }
 
     #[test]

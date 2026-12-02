@@ -1108,9 +1108,9 @@ Settings › Factory out of the box.
   Projects): its **What it is**, its todo groups and its open Linear tickets. Blue sky's groups are
   in it too. Each takeaway comes back with its owner, the project (or Blue sky) and group it belongs
   in, a priority and, where it is about one, an open ticket. The ones that name you start accepted.
-- **Needs you › CALENDAR** marks a read meeting `✓ … 3 to place`, and Enter on it places them. One
-  that failed is `✗ couldn't read it`, and Enter reads it again. A meeting from before this week
-  that still has takeaways to place waits under the calendar's `Earlier` day.
+- **Needs you › CALENDAR** pins a meeting that waits on you under its heading, whatever its day:
+  `✓ … 3 to place`, and Enter places them, or `✗ couldn't read it` / `✗ no transcript`, and Enter
+  reads it again. `x` dismisses one: it stops pinning and stays on its day.
 - The panel's **MEETINGS** list says where each meeting is: `3 to place`, `2 added`, `nothing for
   you`, `no transcript`. Enter on one opens it.
 

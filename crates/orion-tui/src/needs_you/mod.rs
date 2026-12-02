@@ -1,11 +1,12 @@
 //! NEEDS YOU: everything waiting on you, in one board on ⌘K — agents
 //! waiting or crashed, Linear issues, code reviews asked of you, Slack
-//! messages and meetings.
+//! messages, and the meetings of the CALENDAR.
 //!
 //! [`model`] is what the board is made of: the cards each source offers,
 //! the column and section each sits in, and what Done and Snooze hide.
-//! The sources are [`agents`], [`linear`], [`reviews`], [`slack`] and
-//! [`meetings`]. The software factory's cards are not on the board: they
+//! The sources are [`agents`], [`linear`], [`reviews`] and [`slack`];
+//! meetings make no cards, and [`meetings`] is the CALENDAR, which pins
+//! the ones that wait on you. The software factory's cards are not on the board: they
 //! sit on the rows of the sessions and worktrees they are about, and
 //! [`factory`] answers them there; [`board`] lays the cards out, walks them and draws them,
 //! and [`reply`] answers a Slack card from orion (`r`). [`State`] is what the app
@@ -99,12 +100,11 @@ pub struct State {
 
 /// Every card a source offers now, hidden or not.
 fn offered(app: &App) -> Vec<Card> {
-    let sources: [&dyn CardSource; 5] = [
+    let sources: [&dyn CardSource; 4] = [
         &agents::Agents,
         &linear::Inbox,
         &reviews::Reviews,
         &slack::Inbox,
-        &meetings::Meetings,
     ];
     sources.iter().flat_map(|s| s.cards(app)).collect()
 }

@@ -23,8 +23,8 @@
 //!   meeting takeaways** on — its **What it is**, its todo groups and its
 //!   open Linear tickets — and Blue sky's groups ([`context`]). It answers
 //!   [`RawTakeaway`]s; the ones that name you start accepted.
-//! * **Placing.** Needs you's MEETINGS card and the panel's MEETINGS row
-//!   open the TAKEAWAYS SCREEN (`crate::takeaways_view`), where Enter adds
+//! * **Placing.** A meeting pinned atop Needs you's CALENDAR, and the
+//!   panel's MEETINGS row, open the TAKEAWAYS SCREEN (`crate::takeaways_view`), where Enter adds
 //!   the accepted ones to their groups ([`add_to_todos`], [`place`]).
 
 use std::collections::{HashMap, HashSet};
@@ -179,6 +179,10 @@ pub struct Meeting {
     /// How many of [`LOOKS_AFTER`] have been made.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub looks: u8,
+    /// `x` on its pinned row in the CALENDAR: it no longer pins there,
+    /// until a retry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -201,6 +205,7 @@ impl Meeting {
             last_error: None,
             online_id: None,
             looks: 0,
+            dismissed: false,
         }
     }
 
@@ -213,9 +218,23 @@ impl Meeting {
     }
 
     /// Whether it waits on you: takeaways to place, or a read that failed
-    /// (Enter places them, or reads it again).
+    /// or found no transcript (Enter places them, or reads it again).
     pub fn waits_on_you(&self) -> bool {
-        matches!(self.stage, Stage::ToPlace | Stage::Failed(_))
+        matches!(
+            self.stage,
+            Stage::ToPlace | Stage::Failed(_) | Stage::NoTranscript
+        )
+    }
+
+    /// Whether it is pinned atop the CALENDAR: it waits on you and `x`
+    /// hasn't dismissed it.
+    pub fn pinned(&self) -> bool {
+        self.waits_on_you() && !self.dismissed
+    }
+
+    /// Whether its read failed or found no transcript: Enter retries it.
+    pub fn failed(&self) -> bool {
+        matches!(self.stage, Stage::Failed(_) | Stage::NoTranscript)
     }
 
     /// Whether a look for its transcript is due at `now`: waiting for one,
@@ -628,7 +647,7 @@ pub fn open(app: &mut App, id: &str, back: bool) {
         return;
     };
     match &meeting.stage {
-        Stage::Failed(_) => retry(app, id),
+        Stage::Failed(_) | Stage::NoTranscript => retry(app, id),
         _ if meeting.takeaways.is_empty() => {
             let (state, _) = meeting.state();
             app.flash = Some(crate::flash::Flash::done(format!(
@@ -648,6 +667,7 @@ pub fn retry(app: &mut App, id: &str) {
         return;
     };
     let reading = !meeting.transcript.is_empty();
+    meeting.dismissed = false;
     meeting.stage = if reading {
         Stage::Reading
     } else {
@@ -668,6 +688,24 @@ pub fn retry(app: &mut App, id: &str) {
     if reading {
         extract(app, id);
     }
+    crate::needs_you::refresh(app);
+    app.dirty = true;
+}
+
+/// `x` on a meeting pinned atop the CALENDAR: it stops pinning, and
+/// stays on its day as it was.
+pub fn dismiss(app: &mut App, id: &str) {
+    let shared = &mut app.automations.meetings;
+    let Some(meeting) = shared.meeting_mut(id) else {
+        return;
+    };
+    meeting.dismissed = true;
+    let subject = meeting.subject.clone();
+    shared.save();
+    app.flash = Some(crate::flash::Flash::done(format!(
+        "Meeting takeaways: dismissed {subject}"
+    )));
+    crate::needs_you::refresh(app);
     app.dirty = true;
 }
 
@@ -1318,8 +1356,8 @@ mod tests {
     }
 
     /// A reply that isn't the shape asked for is an error the board shows:
-    /// a MEETINGS card saying it couldn't be read, Enter on which reads it
-    /// again.
+    /// a meeting pinned atop the CALENDAR saying it couldn't be read,
+    /// Enter on which reads it again.
     #[test]
     fn a_bad_reply_is_an_error_card() {
         let bad: Result<Reply, String> =
@@ -1334,23 +1372,36 @@ mod tests {
         );
         assert!(matches!(m.stage, Stage::Failed(_)));
         app.automations.meetings.kept.meetings.push(m);
-        let cards = crate::needs_you::meetings::Meetings.cards(&app);
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].title, "Standup");
-        assert!(
-            cards[0]
-                .sub
-                .starts_with("couldn't read the takeaways · the model's JSON"),
-            "{}",
-            cards[0].sub
+        let pinned = crate::needs_you::meetings::calendar(&app).pinned;
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].subject, "Standup");
+        assert_eq!(pinned[0].mark, "✗");
+        assert_eq!(
+            pinned[0].keys.enter,
+            Some(crate::needs_you::meetings::RETRY)
         );
+        assert!(pinned[0].keys.dismiss);
         assert_eq!(
             app.automations.meetings.meeting("evt-1").unwrap().state().0,
             "couldn't read it"
         );
+        // `x` unpins it, and it stays kept; a retry that fails again pins
+        // it anew, as does one that finds no transcript.
+        dismiss(&mut app, "evt-1");
+        assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
+        assert!(app.automations.meetings.meeting("evt-1").is_some());
+        app.automations
+            .meetings
+            .meeting_mut("evt-1")
+            .unwrap()
+            .transcript
+            .clear();
+        retry(&mut app, "evt-1");
+        let m = app.automations.meetings.meeting_mut("evt-1").unwrap();
+        assert!(!m.dismissed);
+        m.stage = Stage::NoTranscript;
+        assert_eq!(crate::needs_you::meetings::calendar(&app).pinned.len(), 1);
     }
-
-    use crate::needs_you::model::CardSource;
 
     #[test]
     fn placing_goes_into_an_existing_group_and_makes_a_new_one() {
@@ -1676,8 +1727,8 @@ mod tests {
                     places: places(),
                 },
             );
-            let cards = crate::needs_you::meetings::Meetings.cards(&app);
-            assert_eq!(cards[0].sub, "2 takeaways for you to place");
+            let pinned = crate::needs_you::meetings::calendar(&app).pinned;
+            assert_eq!(pinned[0].status, "2 to place");
             assert_eq!(add_to_todos(&mut app, "evt-1"), Ok(2));
             let web = &app.todos[Path::new("/code/web")];
             let texts: Vec<&str> = web.items.iter().map(|i| i.text.as_str()).collect();
@@ -1687,7 +1738,7 @@ mod tests {
             assert_eq!(web.items[0].priority, 2);
             let sky = &app.todos[&store::blue_sky_key()];
             assert_eq!(sky.path_label(sky.items[0].group), "Someday");
-            assert!(crate::needs_you::meetings::Meetings.cards(&app).is_empty());
+            assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
         });
     }
 

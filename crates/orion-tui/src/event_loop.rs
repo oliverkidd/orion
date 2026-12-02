@@ -8212,8 +8212,9 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 KeyCode::Right => palette.board.sideways(true),
                 _ if keys::JUMP.matches(&key) => activate::needs_you_card(app, out),
                 // The CALENDAR: Tab walks its days wherever the cursor is;
-                // space and `a` act on the meeting under it, and type
-                // anywhere else, as `r` does off a Slack card.
+                // space, `a` and `x` act on the meeting under it where its
+                // keys line lights them, and type anywhere else, as `r`
+                // does off a Slack card.
                 KeyCode::Tab | KeyCode::BackTab if !palette.board.calendar.is_empty() => {
                     let day = match key.code {
                         KeyCode::Tab => palette.board.day + 1,
@@ -8222,17 +8223,33 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                     palette.board.show_day(day);
                 }
                 _ if keys::PICK.matches(&key)
-                    && palette.board.selected_meeting().is_some_and(|r| !r.earlier) =>
+                    && palette
+                        .board
+                        .selected_meeting()
+                        .is_some_and(|r| r.keys.space.is_some()) =>
                 {
                     if let Some(id) = palette.board.selected_meeting().map(|r| r.id.clone()) {
                         crate::automations::meeting_takeaways::toggle_pick(app, &id);
                     }
                 }
                 _ if keys::ALWAYS.matches(&key)
-                    && palette.board.selected_meeting().is_some_and(|r| !r.earlier) =>
+                    && palette
+                        .board
+                        .selected_meeting()
+                        .is_some_and(|r| r.keys.series.is_some()) =>
                 {
                     if let Some(id) = palette.board.selected_meeting().map(|r| r.id.clone()) {
                         crate::automations::meeting_takeaways::toggle_series(app, &id);
+                    }
+                }
+                _ if keys::DISMISS.matches(&key)
+                    && palette
+                        .board
+                        .selected_meeting()
+                        .is_some_and(|r| r.keys.dismiss) =>
+                {
+                    if let Some(id) = palette.board.selected_meeting().map(|r| r.id.clone()) {
+                        crate::automations::meeting_takeaways::dismiss(app, &id);
                     }
                 }
                 _ if keys::DONE.matches(&key) => crate::needs_you::done(app),

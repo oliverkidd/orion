@@ -1,98 +1,90 @@
-//! The MEETINGS section: a meeting whose takeaways wait for you to place
-//! them (`automations::meeting_takeaways`), or whose transcript couldn't
-//! be read. Enter opens its TAKEAWAYS SCREEN, or reads it again.
+//! The CALENDAR, the board's right column under Slack: the meetings that
+//! wait on you pinned under its heading — takeaways to place, or a read
+//! that failed (`automations::meeting_takeaways`) — then this week's
+//! meetings one day at a time, each marked with whether it is read for
+//! takeaways and what came of it. Meetings make no cards: everything a
+//! meeting asks of you is here.
 
-use super::model::{Card, CardSource, CardTarget, Section};
 use crate::app::App;
 use crate::automations::meeting_takeaways::{Meeting, Stage};
 
-/// Meeting takeaways' meetings, as cards.
-pub struct Meetings;
-
-impl CardSource for Meetings {
-    fn cards(&self, app: &App) -> Vec<Card> {
-        app.automations
-            .meetings
-            .kept
-            .meetings
-            .iter()
-            .filter_map(card)
-            .collect()
-    }
-}
-
-/// `meeting`'s card, while it waits on you.
-pub fn card(meeting: &Meeting) -> Option<Card> {
-    let (sub, urgency) = match &meeting.stage {
-        Stage::ToPlace => match meeting.accepted() {
-            1 => ("1 takeaway for you to place".to_string(), 0),
-            n => (format!("{n} takeaways for you to place"), 0),
-        },
-        Stage::Failed(why) => (format!("couldn't read the takeaways · {why}"), 1),
-        _ => return None,
-    };
-    Some(Card::new(
-        Section::Meetings,
-        CardTarget::Meeting {
-            id: meeting.id.clone(),
-        },
-        meeting.subject.clone(),
-        sub,
-        meeting.end,
-        urgency,
-    ))
-}
-
-// ---- the CALENDAR ----
-
-/// How a calendar row's mark is coloured.
+/// How a calendar row's mark or status is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Read: its takeaways are in.
+    /// Read, its takeaways waiting: green.
     Read,
     /// Picked: read when it ends, or being read.
     Picked,
-    /// Picked, and nothing came of it.
+    /// A read that failed or found no transcript.
     Failed,
-    /// Not picked, or read with nothing for you.
+    /// Not picked, or done with.
     Quiet,
     /// Not a Teams meeting: nothing to pick.
     Off,
 }
 
-/// One meeting on the board's CALENDAR.
+/// Enter's word on a meeting whose takeaways wait.
+pub const PLACE: &str = "place takeaways";
+/// Enter's word on a meeting whose read failed.
+pub const RETRY: &str = "retry";
+
+/// What the keys do on one row: None (or false) is a key that does
+/// nothing there, drawn faint in the CALENDAR's keys lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowKeys {
+    /// Enter: [`PLACE`] or [`RETRY`].
+    pub enter: Option<&'static str>,
+    /// `x`: no longer pinned.
+    pub dismiss: bool,
+    /// `space`: read this one, or not.
+    pub space: Option<&'static str>,
+    /// `a`: read every sitting of its series, or not.
+    pub series: Option<&'static str>,
+}
+
+/// One meeting on the CALENDAR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalRow {
     /// The calendar event's id, which its kept meeting shares.
     pub id: String,
-    /// When it starts, local: `09:45` — on an `Earlier` row, its day: `Fri`.
+    /// When it starts, local: `09:45`; on a pinned row its day too,
+    /// `Mon 09:45`.
     pub time: String,
     pub subject: String,
+    /// Whether it is read: `●` yes, `○` no, `·` no Teams link — on a
+    /// pinned row `✗` failed or `✓` takeaways to place.
+    pub mark: &'static str,
+    pub mark_tone: Tone,
     /// A sitting of a series you always read: `↻`.
     pub always: bool,
-    pub glyph: &'static str,
-    pub tone: Tone,
-    /// What became of it, short: `3 to place`, `reads at end`.
+    /// What became of it, short: `2 to place`, `at end`.
     pub status: String,
-    /// The keys it answers and what each does, for the line under it.
-    pub keys: Vec<(&'static str, String)>,
-    /// One kept from before this week: only Enter acts on it.
-    pub earlier: bool,
+    pub tone: Tone,
+    /// Pinned under the heading, above the days.
+    pub pinned: bool,
+    pub keys: RowKeys,
 }
 
 /// One tab of the CALENDAR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalDay {
-    /// `Mon` … `Sun`, or `Earlier`.
+    /// `Mon` … `Sun`.
     pub label: String,
     pub today: bool,
     pub rows: Vec<CalRow>,
 }
 
-/// The CALENDAR's tabs: `Earlier` while a meeting from before this week
-/// still has takeaways to place or couldn't be read, then this week
-/// Monday to Sunday, each with its meetings in start order.
-pub fn calendar(app: &App) -> Vec<CalDay> {
+/// The CALENDAR: what waits on you, then the week.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Calendar {
+    pub pinned: Vec<CalRow>,
+    pub days: Vec<CalDay>,
+}
+
+/// The CALENDAR now: the kept meetings that wait on you and aren't
+/// dismissed, oldest first, from any day; then this week Monday to
+/// Sunday, each with its meetings in start order.
+pub fn calendar(app: &App) -> Calendar {
     use crate::automations::meeting_takeaways::{chosen, readable};
     use chrono::Local;
     let now = chrono::Utc::now();
@@ -101,34 +93,34 @@ pub fn calendar(app: &App) -> Vec<CalDay> {
     let monday = from.with_timezone(&Local).date_naive();
     let shared = &app.automations.meetings;
     let every = app.microsoft.settings.takeaways_every_meeting;
-    let mut days = Vec::new();
-    let earlier: Vec<CalRow> = shared
-        .kept
-        .meetings
-        .iter()
-        .filter(|m| m.start < from && m.waits_on_you())
+    let mut waiting: Vec<&Meeting> = shared.kept.meetings.iter().filter(|m| m.pinned()).collect();
+    waiting.sort_by_key(|m| m.start);
+    let pinned = waiting
+        .into_iter()
         .map(|m| {
-            let (glyph, tone, status) = kept_look(m);
+            let (tone, status) = kept_look(m);
+            let (mark, mark_tone) = match m.failed() {
+                true => ("✗", Tone::Failed),
+                false => ("✓", Tone::Read),
+            };
             CalRow {
                 id: m.id.clone(),
-                time: m.start.with_timezone(&Local).format("%a").to_string(),
+                time: m.start.with_timezone(&Local).format("%a %H:%M").to_string(),
                 subject: m.subject.clone(),
+                mark,
+                mark_tone,
                 always: false,
-                glyph,
-                tone,
                 status,
-                keys: kept_keys(m),
-                earlier: true,
+                tone,
+                pinned: true,
+                keys: RowKeys {
+                    dismiss: true,
+                    ..kept_keys(m)
+                },
             }
         })
         .collect();
-    if !earlier.is_empty() {
-        days.push(CalDay {
-            label: "Earlier".into(),
-            today: false,
-            rows: earlier,
-        });
-    }
+    let mut days = Vec::new();
     for n in 0..7 {
         let date = monday + chrono::Days::new(n);
         let rows = app
@@ -138,38 +130,41 @@ pub fn calendar(app: &App) -> Vec<CalDay> {
             .filter(|e| e.start.with_timezone(&Local).date_naive() == date)
             .map(|event| {
                 let kept = shared.meeting(&event.id);
-                let picked = chosen(&shared.kept, every, event);
-                let always = event
-                    .series
-                    .as_ref()
-                    .is_some_and(|s| shared.kept.series.contains(s));
-                let (glyph, tone, status) = match kept {
-                    _ if !readable(event) => ("·", Tone::Off, "no Teams link".to_string()),
-                    Some(m) => kept_look(m),
-                    None if picked && event.running(now) => ("◉", Tone::Picked, "on now".into()),
-                    None if picked => ("◉", Tone::Picked, "reads at end".into()),
-                    None if event.running(now) => ("○", Tone::Quiet, "on now".into()),
-                    None => ("○", Tone::Quiet, String::new()),
+                let can = readable(event);
+                let picked = can && chosen(&shared.kept, every, event);
+                let always = can
+                    && event
+                        .series
+                        .as_ref()
+                        .is_some_and(|s| shared.kept.series.contains(s));
+                let on_now = event.running(now);
+                let (mark, mark_tone) = match (can, picked) {
+                    (false, _) => ("·", Tone::Off),
+                    (true, true) => ("●", Tone::Picked),
+                    (true, false) => ("○", Tone::Quiet),
                 };
-                let mut keys = Vec::new();
-                if readable(event) {
-                    let pick = match (picked, always) {
+                let (tone, status) = match kept {
+                    _ if !can => (Tone::Off, "no Teams link".to_string()),
+                    Some(m) => kept_look(m),
+                    None if picked && on_now => (Tone::Picked, "on now · at end".into()),
+                    None if picked => (Tone::Picked, "at end".into()),
+                    None if on_now => (Tone::Picked, "on now".into()),
+                    None => (Tone::Quiet, String::new()),
+                };
+                let mut keys = kept.map(kept_keys).unwrap_or_default();
+                keys.dismiss = kept.is_some_and(Meeting::pinned);
+                if can {
+                    keys.space = Some(match (always, picked) {
                         (true, true) => "skip this one",
-                        (true, false) => "don't read it",
-                        (false, _) if event.end <= now => "read it now",
-                        (false, _) => "read when it ends",
-                    };
-                    keys.push(("space", pick.to_string()));
+                        (_, true) => "don't transcribe",
+                        (_, false) => "transcribe this one",
+                    });
                     if event.series.is_some() {
-                        let series = match always {
-                            true => "stop always reading",
-                            false => "always read this series",
-                        };
-                        keys.push(("a", series.to_string()));
+                        keys.series = Some(match always {
+                            true => "stop the series",
+                            false => "transcribe the series",
+                        });
                     }
-                }
-                if let Some(m) = kept {
-                    keys.extend(kept_keys(m));
                 }
                 CalRow {
                     id: event.id.clone(),
@@ -179,12 +174,13 @@ pub fn calendar(app: &App) -> Vec<CalDay> {
                         .format("%H:%M")
                         .to_string(),
                     subject: event.subject.clone(),
+                    mark,
+                    mark_tone,
                     always,
-                    glyph,
-                    tone,
                     status,
+                    tone,
+                    pinned: false,
                     keys,
-                    earlier: false,
                 }
             })
             .collect();
@@ -194,42 +190,43 @@ pub fn calendar(app: &App) -> Vec<CalDay> {
             rows,
         });
     }
-    days
+    Calendar { pinned, days }
 }
 
-/// A kept meeting's mark and status, in the panel's words.
-fn kept_look(m: &Meeting) -> (&'static str, Tone, String) {
-    let (glyph, tone) = match &m.stage {
-        Stage::Waiting | Stage::Reading => return ("◉", Tone::Picked, "reading…".into()),
-        Stage::ToPlace | Stage::Added(_) => ("✓", Tone::Read),
-        Stage::NothingForYou => ("✓", Tone::Quiet),
-        Stage::NoTranscript | Stage::Failed(_) => ("✗", Tone::Failed),
+/// A kept meeting's status and its colour.
+fn kept_look(m: &Meeting) -> (Tone, String) {
+    let tone = match &m.stage {
+        Stage::Waiting | Stage::Reading => return (Tone::Picked, "reading…".into()),
+        Stage::ToPlace => Tone::Read,
+        Stage::Added(_) | Stage::NothingForYou => Tone::Quiet,
+        Stage::NoTranscript | Stage::Failed(_) => Tone::Failed,
     };
-    (glyph, tone, m.state().0)
+    (tone, m.state().0)
 }
 
 /// What Enter does on a kept meeting, when it does anything.
-fn kept_keys(m: &Meeting) -> Vec<(&'static str, String)> {
-    match &m.stage {
-        Stage::ToPlace => vec![("enter", "place its takeaways".to_string())],
-        Stage::Failed(_) => vec![("enter", "read it again".to_string())],
-        _ => Vec::new(),
+fn kept_keys(m: &Meeting) -> RowKeys {
+    let enter = match &m.stage {
+        Stage::ToPlace => Some(PLACE),
+        _ if m.failed() => Some(RETRY),
+        _ => None,
+    };
+    RowKeys {
+        enter,
+        ..RowKeys::default()
     }
 }
 
-/// Enter on a calendar row: a kept meeting's takeaways (or a read again
-/// of one that failed); else, like `space`, picked or not.
+/// Enter on a calendar row: its takeaways placed, or a failed read tried
+/// again; nothing on a row with neither (`space` picks).
 pub fn enter(app: &mut App, row: &CalRow) {
     use crate::automations::meeting_takeaways as mt;
-    let acts = app
-        .automations
-        .meetings
-        .meeting(&row.id)
-        .is_some_and(Meeting::waits_on_you);
-    if acts {
-        app.overlay = None;
-        mt::open(app, &row.id, false);
-    } else if !row.earlier {
-        mt::toggle_pick(app, &row.id);
+    match row.keys.enter {
+        Some(PLACE) => {
+            app.overlay = None;
+            mt::open(app, &row.id, false);
+        }
+        Some(_) => mt::retry(app, &row.id),
+        None => {}
     }
 }
