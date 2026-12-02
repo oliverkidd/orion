@@ -61,7 +61,7 @@ Every other call — `[copy]`, `[ux]` and the rest — takes the Recommended opt
 
 ## 9. Note what you learned
 
-- Record the lasting rules you learned — what a future agent on another ticket would need, as the owner said or approved it — with `orion knowledge note <file>`: `{"entries": [...]}`, each entry with its topic (one of the topics orion listed, unless none fits), rule, applies_to, why, by, confidence, quote (the owner's words, verbatim) and confirm_by. `{"entries": []}` when there are none.
+- Record the lasting rules you learned — what a future agent on another ticket would still get wrong after reading the code it touches, because the reason lies in another area, path or surface, as the owner said or approved it; never how this one feature behaves — with `orion knowledge note <file>`: `{"entries": [...]}`, each entry with its topic (one of the topics orion listed, unless none fits), rule, applies_to, why, by, confidence, quote (the owner's words, verbatim) and confirm_by. `{"entries": []}` when there are none.
 - orion records them when the pull request merges, checked against the code, instead of reading the whole pull request again.
 
 ## 10. Stop

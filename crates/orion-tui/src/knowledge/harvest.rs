@@ -70,30 +70,51 @@ transcripts of the agent sessions that built it. "OWNER" lines are the repo owne
 ANSWERED" are questions and answers. "AGENT PLAN" is a plan. Tool output was removed.
 
 The knowledge store is read by autonomous agents building pull requests on other tickets, with no one to ask.
-It exists to stop them breaking things, repeating a mistake the owner already corrected, missing the other
-paths and surfaces a change must keep consistent, and building badly: a parallel path instead of the shared
-one, a hardcoded list instead of the registry, a second source of truth. Every entry costs every future agent
-context, so record only what would change what an agent does on a different ticket. Most pull requests yield
-none, one or two entries; never more than five.
+Picture one sent to fix a small bug: it reads the files it touches and their neighbours, and nothing more. The
+store is for what that agent would still get wrong: a rule whose reason lives outside the files in front of it
+(in another area, on another path or surface, in the outside world, or in how two parts of the system meet), so
+the code it reads gives no hint. The code already says what the code does; an entry must add what it doesn't.
+Every entry costs every future agent context. Most pull requests yield no entry; one or two is a lot; never
+more than five.
 
-Record an entry only when it is one of these:
-- a hazard or invariant: data integrity, security, permissions, boundaries between spaces or tenants, spend,
-  destructive operations, concurrency traps;
-- an architecture or reuse rule the owner set or corrected: one source of truth, go through or extend the
-  registry, fix the shared component instead of forking a copy, store intent (theme references) not literals,
-  call the existing function instead of re-implementing it;
+Put every candidate through these before recording it, and skip it if any says skip:
+- Would that agent, reading the code it touches, already know it? The handler, shared function, route or
+  behaviour is right there to see, or a test pins it: skip.
+- Is it how this one feature behaves? A rule that names one feature and reaches nothing past it is the
+  ticket's spec, however the owner worded the correction, and the fix he asked for is in the code now: skip.
+- Is it what any competent engineer does unprompted (check a redirect target is same-site, backfill before
+  changing what a missing row means, expire a signed link, check permissions on a new route)? Skip, unless
+  this repo has a trap that makes the ordinary way wrong.
+- Does an existing page, the agent docs or a record already say it, even in other words? Skip, or merge it.
+
+What passes is usually one of these, and it spans more than one feature, area or path:
+- a hazard or invariant whose danger comes from code the agent wouldn't open: data integrity, security,
+  permissions, boundaries between spaces or tenants, spend, destructive operations, concurrency traps (one
+  part's timing silently undoing another's);
+- an architecture or reuse rule the owner set or corrected for a family of features: one source of truth, go
+  through or extend the registry, fix the shared component instead of forking a copy, store intent (theme
+  references) not literals, call the existing function instead of re-implementing it;
 - every path or every surface: behaviour that must match across entry points (keyboard, menu, right-click,
-  MCP, paste, import) or surfaces (canvas, thumbnail, present, PDF, PPTX);
+  MCP, paste, import) or surfaces (canvas, thumbnail, present, PDF, PPTX), where a change on one is easy to
+  leave off another;
 - a product principle that spans features, or the words the product uses for a concept;
-- a deliberate behaviour guarding against an annoying regression: the obvious implementation would be the
-  annoying one, users would notice, and a refactor could plausibly bring it back;
+- a guard that work elsewhere would undo: a new path that bypasses the fix, or a refactor of a shared piece
+  that brings the old behaviour back. A bug the owner reported, now fixed, is not one;
 - a limit of the outside world (a third-party service, a browser) that would waste an agent's effort or break
   what it ships.
 
 Write the lesson, not the ticket's spec. When the owner corrects one feature, record the rule behind the
 correction, as wide as his words and the why support and no wider: "the save toast reads the toolbar's sync
 selector" is "UI that shows state the app already tracks reads the existing store; it never tracks it again".
-Never invent a principle the dossier doesn't back.
+When the lesson is no wider than the one feature, there is no lesson: record nothing. Never invent a principle
+the dossier doesn't back. For example:
+- skip "Leaving the pack editor returns the person to where they clicked Edit": one feature, and its code shows it;
+- skip "A ?back= return URL is followed only when it is a same-site path": any engineer does it;
+- skip "A Cell fill over every chevron turns Stepped to Solid": one feature's behaviour;
+- keep "A deferred send in the text stream checks no version restore landed since it was armed, or a late send
+  undoes the restore for everyone": the trap sits in another area, and the stream's code doesn't show it;
+- keep "Key words are decided in one shared function for the editor, the MCP and the server; no path words a
+  key its own way": three paths, and a fix on one is easy to leave off the others.
 
 Never record: how one component looks or behaves (sizes, colours, layout, order, labels, which control sits
 where) unless it is one of the kinds above; bug facts, routes, or what the code currently does; shapes that
@@ -143,6 +164,7 @@ Each bullet is one rule of at most 30 words, then the PRs it came from, as (#123
 /// What a check does with each new entry: hold it against the code and
 /// the page, and the records over both.
 const CHECK_RULES: &str = "- check its confirm_by, and the rule itself, against the code as it is now; drop it when it doesn't hold, saying why;
+- drop it, saying why, when it adds nothing to the code: an agent reading the files in its applies_to would already know it, it only says how one feature behaves, or it is what any competent engineer does unprompted. Keep a rule whose reason lies outside those files: another area, path or surface, or the outside world;
 - when it repeats a rule already on the page, merge the two into that rule, citing every PR;
 - mark an existing rule superseded (move it to Replaced, saying by what) only when a new entry clearly reverses it;
 - otherwise, when they conflict, list the conflict under Open questions;

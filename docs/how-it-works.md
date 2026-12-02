@@ -628,14 +628,18 @@ then `Extra steer: …` when the automation has one.
 ## Knowledge
 
 When a pull request merges, orion harvests the rules that would change what an agent does on a
-different ticket: a hazard or invariant (data, security, permissions, the boundary between spaces,
-spend), an architecture or reuse rule you set or corrected (go through the registry, one source of
-truth, fix the shared component rather than fork a copy), behaviour that must match on every path or
-surface, a product principle or word that spans features, a deliberate behaviour that guards against
-an annoying regression, and a limit of the outside world. It writes the lesson behind your
-correction, not the ticket's spec, and at most five a pull request — usually none to two. One
+different ticket — only what an agent sent to fix a small bug, reading the code it touches, would
+still get wrong, because the reason lies in another area, path or surface, or the outside world: a
+hazard or invariant (data, security, permissions, the boundary between spaces, spend, one part's
+timing undoing another's), an architecture or reuse rule you set or corrected (go through the
+registry, one source of truth, fix the shared component rather than fork a copy), behaviour that must
+match on every path or surface, a product principle or word that spans features, a guard that work
+elsewhere would undo, and a limit of the outside world. It writes the lesson behind your correction,
+not the ticket's spec, and at most five a pull request — usually none. How one feature behaves (its
+code says that), what any competent engineer does anyway (a same-site redirect check), one
 component's look, bug facts, shapes the types enforce, one-off calls, scope limits ("only these
-five") and anything the agent docs already say are never recorded. How agents work in the repo (its
+five") and anything the agent docs already say are never recorded, and the check against the code
+drops an entry that adds nothing to it. How agents work in the repo (its
 tooling, scripts, local stack, tests, CI and workflow) is never harvested either: that belongs in the
 repo's own hand-written agent docs. An entry of that kind is dropped, whether a harvest
 or a factory session's note offers it (`orion knowledge note` refuses it), and an older harvest's —
