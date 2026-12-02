@@ -225,7 +225,7 @@
   stopping, and once a minute), `lsof` runs while a stack is starting or stopping and otherwise every
   30 s with a client connected, every minute with none — and none of it, but a `docker ps` when a
   client connects, while no checkout has a run, running containers, ports its runs served or a compose
-  file. A stack up an hour with nothing happening in
+  file. A stack up two hours with nothing happening in
   its checkout is stopped (`stacks.idle_stop`). The DAEMON reads a run's output for the localhost addresses it prints and sends
   their ports on its row (`run.ports`, kept as the lines scroll away, reset by a new start): the run
   line's `:3000` links, the first of them ⌘O's **Open app**. **Restart stack** is `RestartRun`: the

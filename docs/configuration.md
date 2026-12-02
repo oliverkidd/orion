@@ -38,6 +38,7 @@ The DAEMON reads `harnesses`, `claude_accounts`, `quick_prompt_kind`,
 |---|---|---|---|
 | `follow_new_session` | `true` | Launching → **Follow new session** | A QUICK PROMPT launch puts the cursor on the new session's row and the pane on it, without entering it. Off, the cursor stays where it was and the footer names where the session went. |
 | `outside_editor` | `"auto"` | **Open files in** | The app `⌘O` opens a file or checkout in: `auto`, `cursor`, `vscode` or `sublime`. `auto` is the first installed of Cursor, VS Code and Sublime Text, else macOS's `open`. `i` on the row installs a missing app (`brew install --cask cursor`, `visual-studio-code`, `sublime-text`). Over ssh a file opens in the BUILT-IN EDITOR. |
+| `stacks.idle_stop` | `"2h"` | Launching → **Stop idle stacks after** | How long a dev stack may sit idle before the DAEMON stops it; ←/→ steps off, 30m, 1h, 2h, 4h, 8h. Any span typed in the file (`"90m"`, `"2h30m"`) works too. See [Starting the app](#starting-the-app). |
 | `done_sound` | `"Glass"` | Sounds → **Turn finished** | Rung when a turn you haven't seen finishes: `off`, `bell`, or a macOS system sound (`Glass`, `Ping`, `Pop`, `Hero`, …). `←` / `→` play each. While the window is in the background the finish is also a desktop notification; `off` silences both. |
 | `feedback_sound` | `"Sosumi"` | Sounds → **Needs you** | The same, for a turn that stops to ask you or a CLI that dies mid-turn. Never rung for the pane you are typing in. |
 | `theme` | `"default"` | Look → **Theme** | The accent: `default`, `ocean`, `forest`, `rose`, `amber`, `lavender`, `coral`, `slate`, `sand`, `mono`. Status colours are the same in every theme. |
@@ -228,7 +229,6 @@ lists, two switches `←`/`→` or `Enter` turn on and off:
 | `away.idle_minutes` | `10` | Minutes with no keys or mouse before you count as away; `0` is never. |
 | `away.phone` | `["question", "plan", "crash"]` | What goes to your phone while you are away. |
 | `away.quiet` | `["22:00", "07:00"]` | Quiet hours: nothing goes to your phone between them. `null` is none. |
-| `stacks.idle_stop` | `"1h"` | How long a dev stack may stay up with nothing happening in its checkout before the DAEMON stops it (`"90m"`, `"2h30m"`, `"45s"`), or `"off"`. See [Starting the app](#starting-the-app). |
 | `slack.dms`, `slack.mentions`, `slack.threads` | `true` | Direct messages, mentions of you, and new replies in threads you're in count as messages for you. |
 | `slack.channels`, `slack.keywords` | `[]` | Channels whose every message counts, and words that make a message count anywhere. |
 | `slack.banner` | `"dms_and_mentions"` | Which messages bring a banner and a sound: `every`, `dms_and_mentions` or `never`. |
@@ -430,7 +430,7 @@ Worktrees made outside orion run nothing.
   directory). A run that exits cleanly within 10 s (`docker compose up -d`) leaves what it started.
   A daemon restart (an upgrade, `orion kill`) starts the runs it cut off again once it is back,
   and finishes a stop it cut off.
-  A stack left up for an hour with nothing happening in its checkout — no session there attached
+  A stack left up for two hours with nothing happening in its checkout — no session there attached
   to or left, no selection resting on it, no agent there working, no start — is stopped as
   `⌘⇧S` stops it, and every client hears "stopped idle stack for <branch>". `stacks.idle_stop`
   sets the span, or `"off"`.

@@ -380,6 +380,9 @@ pub enum SettingKind {
     /// DICTATION's mic on every box, and `⌘D` (`crate::dictation`).
     Dictation,
     OutsideEditor,
+    /// **Stop idle stacks after**: how long a dev stack may sit idle before
+    /// the DAEMON stops it (`stacks.idle_stop`, `orion_core::stack`).
+    IdleStackStop,
     DoneSound,
     FeedbackSound,
     Theme,
@@ -449,6 +452,9 @@ pub enum SlackField {
 /// The idle times **Away after no keys or mouse** steps through, in
 /// minutes; 0 is never.
 pub const AWAY_IDLE_MINUTES: &[u32] = &[0, 5, 10, 15, 30, 60];
+
+/// The spans **Stop idle stacks after** steps through (`stacks.idle_stop`).
+const IDLE_STOP_CHOICES: &[&str] = &["off", "30m", "1h", "2h", "4h", "8h"];
 
 /// Every choice of what goes to the phone, in the order ←/→ steps them.
 const PHONE_CHOICES: &[&[PhoneKind]] = &[
@@ -619,6 +625,12 @@ pub const GENERAL_SETTINGS: &[SettingSpec] = &[
         kind: SettingKind::OutsideEditor,
         label: "Open files in",
         hint: "What {open_outside} opens a file or checkout in; auto is the first installed of Cursor, VS Code, Sublime Text",
+        group: "Launching",
+    },
+    SettingSpec {
+        kind: SettingKind::IdleStackStop,
+        label: "Stop idle stacks after",
+        hint: "A dev stack left up this long with nothing happening in its checkout (no session attached or left, no agent working, no start) is stopped as {toggle_stack} stops it (off = never)",
         group: "Launching",
     },
     SettingSpec {
@@ -1328,6 +1340,9 @@ pub struct Config {
     /// written, so the file stays small and new defaults reach existing
     /// installs. See [`crate::keymap`].
     pub keybindings: BTreeMap<String, String>,
+    /// Settings → General › Launching › **Stop idle stacks after**: what
+    /// the DAEMON does about dev stacks left up (`orion_core::stack`).
+    pub stacks: orion_core::stack::StackSettings,
     /// Settings → Connections › AWAY AND PHONE.
     pub away: AwaySettings,
     /// Settings → Connections › SLACK: what counts as a message for you.
@@ -1537,6 +1552,7 @@ impl Default for Config {
             quick_prompt_kind: AgentKind::Claude.as_str().into(),
             follow_new_session: true,
             keybindings: BTreeMap::new(),
+            stacks: Default::default(),
             away: AwaySettings::default(),
             slack: SlackSettings::default(),
             microsoft: MicrosoftSettings::default(),
@@ -2815,6 +2831,10 @@ impl Config {
         match kind {
             SettingKind::FollowNewSession => on_off(self.follow_new_session).into(),
             SettingKind::OutsideEditor => crate::outside_editor::row_label(&self.outside_editor),
+            SettingKind::IdleStackStop => match self.stacks.idle_stop.trim() {
+                "" | "0" => "off".into(),
+                span => span.to_ascii_lowercase(),
+            },
             SettingKind::DoneSound => self.done_sound.clone(),
             SettingKind::FeedbackSound => self.feedback_sound.clone(),
             SettingKind::Theme => self.theme.clone(),
@@ -2979,6 +2999,10 @@ impl Config {
                 self.outside_editor =
                     cycle_choice(current.as_str(), crate::outside_editor::CHOICES, step).into();
                 crate::outside_editor::forget_hint_name();
+            }
+            SettingKind::IdleStackStop => {
+                self.stacks.idle_stop =
+                    cycle_choice(&self.stacks.idle_stop, IDLE_STOP_CHOICES, step).into();
             }
             SettingKind::DoneSound => {
                 self.done_sound = cycle_choice(&self.done_sound, SOUNDS, step).into();
@@ -5350,6 +5374,7 @@ mod tests {
             [
                 ("Launching", "Follow new session"),
                 ("Launching", "Open files in"),
+                ("Launching", "Stop idle stacks after"),
                 ("Sounds", "Turn finished"),
                 ("Sounds", "Needs you"),
                 ("Look", "Theme"),
@@ -5709,6 +5734,25 @@ mod tests {
         cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
         cfg.set_project_text(repo, SettingKind::About, "");
         assert!(cfg.projects.is_empty());
+    }
+
+    /// **Stop idle stacks after** opens on 2h, steps its spans round, and
+    /// shows a hand-typed one as written.
+    #[test]
+    fn idle_stack_stop_row_steps_its_spans() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.value_label(SettingKind::IdleStackStop), "2h");
+        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
+        assert_eq!(cfg.stacks.idle_stop, "4h");
+        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
+        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
+        assert_eq!(
+            cfg.value_label(SettingKind::IdleStackStop),
+            "off",
+            "wraps round"
+        );
+        cfg.stacks.idle_stop = "90M".into();
+        assert_eq!(cfg.value_label(SettingKind::IdleStackStop), "90m");
     }
 
     /// The AWAY AND PHONE and SLACK rows step and type as their values say.

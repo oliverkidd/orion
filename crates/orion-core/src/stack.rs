@@ -382,3 +382,64 @@ mod tests {
         }
     }
 }
+
+/// `stacks` in the config file: what the DAEMON does about dev stacks left
+/// up. The TUI's General › Launching row edits it, the daemon's IDLE STACK
+/// STOP reads it, so it lives here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StackSettings {
+    /// IDLE STACK STOP: how long a stack may stay up with nothing happening
+    /// in its checkout before the daemon stops it — `"2h"` (the default),
+    /// `"90m"`, `"45s"`, `"2h30m"`, or `"off"`. Read through
+    /// [`StackSettings::idle_stop_after`].
+    pub idle_stop: String,
+}
+
+impl Default for StackSettings {
+    fn default() -> Self {
+        Self {
+            idle_stop: DEFAULT_IDLE_STOP.into(),
+        }
+    }
+}
+
+/// `stacks.idle_stop` when nothing says otherwise: a dev stack nobody has
+/// touched for two hours is costing battery for nothing (a compose stack
+/// keeps the docker VM busy, a dev server its watchers).
+pub const DEFAULT_IDLE_STOP: &str = "2h";
+
+impl StackSettings {
+    /// How long an idle stack stays up; None when `idle_stop` is `off`. A
+    /// value that doesn't read is the default, with a warning
+    /// ([`crate::settings::span_or_default`]).
+    pub fn idle_stop_after(&self) -> Option<std::time::Duration> {
+        crate::settings::span_or_default(&self.idle_stop, DEFAULT_IDLE_STOP, "stacks.idle_stop")
+    }
+}
+
+#[cfg(test)]
+mod stack_settings_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// `stacks.idle_stop` reads as a span, `off` as never, and a typo as
+    /// the default two hours.
+    #[test]
+    fn idle_stop_reads_spans_and_off() {
+        let at = |s: &str| StackSettings {
+            idle_stop: s.into(),
+        };
+        assert_eq!(
+            StackSettings::default().idle_stop_after(),
+            Some(Duration::from_secs(7200)),
+            "two hours unless told otherwise"
+        );
+        assert_eq!(at("90m").idle_stop_after(), Some(Duration::from_secs(5400)));
+        assert_eq!(at("off").idle_stop_after(), None);
+        assert_eq!(
+            at("soon").idle_stop_after(),
+            Some(Duration::from_secs(7200))
+        );
+    }
+}

@@ -13,7 +13,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -51,42 +50,8 @@ pub struct Config {
     pub stacks: StackSettings,
 }
 
-/// `stacks` in the config file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct StackSettings {
-    /// IDLE STACK STOP: how long a stack may stay up with nothing happening
-    /// in its checkout before the daemon stops it (`stacks::idle_stop`) —
-    /// `"1h"` (the default), `"90m"`, `"45s"`, `"2h30m"`, or `"off"`. Read
-    /// through [`StackSettings::idle_stop_after`].
-    pub idle_stop: String,
-}
-
-impl Default for StackSettings {
-    fn default() -> Self {
-        Self {
-            idle_stop: DEFAULT_IDLE_STOP.into(),
-        }
-    }
-}
-
-/// `stacks.idle_stop` when nothing says otherwise: a dev stack nobody has
-/// touched for an hour is costing battery for nothing (a compose stack
-/// keeps the docker VM busy, a dev server its watchers).
-pub const DEFAULT_IDLE_STOP: &str = "1h";
-
-impl StackSettings {
-    /// How long an idle stack stays up; None when `idle_stop` is `off`. A
-    /// value that doesn't read is the default, with a warning
-    /// ([`orion_core::settings::span_or_default`]).
-    pub fn idle_stop_after(&self) -> Option<Duration> {
-        orion_core::settings::span_or_default(
-            &self.idle_stop,
-            DEFAULT_IDLE_STOP,
-            "stacks.idle_stop",
-        )
-    }
-}
+/// `stacks` in the config file, shared with the TUI, which edits it.
+pub use orion_core::stack::StackSettings;
 
 /// One project's entry under `projects`, of which the daemon reads four
 /// keys. The rest are the TUI's, or retired, and pass through unread.
@@ -356,28 +321,17 @@ mod tests {
         assert_eq!(reap_timeout(short, true, true), short, "never longer");
     }
 
-    /// `stacks.idle_stop` reads as a span (`orion_core::settings`), `off`
-    /// as never, and a typo as the default hour.
+    /// `stacks.idle_stop` in the file reaches the IDLE STACK STOP.
     #[test]
-    fn idle_stop_reads_spans_and_off() {
-        let at = |s: &str| StackSettings {
-            idle_stop: s.into(),
-        };
-        assert_eq!(
-            StackSettings::default().idle_stop_after(),
-            Some(Duration::from_secs(3600)),
-            "an hour unless told otherwise"
-        );
-        assert_eq!(at("90m").idle_stop_after(), Some(Duration::from_secs(5400)));
-        assert_eq!(at("off").idle_stop_after(), None);
-        assert_eq!(
-            at("soon").idle_stop_after(),
-            Some(Duration::from_secs(3600))
-        );
+    fn idle_stop_reads_from_the_file() {
         let cfg: Config =
             serde_json::from_value(serde_json::json!({ "stacks": { "idle_stop": "off" } }))
                 .unwrap();
         assert_eq!(cfg.stacks.idle_stop_after(), None);
+        assert_eq!(
+            Config::default().stacks.idle_stop_after(),
+            Some(std::time::Duration::from_secs(7200))
+        );
     }
 
     #[test]

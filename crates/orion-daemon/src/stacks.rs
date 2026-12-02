@@ -39,7 +39,7 @@
 //! often until it answers again, and reads the rest meanwhile.
 //!
 //! IDLE STACK STOP ([`stop_idle_stacks`]): a stack left up with nothing
-//! happening in its checkout for `stacks.idle_stop` (an hour unless set;
+//! happening in its checkout for `stacks.idle_stop` (two hours unless set;
 //! `off` never) is stopped the way `⌘⇧S` stops it, logged, and every
 //! client told. Happening means a client attached to one of the checkout's
 //! sessions or leaving one, its selection resting there (the prewarm), an
