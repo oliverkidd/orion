@@ -1,0 +1,21 @@
+crates/orion-tui/src/git_diff.rs
+  s_0405962b4c703a::t_ec56c07a5af13f 515-585,588-597,602-649,1419,1423-1435,1438,1441-1446,1448-1451,1453-1454,1456,1458-1472
+crates/orion-tui/src/grep_search.rs
+  s_0405962b4c703a::t_e8938c98d2db02 41-43,45,110-111,156-158,164-166,173-210,213,240-242,252,257-260,262-263,352-353,355,358-363,366-371
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9801f8e5371b857edaef9c2a7f69eef0b935a205",
+  "prompts": {},
+  "sessions": {
+    "s_0405962b4c703a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1472d9b4-c4dc-4759-a0ee-274a13aba838",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
