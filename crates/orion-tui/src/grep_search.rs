@@ -38,18 +38,11 @@ pub struct Mode {
 }
 
 /// The `git grep` arguments for `query` over `paths`: fixed-string or
-/// extended regex as `mode` says, smart-case, tracked, untracked and
-/// gitignored alike, binaries skipped.
+/// extended regex as `mode` says, smart-case, tracked + untracked,
+/// gitignore respected (unless `extra` says `--no-exclude-standard`),
+/// binaries skipped.
 fn grep_args<'a>(query: &'a str, mode: Mode, extra: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec![
-        "grep",
-        "-z",
-        "-n",
-        "-I",
-        "--untracked",
-        "--no-exclude-standard",
-        "--no-color",
-    ];
+    let mut args = vec!["grep", "-z", "-n", "-I", "--untracked", "--no-color"];
     args.push(if mode.regex { "-E" } else { "-F" });
     // Smart case: literal case only when the query has an uppercase char.
     if !query.chars().any(char::is_uppercase) {
@@ -114,7 +107,8 @@ pub fn read_preview(
 pub fn matches_in(root: &Path, path: &str, query: &str, mode: Mode) -> Vec<(u64, String)> {
     // The path as itself: `app/[id]/page.tsx` is no glob over `app/i/…`.
     let literal = format!(":(literal){path}");
-    let args = grep_args(query, mode, &["-o"], &[&literal]);
+    // The file may be a gitignored one the search found.
+    let args = grep_args(query, mode, &["-o", "--no-exclude-standard"], &[&literal]);
     let Ok(output) = crate::git_diff::run_git(root, &args) else {
         return Vec::new();
     };
@@ -159,20 +153,64 @@ pub fn located(text: &str, found: &[(u64, String)]) -> Vec<(u64, Range<usize>)> 
     placed
 }
 
+/// How many gitignored files one `git grep` is handed by name.
+const IGNORED_BATCH: usize = 500;
+
 /// [`search`] for the live modal, run off the loop: the output is read as
 /// git writes it and git is killed at the result cap — a two-letter query
 /// in a big checkout matches a hundred thousand lines, and `search` reads
 /// every one of them to keep two hundred — or as soon as `cancel` says the
 /// query has moved on. `None` is that cancel: there is no answer to land.
+///
+/// The checkout is searched as git sees it first, then the gitignored files
+/// worth seeing (`git_diff::ignored_files`), named in batches.
 pub fn search_streaming(
     root: &Path,
     query: &str,
     mode: Mode,
     cancel: &crate::view_jobs::Cancel,
 ) -> Option<Result<(Vec<GrepHit>, bool), String>> {
+    let mut hits = Vec::new();
+    match grep_into(
+        root,
+        &grep_args(query, mode, &[], &["."]),
+        cancel,
+        &mut hits,
+    )? {
+        Ok(false) => {}
+        Ok(true) => return Some(Ok((hits, true))),
+        Err(e) => return Some(Err(e)),
+    }
+    let ignored: Vec<String> = crate::git_diff::ignored_files(root)
+        .iter()
+        .map(|path| format!(":(literal){path}"))
+        .collect();
+    for batch in ignored.chunks(IGNORED_BATCH) {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let paths: Vec<&str> = batch.iter().map(String::as_str).collect();
+        let args = grep_args(query, mode, &["--no-exclude-standard"], &paths);
+        match grep_into(root, &args, cancel, &mut hits)? {
+            Ok(false) => {}
+            Ok(true) => return Some(Ok((hits, true))),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok((hits, false)))
+}
+
+/// One `git grep` run, its hits added to `hits` up to the result cap:
+/// `Ok(true)` when the cap cut it short, `None` when `cancel` did.
+fn grep_into(
+    root: &Path,
+    args: &[&str],
+    cancel: &crate::view_jobs::Cancel,
+    hits: &mut Vec<GrepHit>,
+) -> Option<Result<bool, String>> {
     use std::io::{BufRead, Read};
     let mut child = match crate::git_diff::git_command(root)
-        .args(grep_args(query, mode, &[], &["."]))
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -181,8 +219,6 @@ pub fn search_streaming(
         Ok(child) => child,
         Err(e) => return Some(Err(format!("failed to run git: {e}"))),
     };
-    let mut hits = Vec::new();
-    let mut truncated = false;
     let mut reader = std::io::BufReader::new(child.stdout.take()?);
     let mut record = Vec::new();
     loop {
@@ -201,15 +237,11 @@ pub fn search_streaming(
             continue;
         }
         if hits.len() >= MAX_RESULTS {
-            truncated = true;
-            break;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Some(Ok(true));
         }
         hits.append(&mut parsed);
-    }
-    if truncated {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Some(Ok((hits, true)));
     }
     let mut stderr = String::new();
     if let Some(mut pipe) = child.stderr.take() {
@@ -217,26 +249,18 @@ pub fn search_streaming(
     }
     // git grep exits 1 for "no matches" — only >= 2 is an error.
     match child.wait().ok().and_then(|status| status.code()) {
-        Some(0) | Some(1) => Some(Ok((hits, false))),
+        Some(0) | Some(1) => Some(Ok(false)),
         _ => Some(Err(format!("git grep failed: {}", stderr.trim()))),
     }
 }
 
-/// Smart-case search over the checkout (tracked, untracked and gitignored
-/// alike, binaries skipped), the query read as `mode` says. Returns
-/// `(hits, truncated)`; `Err` is a user-facing message shown inside the
-/// overlay — a regex git can't read among them.
+/// Smart-case search over the checkout (tracked + untracked, and the
+/// gitignored files worth seeing; binaries skipped), the query read as
+/// `mode` says. Returns `(hits, truncated)`; `Err` is a user-facing message
+/// shown inside the overlay — a regex git can't read among them.
 pub fn search(root: &Path, query: &str, mode: Mode) -> Result<(Vec<GrepHit>, bool), String> {
-    let output = crate::git_diff::run_git(root, &grep_args(query, mode, &[], &["."]))?;
-    // git grep exits 1 for "no matches" — only >= 2 is an error.
-    match output.status.code() {
-        Some(0) => Ok(parse_grep_z(&output.stdout)),
-        Some(1) => Ok((Vec::new(), false)),
-        _ => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(format!("git grep failed: {}", stderr.trim()))
-        }
-    }
+    search_streaming(root, query, mode, &crate::view_jobs::Cancel::default())
+        .unwrap_or_else(|| Err("git grep gave no output".to_string()))
 }
 
 /// Parse `git grep -z -n` records: `<path>\0<line>\0<text>\n`, stopping at
@@ -325,17 +349,26 @@ mod tests {
         repo
     }
 
-    /// Gitignored files are searched too.
+    /// Gitignored files are searched too, but not build output; the
+    /// preview finds the matches in an ignored file.
     #[test]
-    fn search_finds_gitignored_files() {
+    fn search_finds_gitignored_files_but_not_builds() {
         let dir = tempfile::tempdir().unwrap();
         let repo = make_repo(&dir);
-        std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
-        std::fs::create_dir_all(repo.join("build")).unwrap();
-        std::fs::write(repo.join("build/out.txt"), "zebra\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "notes/\nbuild/\n").unwrap();
+        for path in ["notes/plan.md", "build/out.txt"] {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "zebra\n").unwrap();
+        }
 
         let (hits, _) = search(&repo, "zebra", Mode::default()).unwrap();
-        assert!(hits.iter().any(|h| h.path == "build/out.txt"), "{hits:?}");
+        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["notes/plan.md"]);
+        assert_eq!(
+            matches_in(&repo, "notes/plan.md", "zebra", Mode::default()).len(),
+            1
+        );
     }
 
     #[test]

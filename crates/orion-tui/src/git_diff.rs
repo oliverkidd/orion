@@ -512,16 +512,141 @@ fn count_lines(bytes: &[u8]) -> u64 {
     newlines + u64::from(bytes.last().is_some_and(|b| *b != b'\n'))
 }
 
-/// Every file in the checkout (tracked, untracked and gitignored alike) in
-/// git listing order, for the fuzzy file finder, the tree browser and `@`
+/// Gitignored folders nobody opens or searches: dependencies, build
+/// output and caches. Any other gitignored file is listed and searched.
+const SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "vendor",
+    "Pods",
+    "target",
+    "build",
+    "dist",
+    "out",
+    "DerivedData",
+    ".build",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".expo",
+    ".dart_tool",
+    ".gradle",
+    ".terraform",
+    ".direnv",
+    "coverage",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+];
+
+/// Gitignored files that are compiled output, by extension.
+const COMPILED_EXTENSIONS: &[&str] = &[
+    "o",
+    "obj",
+    "a",
+    "lib",
+    "so",
+    "dylib",
+    "dll",
+    "exe",
+    "pdb",
+    "class",
+    "jar",
+    "pyc",
+    "pyo",
+    "wasm",
+    "rlib",
+    "rmeta",
+    "tsbuildinfo",
+];
+
+/// Whether a gitignored path is one of the kind nobody browses: under a
+/// [`SKIPPED_DIRS`] folder, compiled output, or `.DS_Store`.
+fn skipped_ignored(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.split('/').any(|part| SKIPPED_DIRS.contains(&part))
+        || name == ".DS_Store"
+        || Path::new(name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| COMPILED_EXTENSIONS.contains(&ext))
+}
+
+/// Every file in the checkout (tracked + untracked, gitignore respected) in
+/// git listing order, then the gitignored files worth seeing
+/// ([`ignored_files`]): for the fuzzy file finder, the tree browser and `@`
 /// mentions. `Err` is a user-facing flash message.
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
-    let output = run_git(root, &["ls-files", "-z", "--cached", "--others"])?;
+    let output = run_git(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("git ls-files failed: {}", stderr.trim()));
     }
-    Ok(nul_separated(&output.stdout))
+    let mut files = nul_separated(&output.stdout);
+    files.extend(ignored_files(root));
+    Ok(files)
+}
+
+/// The gitignored, untracked files worth seeing: notes, plans, `.env`
+/// files — none under a [`SKIPPED_DIRS`] folder, nor compiled output.
+/// Git lists the ignored folders whole first, so a `node_modules` is never
+/// walked unless it sits inside an ignored folder that is. Empty when git
+/// can't say.
+pub fn ignored_files(root: &Path) -> Vec<String> {
+    const IGNORED: [&str; 5] = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+    ];
+    let Some(top) = git_paths(root, &[&IGNORED[..], &["--directory"]].concat()) else {
+        return Vec::new();
+    };
+    let (folders, mut files): (Vec<String>, Vec<String>) = top
+        .into_iter()
+        .filter(|path| !skipped_ignored(path))
+        .partition(|path| path.ends_with('/'));
+    if !folders.is_empty() {
+        let specs: Vec<String> = folders.iter().map(|f| format!(":(literal){f}")).collect();
+        let mut args = [&IGNORED[..], &["--"]].concat();
+        args.extend(specs.iter().map(String::as_str));
+        files.extend(
+            git_paths(root, &args)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|path| !skipped_ignored(path)),
+        );
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| seen.insert(path.clone()));
+    files
+}
+
+/// A `git … -z` listing's paths; None when git can't say.
+fn git_paths(root: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let output = run_git(root, args).ok()?;
+    output
+        .status
+        .success()
+        .then(|| nul_separated(&output.stdout))
 }
 
 /// `git … -z` output as paths.
@@ -1290,33 +1415,61 @@ mod tests {
         assert!(diff.contains("+hello"), "{diff}");
     }
 
-    /// Gitignored files are listed too, at any depth, each once.
     #[test]
-    fn list_files_includes_untracked_and_ignored() {
+    fn list_files_includes_untracked() {
         let dir = tempfile::tempdir().unwrap();
         let repo = make_repo(&dir);
         std::fs::write(repo.join("fresh.txt"), "hello\n").unwrap();
-        std::fs::write(
-            repo.join(".gitignore"),
-            ".env.local\nnode_modules\nignored.txt\n",
-        )
-        .unwrap();
-        std::fs::write(repo.join("ignored.txt"), "nope\n").unwrap();
-        std::fs::write(repo.join(".env.local"), "KEY=1\n").unwrap();
-        std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
-        std::fs::write(repo.join("node_modules/pkg/index.js"), "x\n").unwrap();
 
         let files = list_files(&repo).unwrap();
-        for want in [
-            "tracked.txt",
-            "fresh.txt",
-            "ignored.txt",
+        assert!(files.contains(&"tracked.txt".to_string()), "{files:?}");
+        assert!(files.contains(&"fresh.txt".to_string()), "{files:?}");
+    }
+
+    /// Gitignored files are listed, each once, at any depth — except
+    /// dependencies, build output and compiled files, even inside an
+    /// ignored folder that is listed.
+    #[test]
+    fn list_files_includes_ignored_files_but_not_dependencies_or_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = make_repo(&dir);
+        std::fs::write(
+            repo.join(".gitignore"),
+            ".env.local\nnotes/\nnode_modules\nbuild/\n*.pyc\n*.log\n",
+        )
+        .unwrap();
+        let write = |path: &str| {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x\n").unwrap();
+        };
+        for path in [
             ".env.local",
+            "notes/plan.md",
+            "notes/node_modules/pkg/index.js",
+            "src/deep/run.log",
+            "apps/web/node_modules/pkg/index.js",
             "node_modules/pkg/index.js",
+            "build/out.js",
+            "cache.pyc",
         ] {
-            assert!(files.contains(&want.to_string()), "{want}: {files:?}");
+            write(path);
         }
-        assert_eq!(files.iter().filter(|f| *f == ".env.local").count(), 1);
+
+        let files = list_files(&repo).unwrap();
+        for want in [".env.local", "notes/plan.md", "src/deep/run.log"] {
+            assert_eq!(
+                files.iter().filter(|f| *f == want).count(),
+                1,
+                "{want}: {files:?}"
+            );
+        }
+        assert!(
+            !files.iter().any(|f| f.contains("node_modules")
+                || f.starts_with("build/")
+                || f.ends_with(".pyc")),
+            "{files:?}"
+        );
     }
 
     #[test]
