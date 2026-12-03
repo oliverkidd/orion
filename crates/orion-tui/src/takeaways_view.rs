@@ -9,7 +9,9 @@
 //!   in — the linked projects', Blue sky's — its groups under rules, what
 //!   is already there dim and what comes in green.
 //! * `m` puts the MOVE PICKER in the right side's place: a filter, then
-//!   every linked project's groups and Blue sky's, then `+ new group
+//!   every linked project's groups and Blue sky's — the new groups this
+//!   meeting's takeaways already go in among them, so a second takeaway
+//!   can join a group that Enter has yet to make — then `+ new group
 //!   "<filter>"`. Enter there puts the takeaway at that row.
 //! * Enter adds the accepted ones ([`meeting_takeaways::add_to_todos`]);
 //!   Esc leaves them for later, as they stand.
@@ -100,6 +102,9 @@ pub struct Spot {
     pub path: Vec<String>,
     /// `+ new group "<filter>"`.
     pub new: bool,
+    /// A group that is not in the list yet: another takeaway of this
+    /// meeting goes in it, and Enter makes it.
+    pub planned: bool,
 }
 
 /// Open meeting `id`'s takeaways, every list they can go in read in.
@@ -181,50 +186,93 @@ fn dests(app: &App) -> Vec<PathBuf> {
     keys
 }
 
-/// The move picker's rows for `filter`: every group of every list, those
-/// whose project and path hold each word typed, then `+ new group
-/// "<filter>"` — in the list `takeaway` goes in, or the first there is.
-pub fn spots(app: &App, keys: &[PathBuf], filter: &str, takeaway: Option<&Takeaway>) -> Vec<Spot> {
+/// The move picker's rows for `filter`: every group of every list, then
+/// the new groups `takeaways` go in that the list has yet to make, those
+/// whose project and path hold each word typed; then `+ new group
+/// "<filter>"` — in the list the takeaway at `at` goes in, or the first
+/// there is — unless that group is already a row.
+pub fn spots(
+    app: &App,
+    keys: &[PathBuf],
+    filter: &str,
+    takeaways: &[Takeaway],
+    at: usize,
+) -> Vec<Spot> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    let mut out = Vec::new();
-    for key in keys {
+    let keys = with_named(keys, takeaways);
+    let mut every = Vec::new();
+    for key in &keys {
         let name = dest_name(app, key);
-        let Some(file) = app.todos.get(key) else {
-            continue;
-        };
-        for top in file.subgroups(None) {
-            let mut paths = vec![vec![top.name.clone()]];
-            paths.extend(
-                file.subgroups(Some(top.id))
-                    .map(|inner| vec![top.name.clone(), inner.name.clone()]),
-            );
-            for path in paths {
-                let hay = format!("{name} {}", path.join(" ")).to_lowercase();
-                if words.iter().all(|w| hay.contains(w.as_str())) {
-                    out.push(Spot {
-                        dest: key.clone(),
-                        name: name.clone(),
-                        path,
-                        new: false,
-                    });
-                }
+        let file = app.todos.get(key);
+        let mut paths: Vec<(Vec<String>, bool)> = Vec::new();
+        if let Some(file) = file {
+            for top in file.subgroups(None) {
+                paths.push((vec![top.name.clone()], false));
+                paths.extend(
+                    file.subgroups(Some(top.id))
+                        .map(|inner| (vec![top.name.clone(), inner.name.clone()], false)),
+                );
             }
+        }
+        for t in takeaways.iter().filter(|t| t.dest.as_ref() == Some(key)) {
+            let path = mt::clean_path(&t.group_path);
+            let made = file.is_some_and(|f| mt::find_group(f, &path).is_some());
+            if path.is_empty() || made || paths.iter().any(|(p, _)| same_path(p, &path)) {
+                continue;
+            }
+            paths.push((path, true));
+        }
+        for (path, planned) in paths {
+            every.push(Spot {
+                dest: key.clone(),
+                name: name.clone(),
+                path,
+                new: false,
+                planned,
+            });
         }
     }
     let typed = filter.trim();
-    if !typed.is_empty() {
-        let dest = takeaway
-            .and_then(|t| t.dest.clone())
-            .or_else(|| keys.first().cloned())
-            .unwrap_or_else(store::blue_sky_key);
+    let dest = takeaways
+        .get(at)
+        .and_then(|t| t.dest.clone())
+        .or_else(|| keys.first().cloned())
+        .unwrap_or_else(store::blue_sky_key);
+    let there = every
+        .iter()
+        .any(|s| s.dest == dest && same_path(&s.path, &[typed.to_string()]));
+    let mut out: Vec<Spot> = every
+        .into_iter()
+        .filter(|s| {
+            let hay = format!("{} {}", s.name, s.path.join(" ")).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect();
+    if !typed.is_empty() && !there {
         out.push(Spot {
             name: dest_name(app, &dest),
             dest,
             path: vec![typed.to_string()],
             new: true,
+            planned: false,
         });
     }
     out
+}
+
+/// `lists`, then any list no longer linked that one of `takeaways` still
+/// names.
+fn with_named<'a>(
+    lists: &[PathBuf],
+    takeaways: impl IntoIterator<Item = &'a Takeaway>,
+) -> Vec<PathBuf> {
+    let mut keys = lists.to_vec();
+    for dest in takeaways.into_iter().filter_map(|t| t.dest.as_ref()) {
+        if !keys.contains(dest) {
+            keys.push(dest.clone());
+        }
+    }
+    keys
 }
 
 // ---- what a key or a click does ----
@@ -270,7 +318,7 @@ fn choose(app: &mut App, index: usize) {
         .as_ref()
         .map(|p| p.filter.as_str().to_string())
         .unwrap_or_default();
-    let Some(spot) = spots(app, &view.lists, &filter, meeting.takeaways.get(at))
+    let Some(spot) = spots(app, &view.lists, &filter, &meeting.takeaways, at)
         .into_iter()
         .nth(index)
     else {
@@ -361,7 +409,7 @@ fn picker_key(app: &mut App, key: KeyEvent) {
             .as_ref()
             .map(|p| p.filter.as_str())
             .unwrap_or("");
-        spots(app, &view.lists, filter, meeting.takeaways.get(at)).len()
+        spots(app, &view.lists, filter, &meeting.takeaways, at).len()
     };
     let Some(picker) = view_mut(app).and_then(|v| v.picker.as_mut()) else {
         return;
@@ -610,15 +658,7 @@ fn draw_where(
             dim,
         )));
     }
-    let mut keys = lists.to_vec();
-    // A list no longer linked that a takeaway still names.
-    for (_, t) in &accepted {
-        if let Some(dest) = &t.dest {
-            if !keys.contains(dest) {
-                keys.push(dest.clone());
-            }
-        }
-    }
+    let keys = with_named(lists, accepted.iter().map(|(_, t)| *t));
     let new_line = |i: usize, t: &Takeaway| {
         let lit = |s: Style| match i == cursor {
             true => s.bg(th.sel_bg).add_modifier(Modifier::BOLD),
@@ -773,7 +813,13 @@ fn draw_picker(
         spans.extend(crate::ui::input_spans(&picker.filter, field, th.accent, th));
         f.render_widget(Paragraph::new(Line::from(spans)), row);
     }
-    let rows = spots(app, lists, picker.filter.as_str(), takeaway);
+    let rows = spots(
+        app,
+        lists,
+        picker.filter.as_str(),
+        &meeting.takeaways,
+        cursor,
+    );
     let note = crate::hints::explain_lines(PICK_NOTE, col.width, 2);
     let fits = usize::from(col.height)
         .saturating_sub(4 + note.len() + 1)
@@ -814,13 +860,14 @@ fn draw_picker(
             ),
             false => Span::styled(spot.path.join(" › "), lit(Style::default().fg(th.text))),
         };
-        let right = match here {
-            true => "where it is now ",
-            false => "",
+        let right = match (here, spot.planned) {
+            (true, _) => Span::styled("where it is now ", lit(dim)),
+            (false, true) => Span::styled("new group ", lit(Style::default().fg(th.ok))),
+            (false, false) => Span::styled("", lit(dim)),
         };
         let line = spread(
             vec![Span::styled(name, lit(Style::default().fg(th.muted))), path],
-            Span::styled(right, lit(dim)),
+            right,
             w,
         );
         f.render_widget(Paragraph::new(line), row);
@@ -963,7 +1010,7 @@ mod tests {
         let text = draw(&mut app);
         assert!(text.contains("MOVE \"A habit tracker\" TO"), "{text}");
         assert!(text.contains("where it is now"), "{text}");
-        let all = spots(&app, &view(&app).lists, "", the(&app).takeaways.first());
+        let all = spots(&app, &view(&app).lists, "", &the(&app).takeaways, 0);
         let names: Vec<String> = all.iter().map(|s| s.path.join(" › ")).collect();
         assert_eq!(names, ["Product", "Tools", "Tools › CLI"]);
         for c in "launch".chars() {
@@ -980,6 +1027,58 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(view(&app).picker.is_none());
         assert_eq!(the(&app).takeaways[0].group_path, ["launch"]);
+    }
+
+    /// A group one takeaway goes in that Enter has yet to make — Orion's
+    /// pick or one typed — is a row for the others to join.
+    #[test]
+    fn a_new_group_another_takeaway_goes_in_is_a_row() {
+        let mut app = app_on_screen();
+        app.automations
+            .meetings
+            .meeting_mut("evt-1")
+            .unwrap()
+            .takeaways[0]
+            .group_path = vec!["Hiring".into()];
+        // The third takeaway, A CLI for it.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('m'));
+        let all = spots(&app, &view(&app).lists, "", &the(&app).takeaways, 2);
+        let rows: Vec<(String, bool)> = all
+            .iter()
+            .map(|s| (s.path.join(" › "), s.planned))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Product".to_string(), false),
+                ("Tools".to_string(), false),
+                ("Tools › CLI".to_string(), false),
+                ("Hiring".to_string(), true),
+            ]
+        );
+        for c in "hir".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let text = draw(&mut app);
+        assert!(text.contains("Hiring"), "{text}");
+        assert!(text.contains("new group"), "{text}");
+        // Typed in full, it is the planned row, not a second new one.
+        for c in "ing".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        let typed = spots(&app, &view(&app).lists, "hiring", &the(&app).takeaways, 2);
+        assert_eq!(typed.len(), 1, "{typed:?}");
+        assert!(typed[0].planned && !typed[0].new);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(the(&app).takeaways[2].group_path, ["Hiring"]);
+        let text = draw(&mut app);
+        assert_eq!(
+            text.matches("HIRING").count(),
+            1,
+            "one group, both in it: {text}"
+        );
     }
 
     /// INPUT PARITY: a click on a picker row is Enter with the cursor on
