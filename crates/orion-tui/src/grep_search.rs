@@ -38,10 +38,18 @@ pub struct Mode {
 }
 
 /// The `git grep` arguments for `query` over `paths`: fixed-string or
-/// extended regex as `mode` says, smart-case, tracked + untracked,
-/// gitignore respected, binaries skipped.
+/// extended regex as `mode` says, smart-case, tracked, untracked and
+/// gitignored alike, binaries skipped.
 fn grep_args<'a>(query: &'a str, mode: Mode, extra: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec!["grep", "-z", "-n", "-I", "--untracked", "--no-color"];
+    let mut args = vec![
+        "grep",
+        "-z",
+        "-n",
+        "-I",
+        "--untracked",
+        "--no-exclude-standard",
+        "--no-color",
+    ];
     args.push(if mode.regex { "-E" } else { "-F" });
     // Smart case: literal case only when the query has an uppercase char.
     if !query.chars().any(char::is_uppercase) {
@@ -214,8 +222,8 @@ pub fn search_streaming(
     }
 }
 
-/// Smart-case search over the checkout (tracked + untracked, gitignore
-/// respected, binaries skipped), the query read as `mode` says. Returns
+/// Smart-case search over the checkout (tracked, untracked and gitignored
+/// alike, binaries skipped), the query read as `mode` says. Returns
 /// `(hits, truncated)`; `Err` is a user-facing message shown inside the
 /// overlay — a regex git can't read among them.
 pub fn search(root: &Path, query: &str, mode: Mode) -> Result<(Vec<GrepHit>, bool), String> {
@@ -315,6 +323,19 @@ mod tests {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "init"]);
         repo
+    }
+
+    /// Gitignored files are searched too.
+    #[test]
+    fn search_finds_gitignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = make_repo(&dir);
+        std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+        std::fs::create_dir_all(repo.join("build")).unwrap();
+        std::fs::write(repo.join("build/out.txt"), "zebra\n").unwrap();
+
+        let (hits, _) = search(&repo, "zebra", Mode::default()).unwrap();
+        assert!(hits.iter().any(|h| h.path == "build/out.txt"), "{hits:?}");
     }
 
     #[test]

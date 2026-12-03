@@ -5,7 +5,7 @@
 //! `@path/to/file`, the form Claude Code, Cursor and Codex all read as a
 //! reference to that file.
 //!
-//! The list is `git ls-files` (tracked and untracked, gitignore kept),
+//! The list is `git ls-files` (tracked, untracked and gitignored),
 //! read off the loop the first time a box sees an `@` (`view_jobs`) and
 //! kept for that box: a box reopened from one of its pickers is a fresh
 //! box, and asks again. Esc puts the list away for that `@` alone; the

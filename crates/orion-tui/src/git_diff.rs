@@ -512,55 +512,16 @@ fn count_lines(bytes: &[u8]) -> u64 {
     newlines + u64::from(bytes.last().is_some_and(|b| *b != b'\n'))
 }
 
-/// Every file in the checkout (tracked + untracked, gitignore respected) in
-/// git listing order, for the fuzzy file finder — plus the ignored `.env*`
-/// files after them: `.env.local` and its kind are gitignored by design,
-/// yet they are files you open (and the ones the daemon symlinks into
-/// every worktree). `Err` is a user-facing flash message.
+/// Every file in the checkout (tracked, untracked and gitignored alike) in
+/// git listing order, for the fuzzy file finder, the tree browser and `@`
+/// mentions. `Err` is a user-facing flash message.
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
-    let output = run_git(
-        root,
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-    )?;
+    let output = run_git(root, &["ls-files", "-z", "--cached", "--others"])?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("git ls-files failed: {}", stderr.trim()));
     }
-    let mut files = nul_separated(&output.stdout);
-    files.extend(ignored_env_files(root));
-    Ok(files)
-}
-
-/// The ignored, untracked ENV FILES (`orion_core::env_files`). None when
-/// git can't say.
-fn ignored_env_files(root: &Path) -> Vec<String> {
-    let Ok(output) = run_git(
-        root,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            orion_core::env_files::PATHSPEC,
-        ],
-    ) else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    nul_separated(&output.stdout)
-        .into_iter()
-        .filter(|path| orion_core::env_files::is_env_file(Path::new(path)))
-        .collect()
+    Ok(nul_separated(&output.stdout))
 }
 
 /// `git … -z` output as paths.
@@ -1329,47 +1290,32 @@ mod tests {
         assert!(diff.contains("+hello"), "{diff}");
     }
 
+    /// Gitignored files are listed too, at any depth, each once.
     #[test]
-    fn list_files_includes_untracked_and_respects_gitignore() {
+    fn list_files_includes_untracked_and_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let repo = make_repo(&dir);
         std::fs::write(repo.join("fresh.txt"), "hello\n").unwrap();
-        std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
-        std::fs::write(repo.join("ignored.txt"), "nope\n").unwrap();
-
-        let files = list_files(&repo).unwrap();
-        assert!(files.contains(&"tracked.txt".to_string()), "{files:?}");
-        assert!(files.contains(&"fresh.txt".to_string()), "{files:?}");
-        assert!(!files.contains(&"ignored.txt".to_string()), "{files:?}");
-    }
-
-    /// Gitignored `.env*` files are still files you open: listed after
-    /// the rest, at any depth — never one under `node_modules`, and no
-    /// other ignored file.
-    #[test]
-    fn list_files_keeps_ignored_env_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = make_repo(&dir);
         std::fs::write(
             repo.join(".gitignore"),
-            ".env.local\n.env\nnode_modules\nbuild.log\n",
+            ".env.local\nnode_modules\nignored.txt\n",
         )
         .unwrap();
+        std::fs::write(repo.join("ignored.txt"), "nope\n").unwrap();
         std::fs::write(repo.join(".env.local"), "KEY=1\n").unwrap();
-        std::fs::create_dir_all(repo.join("apps/web")).unwrap();
-        std::fs::write(repo.join("apps/web/.env"), "KEY=2\n").unwrap();
         std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
-        std::fs::write(repo.join("node_modules/pkg/.env"), "KEY=3\n").unwrap();
-        std::fs::write(repo.join("build.log"), "noise\n").unwrap();
+        std::fs::write(repo.join("node_modules/pkg/index.js"), "x\n").unwrap();
 
         let files = list_files(&repo).unwrap();
-        assert!(files.contains(&".env.local".to_string()), "{files:?}");
-        assert!(files.contains(&"apps/web/.env".to_string()), "{files:?}");
-        assert!(
-            !files.iter().any(|f| f.contains("node_modules")),
-            "{files:?}"
-        );
-        assert!(!files.contains(&"build.log".to_string()), "{files:?}");
+        for want in [
+            "tracked.txt",
+            "fresh.txt",
+            "ignored.txt",
+            ".env.local",
+            "node_modules/pkg/index.js",
+        ] {
+            assert!(files.contains(&want.to_string()), "{want}: {files:?}");
+        }
         assert_eq!(files.iter().filter(|f| *f == ".env.local").count(), 1);
     }
 
