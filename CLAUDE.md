@@ -1,5 +1,9 @@
 # Working on orion
 
+## Target repos
+
+orion stays repo-agnostic. Never hardcode a target repo's tooling or commands in orion. Read them from that repo's own config instead, such as `.orion/pr-contract.toml`.
+
 ## Versions and releases
 
 Every push to `main` is a release, and `.github/workflows/release.yml` picks its number from what changed since the last tag:
