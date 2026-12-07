@@ -1,0 +1,29 @@
+crates/orion-tui/src/needs_you/meetings.rs
+  s_d18b7906d2a194::t_6475a6f596207f 1-6,84,106-107
+  s_d18b7906d2a194::t_fade1bea9ee17a 55
+crates/orion-tui/src/needs_you/board.rs
+  s_d18b7906d2a194::t_fade1bea9ee17a 882
+  s_d18b7906d2a194::t_6475a6f596207f 11-12
+crates/orion-tui/src/automations/meeting_takeaways.rs
+  s_d18b7906d2a194::t_5fda61180bde8c 1388-1390,1392,1404,1406,1411-1412,1421,1423-1504,1510-1511
+  s_d18b7906d2a194::t_cfba305091cfa2 1505-1509,1512-1516
+  s_d18b7906d2a194::t_e428c21f90a5db 26-35,189,226-229,231,464,468,472-490,628-631,636-640,777,784-787,832-833
+crates/orion-tui/src/event_loop.rs
+  s_d18b7906d2a194::t_cfba305091cfa2 31182-31185,31191-31198,31209-31212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f336c2c83e76cddffe9b47fe4626ce3902fcf379",
+  "prompts": {},
+  "sessions": {
+    "s_d18b7906d2a194": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b805fc14-417c-4f1a-a24d-c9443100b5d5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
