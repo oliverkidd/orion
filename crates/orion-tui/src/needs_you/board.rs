@@ -8,7 +8,8 @@
 //! and [`Board::column_layout`]'s; drawing it is [`draw`]'s.
 //!
 //! The right column's lower section is the CALENDAR, not cards: under its
-//! heading the meetings that wait on you, pinned from any day; then the
+//! heading the meetings whose takeaways wait to be placed, pinned from
+//! any day; then the
 //! days (`Tab` / `⇧Tab`, or a click on a day) and the shown one's
 //! meetings, one line each; and at its foot two fixed lines with every
 //! key it answers — `enter` places takeaways or retries a failed read,
@@ -878,7 +879,7 @@ fn draw_days(
 }
 
 /// One CALENDAR meeting: whether it is read (`●` `○` `·`, or a pinned
-/// one's `✗` `✓`), `↻` for a series you always read, when, what, and on
+/// one's `✓`), `↻` for a series you always read, when, what, and on
 /// the right what became of it.
 fn draw_meeting(
     f: &mut Frame,

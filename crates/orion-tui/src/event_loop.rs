@@ -31179,14 +31179,23 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
         terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("⌘N new file") && text.contains("⌘⌫ delete"), "{text}");
+        assert!(
+            text.contains("⌘N new file") && text.contains("⌘⌫ delete"),
+            "{text}"
+        );
         if let Some(Overlay::Files(f)) = &mut app.overlay {
             f.confirm_delete = Some("src/alpha.rs".into());
         }
         terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("Move file src/alpha.rs to the Trash?"), "{text}");
-        assert!(text.contains("move to Trash") && text.contains("Esc keep"), "{text}");
+        assert!(
+            text.contains("Move file src/alpha.rs to the Trash?"),
+            "{text}"
+        );
+        assert!(
+            text.contains("move to Trash") && text.contains("Esc keep"),
+            "{text}"
+        );
 
         let mut app = App::new();
         app.overlay = Some(Overlay::Tree(TreeBrowser::new(
@@ -31197,7 +31206,10 @@ mod tests {
         )));
         terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
         let text = buffer_text(&terminal);
-        assert!(text.contains("⌘N new file") && text.contains("⌘⌫ delete"), "{text}");
+        assert!(
+            text.contains("⌘N new file") && text.contains("⌘⌫ delete"),
+            "{text}"
+        );
         if let Some(Overlay::Tree(v)) = &mut app.overlay {
             v.confirm_delete = Some("src".into());
         }

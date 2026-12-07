@@ -1,9 +1,9 @@
-//! The CALENDAR, the board's right column under Slack: the meetings that
-//! wait on you pinned under its heading — takeaways to place, or a read
-//! that failed (`automations::meeting_takeaways`) — then this week's
-//! meetings one day at a time, each marked with whether it is read for
-//! takeaways and what came of it. Meetings make no cards: everything a
-//! meeting asks of you is here.
+//! The CALENDAR, the board's right column under Slack: the meetings whose
+//! takeaways wait for you to place them pinned under its heading
+//! (`automations::meeting_takeaways`), then this week's meetings one day
+//! at a time, each marked with whether it is read for takeaways and what
+//! came of it — a read that failed says so on its day's row, not pinned.
+//! Meetings make no cards: everything a meeting asks of you is here.
 
 use crate::app::App;
 use crate::automations::meeting_takeaways::{Meeting, Stage};
@@ -52,7 +52,7 @@ pub struct CalRow {
     pub time: String,
     pub subject: String,
     /// Whether it is read: `●` yes, `○` no, `·` no Teams link — on a
-    /// pinned row `✗` failed or `✓` takeaways to place.
+    /// pinned row `✓`: takeaways to place.
     pub mark: &'static str,
     pub mark_tone: Tone,
     /// A sitting of a series you always read: `↻`.
@@ -81,7 +81,7 @@ pub struct Calendar {
     pub days: Vec<CalDay>,
 }
 
-/// The CALENDAR now: the kept meetings that wait on you and aren't
+/// The CALENDAR now: the kept meetings whose takeaways wait and aren't
 /// dismissed, oldest first, from any day; then this week Monday to
 /// Sunday, each with its meetings in start order.
 pub fn calendar(app: &App) -> Calendar {
@@ -99,16 +99,12 @@ pub fn calendar(app: &App) -> Calendar {
         .into_iter()
         .map(|m| {
             let (tone, status) = kept_look(m);
-            let (mark, mark_tone) = match m.failed() {
-                true => ("✗", Tone::Failed),
-                false => ("✓", Tone::Read),
-            };
             CalRow {
                 id: m.id.clone(),
                 time: m.start.with_timezone(&Local).format("%a %H:%M").to_string(),
                 subject: m.subject.clone(),
-                mark,
-                mark_tone,
+                mark: "✓",
+                mark_tone: Tone::Read,
                 always: false,
                 status,
                 tone,

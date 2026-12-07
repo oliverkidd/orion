@@ -23,9 +23,16 @@
 //!   meeting takeaways** on — its **What it is**, its todo groups and its
 //!   open Linear tickets — and Blue sky's groups ([`context`]). It answers
 //!   [`RawTakeaway`]s; the ones that name you start accepted.
-//! * **Placing.** A meeting pinned atop Needs you's CALENDAR, and the
-//!   panel's MEETINGS row, open the TAKEAWAYS SCREEN (`crate::takeaways_view`), where Enter adds
-//!   the accepted ones to their groups ([`add_to_todos`], [`place`]).
+//! * **Placing.** A meeting whose takeaways wait is pinned atop Needs
+//!   you's CALENDAR; it, and the panel's MEETINGS row, open the TAKEAWAYS
+//!   SCREEN (`crate::takeaways_view`), where Enter adds the accepted ones
+//!   to their groups ([`add_to_todos`], [`place`]). One that couldn't be
+//!   read is not pinned: its day's row says so, and Enter there retries.
+//! * **Blocked.** When the organization turns Graph's transcripts off
+//!   ([`blocked`]), a look gives up at once rather than look twice more,
+//!   and the panel says so once for the lot.
+//! * **Forgetting.** A meeting is kept [`KEEP`] after it ended, then
+//!   dropped ([`prune`]), as orion starts and on every tick.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -179,8 +186,7 @@ pub struct Meeting {
     /// How many of [`LOOKS_AFTER`] have been made.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub looks: u8,
-    /// `x` on its pinned row in the CALENDAR: it no longer pins there,
-    /// until a retry.
+    /// `x` on its pinned row in the CALENDAR: it no longer pins there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
 }
@@ -217,19 +223,12 @@ impl Meeting {
         }
     }
 
-    /// Whether it waits on you: takeaways to place, or a read that failed
-    /// or found no transcript (Enter places them, or reads it again).
-    pub fn waits_on_you(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::ToPlace | Stage::Failed(_) | Stage::NoTranscript
-        )
-    }
-
-    /// Whether it is pinned atop the CALENDAR: it waits on you and `x`
-    /// hasn't dismissed it.
+    /// Whether it is pinned atop the CALENDAR: its takeaways wait for you
+    /// to place them and `x` hasn't dismissed it. A read that failed or
+    /// found no transcript is not: nothing you place, so it says so on
+    /// its day's row only.
     pub fn pinned(&self) -> bool {
-        self.waits_on_you() && !self.dismissed
+        self.stage == Stage::ToPlace && !self.dismissed
     }
 
     /// Whether its read failed or found no transcript: Enter retries it.
@@ -462,13 +461,33 @@ pub fn load(app: &mut App) {
 }
 
 fn load_from(app: &mut App, path: PathBuf) {
-    let kept: Kept = std::fs::read(&path)
+    let mut kept: Kept = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    let pruned = prune(&mut kept, Utc::now());
     let shared = &mut app.automations.meetings;
     shared.kept = kept;
     shared.path = Some(path);
+    if pruned {
+        shared.save();
+    }
+}
+
+/// Drop the meetings that ended [`KEEP`] or more before `now`; whether
+/// any went.
+pub fn prune(kept: &mut Kept, now: DateTime<Utc>) -> bool {
+    let before = kept.meetings.len();
+    kept.meetings.retain(|m| now - m.end < KEEP);
+    kept.meetings.len() != before
+}
+
+/// Whether a look failed because the organization has turned Microsoft
+/// Graph's transcripts off: no look will find one until an admin turns
+/// them on.
+pub fn blocked(why: &str) -> bool {
+    why.to_ascii_lowercase()
+        .contains("disabled for this tenant")
 }
 
 /// The meetings as the panel lists them: the latest first.
@@ -606,10 +625,19 @@ impl Runner for MeetingTakeaways {
             .iter()
             .filter(|m| matches!(m.stage, Stage::Waiting | Stage::Reading))
             .count();
+        // The latest meeting's read tells whether Teams still blocks them.
+        let blocked_now = meetings
+            .first()
+            .is_some_and(|m| matches!(&m.stage, Stage::Failed(why) if blocked(why)));
         let (dot, state) = if to_place > 0 {
             (Dot::Waiting, format!("{to_place} to place"))
         } else if busy > 0 {
             (Dot::Working, format!("reading {busy}"))
+        } else if blocked_now {
+            (
+                Dot::Waiting,
+                "your organization blocks Teams transcripts · an admin can allow them".into(),
+            )
         } else if app.microsoft.email.is_none() {
             (Dot::Idle, "not connected".into())
         } else {
@@ -746,17 +774,17 @@ fn watch(app: &mut App, now: DateTime<Utc>) {
         .filter(|e| e.end <= now)
         .cloned()
         .collect();
-    if ended.is_empty() {
-        return;
-    }
+    let mut changed = !ended.is_empty();
     for event in ended {
         shared.watching.remove(&event.id);
         if shared.meeting(&event.id).is_none() {
             shared.kept.meetings.push(Meeting::ended(&event));
         }
     }
-    shared.kept.meetings.retain(|m| now - m.end < KEEP);
-    shared.save();
+    changed |= prune(&mut shared.kept, now);
+    if changed {
+        shared.save();
+    }
 }
 
 /// What lands back on the loop.
@@ -801,6 +829,8 @@ pub fn land(app: &mut App, answer: Answer) {
             };
             match found {
                 Ok(None) => meeting.last_error = None,
+                // Looking again won't help: give up now.
+                Err(why) if blocked(&why) => meeting.stage = Stage::Failed(why),
                 Err(why) => meeting.last_error = Some(why),
                 Ok(Some((vtt, me))) => {
                     meeting.transcript = crate::microsoft::transcripts::vtt_to_text(&vtt);
@@ -1355,11 +1385,11 @@ mod tests {
             .takeaways()
     }
 
-    /// A reply that isn't the shape asked for is an error the board shows:
-    /// a meeting pinned atop the CALENDAR saying it couldn't be read,
-    /// Enter on which reads it again.
+    /// A reply that isn't the shape asked for fails the read: its day's
+    /// row says so and Enter there reads it again, but nothing is pinned
+    /// atop the CALENDAR — there is nothing to place.
     #[test]
-    fn a_bad_reply_is_an_error_card() {
+    fn a_bad_reply_fails_the_read_without_pinning_it() {
         let bad: Result<Reply, String> =
             serde_json::from_str("{\"takeaways\": \"none\"}").map_err(|e| e.to_string());
         assert!(bad.is_err());
@@ -1371,25 +1401,15 @@ mod tests {
             &places(),
         );
         assert!(matches!(m.stage, Stage::Failed(_)));
+        assert!(!m.pinned());
         app.automations.meetings.kept.meetings.push(m);
-        let pinned = crate::needs_you::meetings::calendar(&app).pinned;
-        assert_eq!(pinned.len(), 1);
-        assert_eq!(pinned[0].subject, "Standup");
-        assert_eq!(pinned[0].mark, "✗");
-        assert_eq!(
-            pinned[0].keys.enter,
-            Some(crate::needs_you::meetings::RETRY)
-        );
-        assert!(pinned[0].keys.dismiss);
+        assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
         assert_eq!(
             app.automations.meetings.meeting("evt-1").unwrap().state().0,
             "couldn't read it"
         );
-        // `x` unpins it, and it stays kept; a retry that fails again pins
-        // it anew, as does one that finds no transcript.
-        dismiss(&mut app, "evt-1");
-        assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
-        assert!(app.automations.meetings.meeting("evt-1").is_some());
+        // A retry looks again; one that finds no transcript isn't pinned
+        // either.
         app.automations
             .meetings
             .meeting_mut("evt-1")
@@ -1398,9 +1418,102 @@ mod tests {
             .clear();
         retry(&mut app, "evt-1");
         let m = app.automations.meetings.meeting_mut("evt-1").unwrap();
-        assert!(!m.dismissed);
+        assert_eq!(m.stage, Stage::Waiting);
         m.stage = Stage::NoTranscript;
-        assert_eq!(crate::needs_you::meetings::calendar(&app).pinned.len(), 1);
+        assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
+    }
+
+    /// Takeaways to place pin it until `x` dismisses it.
+    #[test]
+    fn takeaways_to_place_pin_it_until_dismissed() {
+        let mut app = App::new();
+        let mut m = meeting();
+        m.stage = Stage::ToPlace;
+        app.automations.meetings.kept.meetings.push(m);
+        let pinned = crate::needs_you::meetings::calendar(&app).pinned;
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].mark, "✓");
+        assert!(pinned[0].keys.dismiss);
+        dismiss(&mut app, "evt-1");
+        assert!(crate::needs_you::meetings::calendar(&app).pinned.is_empty());
+        assert!(app.automations.meetings.meeting("evt-1").is_some());
+    }
+
+    /// A meeting is dropped [`KEEP`] after it ended, however it went, and
+    /// whether or not another has ended since.
+    #[test]
+    fn meetings_past_keep_are_pruned() {
+        let mut old = meeting();
+        old.stage = Stage::Failed("403".into());
+        let mut recent = meeting();
+        recent.id = "evt-2".into();
+        let now = old.end + KEEP;
+        recent.end = now - chrono::Duration::days(1);
+        let mut kept = Kept {
+            meetings: vec![old, recent],
+            ..Kept::default()
+        };
+        assert!(prune(&mut kept, now));
+        let ids: Vec<&str> = kept.meetings.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["evt-2"]);
+        assert!(!prune(&mut kept, now));
+    }
+
+    /// The load drops what is past [`KEEP`] and writes the file again.
+    #[test]
+    fn loading_prunes_and_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut old = meeting();
+        old.end = Utc::now() - KEEP - chrono::Duration::days(1);
+        let mut recent = meeting();
+        recent.id = "evt-2".into();
+        recent.end = Utc::now() - chrono::Duration::hours(1);
+        let kept = Kept {
+            meetings: vec![old, recent],
+            ..Kept::default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&kept).unwrap()).unwrap();
+        let mut app = App::new();
+        load_from(&mut app, path.clone());
+        assert_eq!(app.automations.meetings.kept.meetings.len(), 1);
+        let saved: Kept = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.meetings.len(), 1);
+    }
+
+    /// Graph's tenant block fails the read at its first look, and the
+    /// panel says so once; any other failure waits for the next look.
+    #[test]
+    fn a_tenant_block_gives_up_at_once_and_the_panel_says_so() {
+        const BLOCK: &str = "Graph API access to transcripts is disabled for this tenant.";
+        assert!(blocked(BLOCK));
+        assert!(!blocked("403: Forbidden"));
+        let mut app = App::new();
+        let mut other = meeting();
+        other.id = "evt-2".into();
+        app.automations.meetings.kept.meetings = vec![meeting(), other];
+        let look = |id: &str, why: &str| Answer::Looked {
+            id: id.into(),
+            online_id: None,
+            found: Err(why.into()),
+        };
+        land(&mut app, look("evt-1", BLOCK));
+        land(&mut app, look("evt-2", "403: Forbidden"));
+        let shared = &app.automations.meetings;
+        assert!(matches!(&shared.meeting("evt-1").unwrap().stage, Stage::Failed(w) if w == BLOCK));
+        assert_eq!(shared.meeting("evt-2").unwrap().stage, Stage::Waiting);
+        app.automations
+            .meetings
+            .kept
+            .meetings
+            .retain(|m| m.id == "evt-1");
+        let panel = MeetingTakeaways.panel(&app);
+        assert_eq!(panel.dot, Dot::Waiting);
+        assert!(
+            panel.state.contains("blocks Teams transcripts"),
+            "{}",
+            panel.state
+        );
     }
 
     #[test]
