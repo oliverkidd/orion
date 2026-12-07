@@ -1,0 +1,41 @@
+crates/orion-tui/src/tree_browser.rs
+  s_53a97cb0d39808::t_7d2bd072cad1b0 194-196,354,591-633,636-637,640-658
+  s_53a97cb0d39808::t_3e8aec236e22b3 634-635,638-639
+  s_53a97cb0d39808::t_c7fc5a2a6526ba 659
+crates/orion-tui/src/app.rs
+  s_53a97cb0d39808::t_30f43d73b86ebf 1863-1865,1903,1909-1924
+  s_53a97cb0d39808::t_fb4ed1c1a3c044 1925
+crates/orion-tui/src/paths_util.rs
+  s_53a97cb0d39808::t_b71809fd008168 98-105,108-116,118,123,152,162,172-181
+  s_53a97cb0d39808::t_889dfbf8a810de 182-183
+crates/orion-tui/src/claude_accounts.rs
+  s_53a97cb0d39808::t_b71809fd008168 1219
+crates/orion-tui/src/ui.rs
+  s_53a97cb0d39808::t_97af2645df49c7 2324-2335,2344-2347,2662-2669,2815-2817,2820-2821,3024-3045
+  s_53a97cb0d39808::t_9c11801ace78e4 3060-3061,3063-3068,3075-3077
+  s_53a97cb0d39808::t_083a3b67bed0bd 1542-1545
+crates/orion-tui/src/event_loop.rs
+  s_53a97cb0d39808::t_086d2e8b041724 31166-31208
+  s_53a97cb0d39808::t_21edff87202948 3707-3709,6112,6115-6121,6170-6234,8395-8396,8398-8402,8509-8519
+  s_53a97cb0d39808::t_083a3b67bed0bd 31068-31073,31077-31080,31709-31713,31717-31722,31727-31730,31744-31747
+  s_53a97cb0d39808::t_e0a95bdfbac0f8 3372,3381
+  s_53a97cb0d39808::t_f47a7768af47be 7767-7770
+  s_53a97cb0d39808::t_77acc7d7ba11c2 31020-31067,31074-31076,31081-31107,31690-31708,31714-31716,31723-31726,31731-31743,31748-31757
+  s_53a97cb0d39808::t_ce116ea24a5bd9 6235,31758
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7bd0e6230dfbdd74012deea876b1c545909218ca",
+  "prompts": {},
+  "sessions": {
+    "s_53a97cb0d39808": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "19a649ff-6201-4e39-9a39-f75d126e0191",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
