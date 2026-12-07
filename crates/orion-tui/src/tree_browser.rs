@@ -191,6 +191,9 @@ pub struct TreeBrowser {
     /// DIFF VIEWER, the finder the editor came from — which its Esc puts
     /// back as it was.
     pub back: Option<std::sync::Arc<crate::app::Overlay>>,
+    /// `⌘⌫` asked to move this file or folder (relative to `root`) to the
+    /// Trash: the filter row asks, and the next key answers.
+    pub confirm_delete: Option<String>,
 }
 
 /// What a tree row wears on its right for `git status`.
@@ -348,6 +351,7 @@ impl TreeBrowser {
             marks: std::sync::Arc::default(),
             reveal_on_listing: None,
             back: None,
+            confirm_delete: None,
         };
         browser.rebuild_rows();
         browser.load_preview();
@@ -582,6 +586,75 @@ impl TreeBrowser {
     /// The text the DOC SELECTION covers on the rendered page, if any.
     pub fn selected_text(&self) -> Option<String> {
         self.select.text(self.rendered.as_ref()?)
+    }
+
+    /// The folder a new file goes in, as the filter's start: the selected
+    /// folder, or the selected file's, with its trailing `/`. None at the
+    /// checkout's top.
+    pub fn selected_folder(&self) -> Option<String> {
+        let node = self.selected_node()?;
+        let dir = if node.is_dir {
+            node.path.as_str()
+        } else {
+            node.path.rsplit_once('/')?.0
+        };
+        Some(format!("{dir}/"))
+    }
+
+    /// Every file of the tree, in listing order.
+    fn files(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter(|n| !n.is_dir)
+            .map(|n| n.path.clone())
+            .collect()
+    }
+
+    /// Build the tree again from `files`, the folders open now still open
+    /// and the filter still applied.
+    fn relist(&mut self, files: &[String]) {
+        let open: std::collections::HashSet<String> = self
+            .nodes
+            .iter()
+            .zip(&self.expanded)
+            .filter(|(n, open)| n.is_dir && **open)
+            .map(|(n, _)| n.path.clone())
+            .collect();
+        let (nodes, top, file_count) = build_nodes(files);
+        self.expanded = nodes
+            .iter()
+            .map(|n| n.is_dir && open.contains(&n.path))
+            .collect();
+        self.nodes = nodes;
+        self.top = top;
+        self.file_count = file_count;
+        self.rebuild_rows();
+    }
+
+    /// A file just made at `path`: in the tree, last in its folder, with
+    /// the cursor on it.
+    pub fn add_file(&mut self, path: &str) {
+        let mut files = self.files();
+        if !files.iter().any(|f| f == path) {
+            files.push(path.to_string());
+        }
+        self.relist(&files);
+        self.reveal(path);
+    }
+
+    /// The file or folder at `path` gone from disk: out of the tree, and
+    /// the cursor on the row that took its place.
+    pub fn remove_path(&mut self, path: &str) {
+        let inside = format!("{path}/");
+        let files: Vec<String> = self
+            .files()
+            .into_iter()
+            .filter(|f| f != path && !f.starts_with(&inside))
+            .collect();
+        let row = self.selected;
+        self.relist(&files);
+        self.selected = row.min(self.rows.len().saturating_sub(1));
+        self.load_preview();
     }
 
     /// Ctrl+r: the other view of a markdown file (the FILE TABS' `m`).

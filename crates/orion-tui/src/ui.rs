@@ -1539,6 +1539,10 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                         ),
                         (Act(&[FindFile]), "go to file"),
                         (Keys(&[crate::hints::COPY_PATH]), "copy a finder's path"),
+                        (
+                            Keys(&[finder_keys::NEW, finder_keys::DELETE]),
+                            "a finder's new file / delete",
+                        ),
                         (Act(&[Grep]), "find in files (git grep)"),
                         (Act(&[TreeBrowser]), "file tree browser"),
                     ],
@@ -2317,13 +2321,18 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             f.render_widget(Clear, area);
             let block = crate::hints::modal_block(
                 modal_block(title, th),
-                &[
-                    finder_keys::OPEN.hint_as(format!("edit in {}", editor_name(&finder.editor))),
-                    finder_keys::NEW.hint(),
-                    crate::hints::COPY_PATH.hint(),
-                    crate::hints::in_app_hint(),
-                    crate::hints::ESC_CLOSE.hint(),
-                ],
+                &match finder.confirm_delete {
+                    Some(_) => delete_question_hints(),
+                    None => vec![
+                        finder_keys::OPEN
+                            .hint_as(format!("edit in {}", editor_name(&finder.editor))),
+                        finder_keys::NEW.hint(),
+                        finder_keys::DELETE.hint(),
+                        crate::hints::COPY_PATH.hint(),
+                        crate::hints::in_app_hint(),
+                        crate::hints::ESC_CLOSE.hint(),
+                    ],
+                },
                 area.width,
                 th,
             );
@@ -2332,7 +2341,10 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
 
             // First row: the always-on fuzzy query input.
             if let Some(query_area) = row_rect(inner, 0) {
-                let line = search_line(&finder.query, "type to filter…", query_area, th);
+                let line = match &finder.confirm_delete {
+                    Some(path) => delete_question(path, false, th),
+                    None => search_line(&finder.query, "type to filter…", query_area, th),
+                };
                 f.render_widget(Paragraph::new(line), query_area);
             }
             let list_inner = below_first_row(inner);
@@ -2647,7 +2659,14 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
 
             // First row: the always-on fuzzy filter input.
             if let Some(filter_area) = row_rect(tree_inner, 0) {
-                let line = search_line(&view.filter, "type to filter…", filter_area, th);
+                let asked = view.confirm_delete.as_deref();
+                let line = match asked {
+                    Some(path) => {
+                        let folder = view.nodes.iter().any(|n| n.is_dir && n.path == path);
+                        delete_question(path, folder, th)
+                    }
+                    None => search_line(&view.filter, "type to filter…", filter_area, th),
+                };
                 f.render_widget(Paragraph::new(line), filter_area);
             }
             let list_inner = below_first_row(tree_inner);
@@ -2793,9 +2812,13 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             // The browser's keys along its bottom edge, under both frames
             // and clear of the preview's scroll position. While the editor
             // is up in the preview, its own keys are on its frame.
-            if !editing {
+            if !editing && view.confirm_delete.is_some() {
+                crate::hints::draw_on_border(f, area, &delete_question_hints(), 0, th);
+            } else if !editing {
                 let mut hints = vec![
                     finder_keys::OPEN.hint_as("open / edit"),
+                    finder_keys::NEW.hint(),
+                    finder_keys::DELETE.hint(),
                     finder_keys::FOLD.hint(),
                     finder_keys::SCROLL.hint(),
                 ];
@@ -2998,6 +3021,28 @@ fn wrapped_clamp_count(
 /// files and the tree browser: one table their key arms
 /// (`event_loop::handle_overlay_key`) match and their bottom borders
 /// spell. Typing is the query's; ↑/↓ walk the matches.
+/// The FILE FINDER's or TREE BROWSER's query row while `⌘⌫` asks:
+/// what goes to the Trash, in the delete colour.
+fn delete_question(path: &str, folder: bool, th: Theme) -> Line<'static> {
+    let what = if folder { "folder" } else { "file" };
+    Line::from(vec![
+        Span::styled(format!("Move {what} "), Style::default().fg(th.err)),
+        Span::styled(
+            path.to_string(),
+            Style::default().fg(th.err).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" to the Trash?", Style::default().fg(th.err)),
+    ])
+}
+
+/// The answers [`delete_question`] takes.
+fn delete_question_hints() -> Vec<crate::hints::Hint> {
+    vec![
+        finder_keys::TRASH.hint().kept(),
+        crate::hints::Hint::new("Esc", "keep"),
+    ]
+}
+
 pub(crate) mod finder_keys {
     use crate::hints::Key;
 
@@ -3012,15 +3057,24 @@ pub(crate) mod finder_keys {
     pub const SCROLL: Key = Key::new(&["shift+up", "shift+down"], "scroll").show(2);
     /// A markdown preview between its rendered page and its source.
     pub const SOURCE: Key = Key::new(&["cmd+r", "ctrl+r"], "source");
-    /// Go to file: make the typed path and open it.
+    /// Go to file and the tree: make the typed path and open it — with
+    /// nothing typed, start it with the selected row's folder.
     pub const NEW: Key = Key::new(&["cmd+n", "ctrl+n"], "new file");
+    /// Go to file and the tree: ask to move the selected file (a folder,
+    /// in the tree) to the Trash. orion's delete, as on the grid; `^X`
+    /// where no ⌘ arrives, since `^W` is the query's word delete.
+    pub const DELETE: Key = Key::new(&["cmd+backspace", "ctrl+x"], "delete");
+    /// [`DELETE`] asked: the answer that moves it.
+    pub const TRASH: Key = Key::new(&["enter", "cmd+backspace", "ctrl+x"], "move to Trash");
     /// Find in files: the query as a regex, or as the text itself.
     pub const REGEX: Key = Key::new(&["cmd+r", "ctrl+r"], "regex");
 
     #[cfg(test)]
     #[test]
     fn every_finder_key_parses() {
-        for key in [OPEN, ATTACH, FOCUS_ROW, FOLD, SCROLL, SOURCE, NEW, REGEX] {
+        for key in [
+            OPEN, ATTACH, FOCUS_ROW, FOLD, SCROLL, SOURCE, NEW, DELETE, TRASH, REGEX,
+        ] {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }

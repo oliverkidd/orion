@@ -1216,7 +1216,7 @@ pub fn remove(id: &str, trash: bool) -> Result<String, String> {
         ));
     }
     Ok(match Places::of_this_machine().trash {
-        Some(bin) => match crate::paths_util::move_folder_to_trash(&dir, &bin) {
+        Some(bin) => match crate::paths_util::move_to_trash(&dir, &bin) {
             Ok(_) => format!("removed {id} and moved {shown} to the Trash"),
             Err(e) => format!("removed {id}, but couldn't move {shown} to the Trash: {e}"),
         },

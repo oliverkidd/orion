@@ -1860,6 +1860,9 @@ pub struct FileFinder {
     /// Line Enter opens the file at: 1, or the line of a clicked path
     /// whose candidates this finder lists (`with_line`).
     pub line: u64,
+    /// `⌘⌫` asked to move this file (relative to `root`) to the Trash:
+    /// the query row asks, and the next key answers.
+    pub confirm_delete: Option<String>,
 }
 
 /// One drawn row of the FILE FINDER's list.
@@ -1897,9 +1900,27 @@ impl FileFinder {
             changed_at: Vec::new(),
             changed_lead: 0,
             line: 1,
+            confirm_delete: None,
         };
         finder.apply_filter();
         finder
+    }
+
+    /// The folder of the selected file, with its trailing `/`: where `⌘N`
+    /// with nothing typed starts the new file's path. None at the top.
+    pub fn selected_folder(&self) -> Option<String> {
+        let (dir, _) = self.selected_path()?.rsplit_once('/')?;
+        Some(format!("{dir}/"))
+    }
+
+    /// The file at `path` gone from disk: out of the list, the cursor on
+    /// the row that took its place.
+    pub fn remove_file(&mut self, path: &str) {
+        let row = self.selected;
+        self.files.retain(|f| f != path);
+        self.find_lead_files();
+        self.apply_filter();
+        self.select(row as i64);
     }
 
     /// The query as a path and the line it ends with, if any: `app.rs:42`

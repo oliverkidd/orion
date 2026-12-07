@@ -3369,6 +3369,7 @@ fn paste_into_overlay(app: &mut App, text: &str) -> bool {
             picker.apply_filter();
         }
         Overlay::Files(finder) => {
+            finder.confirm_delete = None;
             finder.query.insert_str(text);
             finder.apply_filter();
         }
@@ -3377,6 +3378,7 @@ fn paste_into_overlay(app: &mut App, text: &str) -> bool {
             view.run_search();
         }
         Overlay::Tree(view) => {
+            view.confirm_delete = None;
             view.filter.insert_str(text);
             view.apply_filter();
         }
@@ -3702,12 +3704,13 @@ fn closes_on_esc(overlay: &Overlay) -> bool {
         Overlay::Palette(palette) if palette.board.reply.is_some() => false,
         // A pull request's review keeps Esc while it is writing.
         Overlay::Diff(view) => !crate::pr_review::viewer::takes_esc(view),
+        // A delete it asked about keeps Esc, which says keep.
+        Overlay::Files(finder) => finder.confirm_delete.is_none(),
+        Overlay::Tree(view) => view.confirm_delete.is_none(),
         Overlay::Menu(_)
         | Overlay::Help(_)
         | Overlay::Palette(_)
-        | Overlay::Files(_)
         | Overlay::Grep(_)
-        | Overlay::Tree(_)
         | Overlay::FileTabs(_)
         | Overlay::Usage(_)
         | Overlay::CleanWorktrees(_)
@@ -6106,9 +6109,16 @@ fn open_selected_file(app: &mut App) {
 /// all, then open it as Enter opens a row. A path already there just
 /// opens; one that leaves the checkout, or is a folder, flashes why.
 fn create_typed_file(app: &mut App) {
-    let Some(Overlay::Files(finder)) = &app.overlay else {
+    let Some(Overlay::Files(finder)) = &mut app.overlay else {
         return;
     };
+    if finder.query.is_empty() {
+        if let Some(folder) = finder.selected_folder() {
+            finder.query.insert_str(&folder);
+            finder.apply_filter();
+            return;
+        }
+    }
     let (root, editor) = (finder.root.clone(), finder.editor.clone());
     let path = match create_file_in(&root, finder.typed().0) {
         Ok(path) => path,
@@ -6155,6 +6165,72 @@ fn create_file_in(root: &std::path::Path, typed: &str) -> Result<String, String>
         Err(e) => return Err(format!("can't create {typed}: {e}")),
     }
     Ok(typed.to_string())
+}
+
+/// ⌘N in the TREE BROWSER: make the file its filter names, folders and
+/// all, put it in the tree with the cursor on it, and open it in the
+/// preview as Enter would. With nothing typed, the filter starts with the
+/// selected row's folder instead, for the name to be typed after it.
+fn create_tree_file(app: &mut App) {
+    let Some(Overlay::Tree(view)) = &mut app.overlay else {
+        return;
+    };
+    if view.filter.is_empty() {
+        if let Some(folder) = view.selected_folder() {
+            view.filter.insert_str(&folder);
+            view.apply_filter();
+            return;
+        }
+    }
+    match create_file_in(&view.root, view.filter.as_str()) {
+        Ok(path) => {
+            view.add_file(&path);
+            open_selected_tree_file_in_editor(app);
+        }
+        Err(err) => app.flash = Some(crate::flash::Flash::failed(err)),
+    }
+    app.dirty = true;
+}
+
+/// The key after `⌘⌫` asked, in the FILE FINDER or the TREE BROWSER:
+/// [`ui::finder_keys::TRASH`] moves the file to the Trash, any other key —
+/// Esc too — keeps it and does nothing more. False, the key left to the
+/// overlay, when nothing was asked.
+fn answers_delete(app: &mut App, key: &KeyEvent) -> bool {
+    let (root, asked) = match &mut app.overlay {
+        Some(Overlay::Files(finder)) => (finder.root.clone(), finder.confirm_delete.take()),
+        Some(Overlay::Tree(view)) => (view.root.clone(), view.confirm_delete.take()),
+        _ => return false,
+    };
+    let Some(path) = asked else {
+        return false;
+    };
+    app.dirty = true;
+    if ui::finder_keys::TRASH.matches(key) {
+        app.flash = Some(match trash_file_in(&root, &path) {
+            Ok(()) => {
+                match &mut app.overlay {
+                    Some(Overlay::Files(finder)) => finder.remove_file(&path),
+                    Some(Overlay::Tree(view)) => view.remove_path(&path),
+                    _ => {}
+                }
+                crate::flash::Flash::done(format!("moved {path} to the Trash"))
+            }
+            Err(err) => crate::flash::Flash::failed(err),
+        });
+    }
+    true
+}
+
+/// Move `rel` under `root` — a file or folder the listing holds — to this
+/// machine's Trash.
+fn trash_file_in(root: &std::path::Path, rel: &str) -> Result<(), String> {
+    let Some(bin) = crate::paths_util::Places::of_this_machine().trash else {
+        return Err(format!("can't delete {rel}: no Trash on this machine"));
+    };
+    crate::paths_util::move_to_trash(&root.join(rel), &bin)
+        .map(|_| ())
+        .map_err(|e| format!("can't move {rel} to the Trash: {e}"))
 }
 
 /// Enter on a tree-browser file row: spawn the editor embedded in the
@@ -7688,6 +7764,10 @@ fn select_session_row(app: &mut App, i: usize, debounce: Duration, out: &mut Vec
 }
 
 pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<ClientRequest>) {
+    // A delete the finder or the tree asked about takes the next key.
+    if answers_delete(app, &key) {
+        return;
+    }
     // ⌘O hands the file under the cursor to Cursor from any file overlay;
     // the finders, which have no `^O` of their own, take its twin too.
     let finder = matches!(
@@ -8312,8 +8392,14 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 // closes the finder — a markdown file as its rendered page.
                 KeyCode::Enter => open_selected_file(app),
                 // ⌘N (^N) makes the typed path — `.env.local` in a fresh
-                // checkout — and opens it the way Enter would.
+                // checkout — and opens it the way Enter would. With nothing
+                // typed it starts the path with the selected file's folder.
                 _ if ui::finder_keys::NEW.matches(&key) => create_typed_file(app),
+                // ⌘⌫ (^X) asks to move the selected file to the Trash. A
+                // selection in the query is the query's to delete.
+                _ if ui::finder_keys::DELETE.matches(&key) && finder.query.selected().is_none() => {
+                    finder.confirm_delete = finder.selected_path().map(str::to_string);
+                }
                 // ⌘C (Ctrl+y without ⌘) copies the selected path (relative
                 // to the worktree root) to the clipboard — ready to paste
                 // into an agent. A selection in the query is the query's.
@@ -8420,6 +8506,17 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 // and its source (the FILE TABS' `m`, which the filter
                 // would type here); on any other file it is the filter's.
                 _ if ui::finder_keys::SOURCE.matches(&key) && view.markdown => view.toggle_pretty(),
+                // ⌘N (^N) makes the path the filter holds and opens it in
+                // the preview, as Enter opens a file; with nothing typed it
+                // starts the path with the selected row's folder.
+                _ if ui::finder_keys::NEW.matches(&key) && view.listing.is_none() => {
+                    create_tree_file(app)
+                }
+                // ⌘⌫ (^X) asks to move the selected file or folder to the
+                // Trash. A selection in the filter is the filter's.
+                _ if ui::finder_keys::DELETE.matches(&key) && view.filter.selected().is_none() => {
+                    view.confirm_delete = view.selected_node().map(|n| n.path.clone());
+                }
                 // Everything else feeds the always-on fuzzy filter, which
                 // edits like a terminal line (see text_input).
                 _ => {
@@ -30920,6 +31017,94 @@ mod tests {
         assert!(!dir.path().parent().unwrap().join("escape").exists());
     }
 
+    /// A test machine whose Trash is `home/.Trash`.
+    fn places_with_trash(home: &std::path::Path) -> crate::paths_util::Places {
+        crate::paths_util::Places {
+            trash: Some(home.join(".Trash")),
+            ..crate::paths_util::Places::in_home(home)
+        }
+    }
+
+    #[test]
+    fn file_finder_new_file_with_nothing_typed_starts_in_the_selected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Files(FileFinder::new(
+            dir.path().to_path_buf(),
+            "main".into(),
+            "vim".into(),
+            vec!["src/ui/alpha.rs".into()],
+        )));
+        let mut out = Vec::new();
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::SUPER, &mut out);
+        assert_eq!(finder(&app).query.as_str(), "src/ui/");
+        assert!(!dir.path().join("src").exists(), "nothing made yet");
+    }
+
+    /// `⌘⌫` asks in the query row; Esc keeps the file and the finder, and
+    /// Enter moves the file to the Trash and out of the list.
+    #[test]
+    fn file_finder_delete_asks_then_moves_the_file_to_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("alpha.rs"), "a").unwrap();
+        std::fs::write(root.join("beta.rs"), "b").unwrap();
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Files(FileFinder::new(
+            root.clone(),
+            "main".into(),
+            "vim".into(),
+            vec!["alpha.rs".into(), "beta.rs".into()],
+        )));
+        let mut out = Vec::new();
+        crate::paths_util::with_places(places_with_trash(home.path()), || {
+            press(&mut app, KeyCode::Backspace, KeyModifiers::SUPER, &mut out);
+            assert_eq!(finder(&app).confirm_delete.as_deref(), Some("alpha.rs"));
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+            assert!(root.join("alpha.rs").exists(), "Esc keeps it");
+            assert_eq!(finder(&app).confirm_delete, None, "and the finder stays up");
+
+            press(
+                &mut app,
+                KeyCode::Char('x'),
+                KeyModifiers::CONTROL,
+                &mut out,
+            );
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+        });
+        assert!(!root.join("alpha.rs").exists());
+        assert!(
+            home.path().join(".Trash/alpha.rs").is_file(),
+            "in the Trash"
+        );
+        assert_eq!(finder(&app).files, vec!["beta.rs".to_string()]);
+        assert_eq!(finder(&app).selected_path(), Some("beta.rs"));
+    }
+
+    /// With no Trash to move it to, the file stays and the footer says why.
+    #[test]
+    fn file_finder_delete_without_a_trash_keeps_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("alpha.rs"), "a").unwrap();
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Files(FileFinder::new(
+            dir.path().to_path_buf(),
+            "main".into(),
+            "vim".into(),
+            vec!["alpha.rs".into()],
+        )));
+        let mut out = Vec::new();
+        press(&mut app, KeyCode::Backspace, KeyModifiers::SUPER, &mut out);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+        assert!(dir.path().join("alpha.rs").exists());
+        assert_eq!(finder(&app).files.len(), 1);
+        assert_eq!(
+            app.flash.as_ref().map(|f| f.kind),
+            Some(crate::flash::FlashKind::Failed)
+        );
+    }
+
     #[test]
     fn file_overlays_launch_the_configured_editor() {
         let dir = tempfile::tempdir().unwrap();
@@ -30976,6 +31161,49 @@ mod tests {
         let fin = finder(&app);
         assert!(fin.area.width > 0, "draw writes hit-test area");
         assert!(fin.list_area.height > 0, "draw writes list area");
+    }
+
+    /// The finder's and the tree's border name their new-file and delete
+    /// keys, and a delete asked replaces the query row with the question.
+    #[test]
+    fn file_overlays_show_new_and_delete_and_ask_in_the_query_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec!["src/alpha.rs".to_string()];
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Files(FileFinder::new(
+            dir.path().to_path_buf(),
+            "main".into(),
+            "vim".into(),
+            files.clone(),
+        )));
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("⌘N new file") && text.contains("⌘⌫ delete"), "{text}");
+        if let Some(Overlay::Files(f)) = &mut app.overlay {
+            f.confirm_delete = Some("src/alpha.rs".into());
+        }
+        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Move file src/alpha.rs to the Trash?"), "{text}");
+        assert!(text.contains("move to Trash") && text.contains("Esc keep"), "{text}");
+
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Tree(TreeBrowser::new(
+            dir.path().to_path_buf(),
+            "main".into(),
+            "vim".into(),
+            files,
+        )));
+        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("⌘N new file") && text.contains("⌘⌫ delete"), "{text}");
+        if let Some(Overlay::Tree(v)) = &mut app.overlay {
+            v.confirm_delete = Some("src".into());
+        }
+        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Move folder src to the Trash?"), "{text}");
     }
 
     /// The RECENT FILES lead an empty query under a `Recent` header — the
@@ -31457,6 +31685,75 @@ mod tests {
             .iter()
             .map(|r| v.nodes[r.node].path.clone())
             .collect()
+    }
+
+    fn tree_over(root: &std::path::Path, files: &[&str]) -> App {
+        let mut app = App::new();
+        app.overlay = Some(Overlay::Tree(TreeBrowser::new(
+            root.to_path_buf(),
+            "main".into(),
+            "vim".into(),
+            files.iter().map(|f| f.to_string()).collect(),
+        )));
+        app
+    }
+
+    /// `⌘N` on a row starts the filter with its folder; typed on, the
+    /// next `⌘N` makes the file and puts the cursor on it in the tree.
+    #[test]
+    fn tree_new_file_starts_in_the_selected_folder_and_lands_in_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = tree_over(dir.path(), &["src/app.rs", "README.md"]);
+        let mut out = Vec::new();
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::SUPER, &mut out);
+        assert_eq!(
+            tree_view(&app).filter.as_str(),
+            "src/",
+            "the src row's folder"
+        );
+        for c in "new.rs".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE, &mut out);
+        }
+        press(
+            &mut app,
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL,
+            &mut out,
+        );
+        assert!(dir.path().join("src/new.rs").is_file());
+        app.editor = None;
+        let view = tree_view(&app);
+        assert!(view.filter.is_empty());
+        assert_eq!(
+            view.selected_node().map(|n| n.path.as_str()),
+            Some("src/new.rs")
+        );
+        assert_eq!(view.file_count, 3);
+    }
+
+    /// A folder goes to the Trash whole, its files out of the tree.
+    #[test]
+    fn tree_delete_moves_a_folder_to_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/app.rs"), "").unwrap();
+        std::fs::write(dir.path().join("src/ui.rs"), "").unwrap();
+        let mut app = tree_over(dir.path(), &["src/app.rs", "src/ui.rs", "README.md"]);
+        let mut out = Vec::new();
+        assert_eq!(
+            tree_view(&app).selected_node().map(|n| n.path.as_str()),
+            Some("src")
+        );
+        crate::paths_util::with_places(places_with_trash(home.path()), || {
+            press(&mut app, KeyCode::Backspace, KeyModifiers::SUPER, &mut out);
+            assert_eq!(tree_view(&app).confirm_delete.as_deref(), Some("src"));
+            press(&mut app, KeyCode::Backspace, KeyModifiers::SUPER, &mut out);
+        });
+        assert!(!dir.path().join("src").exists());
+        assert!(home.path().join(".Trash/src/ui.rs").is_file());
+        assert_eq!(tree_rows(&app), vec!["README.md".to_string()]);
+        assert_eq!(tree_view(&app).file_count, 1);
     }
 
     /// A markdown file previews as the rendered page — a bullet, no `#`,

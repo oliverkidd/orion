@@ -95,23 +95,32 @@ pub fn with_places<T>(places: Places, f: impl FnOnce() -> T) -> T {
     })
 }
 
-/// Move the folder `dir` into `trash` — a removed Claude account's config
-/// dir — under its own name or the first of `name 2`, `name 3`, … the
-/// Trash does not hold yet, and return where it landed. A rename, never a
-/// copy and a delete: across volumes it fails, and the folder stays where
-/// it was.
-pub fn move_folder_to_trash(dir: &Path, trash: &Path) -> std::io::Result<PathBuf> {
-    let name = dir
+/// Move the file or folder at `path` into `trash` — a removed Claude
+/// account's config dir, a file deleted in the TREE BROWSER or the FILE
+/// FINDER — under its own name or the first of `name 2`, `name 3`, … (`notes
+/// 2.md` for a file) the Trash does not hold yet, and return where it
+/// landed. A rename, never a copy and a delete: across volumes it fails,
+/// and the path stays where it was.
+pub fn move_to_trash(path: &Path, trash: &Path) -> std::io::Result<PathBuf> {
+    let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no folder name"))?;
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let named = Path::new(&name);
+    let (stem, ext) = match (named.file_stem(), named.extension()) {
+        (Some(stem), Some(ext)) => (
+            stem.to_string_lossy().into_owned(),
+            format!(".{}", ext.to_string_lossy()),
+        ),
+        _ => (name.clone(), String::new()),
+    };
     let candidate = std::iter::once(name.clone())
-        .chain((2..).map(|n| format!("{name} {n}")))
+        .chain((2..).map(|n| format!("{stem} {n}{ext}")))
         .find(|candidate| std::fs::symlink_metadata(trash.join(candidate)).is_err())
         .expect("an unbounded range always finds a free name");
     std::fs::create_dir_all(trash)?;
     let landed = trash.join(&candidate);
-    std::fs::rename(dir, &landed)?;
+    std::fs::rename(path, &landed)?;
     Ok(landed)
 }
 
@@ -140,7 +149,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let trash = home.path().join(".Trash");
         let first = folder(home.path(), "notes", "kept");
-        let landed = move_folder_to_trash(&first, &trash).unwrap();
+        let landed = move_to_trash(&first, &trash).unwrap();
         assert_eq!(landed, home.path().join(".Trash/notes"));
         assert!(!first.exists(), "moved, not copied");
         assert_eq!(
@@ -150,7 +159,7 @@ mod tests {
 
         let second = folder(home.path(), "notes", "again");
         assert_eq!(
-            move_folder_to_trash(&second, &trash).unwrap(),
+            move_to_trash(&second, &trash).unwrap(),
             home.path().join(".Trash/notes 2"),
             "a name the Trash holds already gets a suffix"
         );
@@ -158,6 +167,18 @@ mod tests {
             home.path().join(".Trash/notes/notes.md").exists(),
             "the first one is untouched"
         );
+    }
+
+    #[test]
+    fn a_file_in_the_trash_keeps_its_extension_last() {
+        let home = tempfile::tempdir().unwrap();
+        let trash = home.path().join(".Trash");
+        for (i, landed) in ["plan.md", "plan 2.md"].iter().enumerate() {
+            let file = home.path().join("plan.md");
+            std::fs::write(&file, i.to_string()).unwrap();
+            assert_eq!(move_to_trash(&file, &trash).unwrap(), trash.join(landed));
+            assert!(!file.exists());
+        }
     }
 
     #[test]
