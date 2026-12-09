@@ -119,8 +119,8 @@ fn the_root_help_lists_one_line_per_command() {
     }
     assert_eq!(
         commands.lines().count(),
-        16,
-        "fifteen commands plus `help`:\n{commands}"
+        23,
+        "twenty-two commands plus `help`:\n{commands}"
     );
 }
 

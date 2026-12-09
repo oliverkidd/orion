@@ -344,6 +344,7 @@ fn advance(app: &mut App, out: &mut Vec<ClientRequest>) {
             req_id,
             id,
             harness,
+            then: None,
         });
     }
     moving.sent += send.len();

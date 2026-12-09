@@ -197,6 +197,24 @@ impl Daemon {
     /// conversation or no transcript to move, and a destination that holds
     /// something the move would lose.
     pub fn continue_agent_on(self: &Arc<Self>, id: &AgentId, target_id: &str) -> Result<()> {
+        self.continue_agent_on_with(id, target_id, None)
+    }
+
+    /// [`Daemon::continue_agent_on`], the resumed CLI opening on `then`
+    /// as its first prompt when one is given — `orion continue --then`,
+    /// and the CHECK-IN AGENT moving itself with the turn the limit cut
+    /// off. A CLI still booting drops what is typed at it, so the prompt
+    /// rides the respawn's argv.
+    pub fn continue_agent_on_with(
+        self: &Arc<Self>,
+        id: &AgentId,
+        target_id: &str,
+        then: Option<&str>,
+    ) -> Result<()> {
+        let then = then.map(str::trim).filter(|t| !t.is_empty());
+        if let Some(text) = then {
+            crate::registry::validate_starting_prompt(text)?;
+        }
         let agent = self.store.get_agent(id)?.context("agent not found")?;
         if agent.archived {
             bail!("agent is archived — unarchive it first");
@@ -293,7 +311,10 @@ impl Daemon {
         // the new one.
         self.transcripts.lock().unwrap().remove(id);
         let moved = self.store.get_agent(id)?.context("agent not found")?;
-        let spawned = self.spawn_agent_session(&moved, &worktree, DEFAULT_COLS, DEFAULT_ROWS);
+        let spawned = match then {
+            Some(text) => self.spawn_agent_session_on(&moved, &worktree, text),
+            None => self.spawn_agent_session(&moved, &worktree, DEFAULT_COLS, DEFAULT_ROWS),
+        };
         self.try_broadcast_agent(id);
         spawned?;
         tracing::info!(

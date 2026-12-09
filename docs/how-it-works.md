@@ -360,7 +360,9 @@
   `Answer…` radio buttons or checkboxes per question, each with an optional "Or in your own words"
   box that wins over the picks; its submit answers every question at once. A reply in a message's
   thread answers that session in words (feedback, for a plan), and only the user who installed the
-  app is listened to. A plain DM answers nothing: it posts every message still waiting again at the
+  app is listened to. With the [check-in agent](sessions.md#the-check-in-agent) on, a plain DM goes to
+  it, and so do words typed under a session's message (buttons still answer directly); `waiting` alone
+  still does what a plain DM does without it. Without it, a plain DM answers nothing: it posts every message still waiting again at the
   foot of the DM, oldest first, each about what its session waits on now, and updates the old copies
   to `↓ Re-sent below`, their buttons gone ("Nothing is waiting for you." when none is). After an
   answer the DM is updated in place, its buttons swapped for `✓ Sent: <what went in> · working

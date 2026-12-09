@@ -419,6 +419,8 @@ pub enum SettingKind {
     Away(AwayField),
     /// A row of the CONNECTIONS TAB's SLACK (`slack`).
     Slack(SlackField),
+    /// A CHECK-IN AGENT row, under AWAY AND PHONE (`checkin`).
+    CheckIn(CheckInField),
     /// GITHUB AND LINEAR › **Code reviews asked of you** (`inbox.code_reviews`):
     /// NEEDS YOU lists them.
     CodeReviews,
@@ -436,6 +438,16 @@ pub enum AwayField {
     ByHand,
     Phone,
     Quiet,
+}
+
+/// The CHECK-IN AGENT rows, top to bottom: the session you DM Orion's
+/// Slack bot to reach, which steers every other one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckInField {
+    On,
+    Account,
+    Project,
+    Answers,
 }
 
 /// The SLACK rows under its status row, top to bottom.
@@ -459,6 +471,12 @@ const IDLE_STOP_CHOICES: &[&str] = &["off", "30m", "1h", "2h", "4h", "8h"];
 /// Every choice of what goes to the phone, in the order ←/→ steps them.
 const PHONE_CHOICES: &[&[PhoneKind]] = &[
     &[PhoneKind::Question, PhoneKind::Plan, PhoneKind::Crash],
+    &[
+        PhoneKind::Question,
+        PhoneKind::Plan,
+        PhoneKind::Crash,
+        PhoneKind::Done,
+    ],
     &[PhoneKind::Question, PhoneKind::Plan],
     &[PhoneKind::Question],
     &[PhoneKind::Plan],
@@ -524,6 +542,7 @@ impl SettingKind {
                 | SettingKind::About
                 | SettingKind::Away(AwayField::Quiet)
                 | SettingKind::Slack(SlackField::Channels | SlackField::Keywords)
+                | SettingKind::CheckIn(CheckInField::Project)
         )
     }
 
@@ -713,6 +732,9 @@ pub const ABOUT_HINT: &str = "Orion writes \"What it is\" when you add a project
 /// What every AWAY AND PHONE row explains (design 5.2).
 const AWAY_EXPLAINED: &str = "The screen locking counts as away. An agent that starts waiting then goes to your phone straight away.";
 
+/// What every CHECK-IN AGENT row explains.
+const CHECKIN_EXPLAINED: &str = "DM Orion's Slack bot and a Claude session answers: what runs on every account, and it can tell, answer, start or move sessions for you. Words typed under a session's message go through it too";
+
 /// The CONNECTIONS TAB's rows, a section each: its own rows, or a status
 /// row until they arrive.
 pub const CONNECTIONS_SETTINGS: &[SettingSpec] = &[
@@ -744,6 +766,30 @@ pub const CONNECTIONS_SETTINGS: &[SettingSpec] = &[
         kind: SettingKind::Away(AwayField::Quiet),
         label: "Quiet hours",
         hint: "Nothing goes to your phone between these times; Enter types them, like 22:00 to 07:00 (empty = off)",
+        group: "AWAY AND PHONE · Slack DM from Orion",
+    },
+    SettingSpec {
+        kind: SettingKind::CheckIn(CheckInField::On),
+        label: "Check-in agent",
+        hint: CHECKIN_EXPLAINED,
+        group: "AWAY AND PHONE · Slack DM from Orion",
+    },
+    SettingSpec {
+        kind: SettingKind::CheckIn(CheckInField::Account),
+        label: "Check-in runs on",
+        hint: "The Claude account it starts on. At a usage limit it moves itself to the next one",
+        group: "AWAY AND PHONE · Slack DM from Orion",
+    },
+    SettingSpec {
+        kind: SettingKind::CheckIn(CheckInField::Project),
+        label: "Check-in lives in",
+        hint: "The project whose main checkout it runs in; Enter types its name (empty = the first project). It sees every project",
+        group: "AWAY AND PHONE · Slack DM from Orion",
+    },
+    SettingSpec {
+        kind: SettingKind::CheckIn(CheckInField::Answers),
+        label: "Check-in answers",
+        hint: "Every DM, or only those starting @orion. \"waiting\" alone always re-sends what waits",
         group: "AWAY AND PHONE · Slack DM from Orion",
     },
     SettingSpec {
@@ -1347,6 +1393,9 @@ pub struct Config {
     pub away: AwaySettings,
     /// Settings → Connections › SLACK: what counts as a message for you.
     pub slack: SlackSettings,
+    /// Settings → Connections › AWAY AND PHONE › the CHECK-IN AGENT: the
+    /// session that answers what you DM Orion's Slack bot.
+    pub checkin: orion_core::checkin::CheckInSettings,
     /// Settings → Connections › MICROSOFT 365: the Entra app orion signs
     /// in through, and what it reads.
     pub microsoft: MicrosoftSettings,
@@ -1554,6 +1603,7 @@ impl Default for Config {
             keybindings: BTreeMap::new(),
             stacks: Default::default(),
             away: AwaySettings::default(),
+            checkin: Default::default(),
             slack: SlackSettings::default(),
             microsoft: MicrosoftSettings::default(),
             inbox: InboxSettings::default(),
@@ -2873,6 +2923,7 @@ impl Config {
             }
             SettingKind::Away(field) => self.away_value(field),
             SettingKind::Slack(field) => self.slack_value(field),
+            SettingKind::CheckIn(field) => self.checkin_value(field),
             SettingKind::CodeReviews => on_off(self.inbox.code_reviews).into(),
             SettingKind::LinearMentions => on_off(self.inbox.linear_mentions).into(),
         }
@@ -2893,6 +2944,37 @@ impl Config {
             AwayField::Phone => away.phone_label(),
             AwayField::Quiet => away.quiet_label(),
         }
+    }
+
+    /// A CHECK-IN AGENT row's value.
+    fn checkin_value(&self, field: CheckInField) -> String {
+        let checkin = &self.checkin;
+        match field {
+            CheckInField::On => on_off(checkin.enabled).into(),
+            CheckInField::Account => {
+                let want = checkin
+                    .account
+                    .as_deref()
+                    .unwrap_or(orion_core::AgentKind::Claude.as_str());
+                self.effective_harness_by_id(want)
+                    .display_label()
+                    .to_string()
+            }
+            CheckInField::Project => checkin
+                .project
+                .clone()
+                .unwrap_or_else(|| "the first project".into()),
+            CheckInField::Answers => checkin.trigger.label().into(),
+        }
+    }
+
+    /// The Claude accounts **Check-in runs on** steps through, by id.
+    fn checkin_accounts(&self) -> Vec<String> {
+        self.harness_registry()
+            .into_iter()
+            .filter(|e| e.enabled && e.takes_claude_sessions())
+            .map(|e| e.id)
+            .collect()
     }
 
     /// A SLACK row's value.
@@ -2927,6 +3009,9 @@ impl Config {
             },
             SettingKind::Slack(SlackField::Channels) => self.slack.channels.join(", "),
             SettingKind::Slack(SlackField::Keywords) => self.slack.keywords.join(", "),
+            SettingKind::CheckIn(CheckInField::Project) => {
+                self.checkin.project.clone().unwrap_or_default()
+            }
             _ => String::new(),
         }
     }
@@ -2953,6 +3038,10 @@ impl Config {
                     .collect();
             }
             SettingKind::Slack(SlackField::Keywords) => self.slack.keywords = items(),
+            SettingKind::CheckIn(CheckInField::Project) => {
+                let value = value.trim();
+                self.checkin.project = (!value.is_empty()).then(|| value.to_string());
+            }
             _ => {}
         }
         Ok(())
@@ -3087,6 +3176,24 @@ impl Config {
                     SlackField::Channels | SlackField::Keywords => {}
                 }
             }
+            SettingKind::CheckIn(field) => match field {
+                CheckInField::On => self.checkin.enabled = !self.checkin.enabled,
+                CheckInField::Account => {
+                    let default = orion_core::AgentKind::Claude.as_str();
+                    let now = self.checkin.account.as_deref().unwrap_or(default);
+                    let next = cycle_owned(now, &self.checkin_accounts(), step);
+                    self.checkin.account = (next != default).then_some(next);
+                }
+                CheckInField::Answers => {
+                    use orion_core::checkin::Trigger;
+                    let at = Trigger::ALL
+                        .iter()
+                        .position(|t| *t == self.checkin.trigger)
+                        .unwrap_or(0);
+                    self.checkin.trigger = Trigger::ALL[step_index(at, Trigger::ALL.len(), step)];
+                }
+                CheckInField::Project => {}
+            },
             SettingKind::CodeReviews => {
                 self.inbox.code_reviews = !self.inbox.code_reviews;
             }
@@ -5766,7 +5873,10 @@ mod tests {
         cfg.cycle_kind(SettingKind::Away(AwayField::Idle), -1);
         assert_eq!(cfg.value_label(SettingKind::Away(AwayField::Idle)), "never");
         cfg.cycle_kind(SettingKind::Away(AwayField::Phone), 1);
-        assert_eq!(cfg.away.phone_label(), "questions, plans");
+        assert_eq!(
+            cfg.away.phone_label(),
+            "questions, plans, crashes, finished turns"
+        );
         cfg.cycle_kind(SettingKind::Away(AwayField::Phone), -1);
         cfg.cycle_kind(SettingKind::Away(AwayField::Phone), -1);
         assert_eq!(cfg.away.phone_label(), "nothing");

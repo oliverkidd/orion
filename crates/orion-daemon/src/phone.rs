@@ -144,6 +144,9 @@ const FLUSH_RETRY: std::time::Duration = std::time::Duration::from_secs(120);
 /// words there reach no session.
 pub const DM_WORDS_NOT_SENT: &str =
     "Those words didn't go to a session: reply in a message's thread to answer it.";
+/// A plain DM that is only this word re-sends what waits, the check-in
+/// agent on or not.
+pub const WAITING_WORD: &str = "waiting";
 /// What a modal question with neither a pick nor words shows.
 const NOTHING_PICKED: &str = "Pick one, or write your own below";
 /// The line under a question's buttons.
@@ -222,6 +225,7 @@ pub fn kind_of(status: AgentStatus, reason: Option<&WaitReason>) -> Option<Phone
             _ => PhoneKind::Question,
         }),
         AgentStatus::Terminated => Some(PhoneKind::Crash),
+        AgentStatus::Finished => Some(PhoneKind::Done),
         _ => None,
     }
 }
@@ -248,6 +252,7 @@ fn status_of(kind: PhoneKind) -> AgentStatus {
     match kind {
         PhoneKind::Question | PhoneKind::Plan => AgentStatus::NeedsFeedback,
         PhoneKind::Crash => AgentStatus::Terminated,
+        PhoneKind::Done => AgentStatus::Finished,
     }
 }
 
@@ -264,6 +269,9 @@ pub struct Ask<'a> {
     pub said: Option<&'a str>,
     pub reason: Option<&'a WaitReason>,
     pub kind: PhoneKind,
+    /// The usage limit it stopped on, in Claude's words, when that is
+    /// why it waits.
+    pub limit: Option<&'a str>,
 }
 
 /// A message ready to post: its notification line, its blocks, and any
@@ -387,6 +395,21 @@ pub fn build(ask: &Ask) -> Built {
             buttons: None,
             reply_here: false,
             text: format!("{} crashed", ask.session),
+        },
+        None if ask.kind == PhoneKind::Done => Closing {
+            blocks: vec![section("*Finished*".into())],
+            buttons: None,
+            reply_here: true,
+            text: format!("{} finished", ask.session),
+        },
+        None if ask.limit.is_some() => Closing {
+            blocks: vec![section(format!(
+                "*Stopped: {}*",
+                escape(ask.limit.unwrap_or_default())
+            ))],
+            buttons: Some(vec![type_an_answer()]),
+            reply_here: true,
+            text: format!("{} hit its usage limit", ask.session),
         },
         None if ask.kind == PhoneKind::Crash => Closing {
             blocks: vec![section("*Crashed*".into())],
@@ -704,7 +727,7 @@ pub(crate) fn plain(text: &str) -> Value {
     json!({"type": "plain_text", "emoji": true, "text": text})
 }
 
-fn section(text: String) -> Value {
+pub(crate) fn section(text: String) -> Value {
     json!({"type": "section", "text": {"type": "mrkdwn", "text": text}})
 }
 
@@ -1036,6 +1059,16 @@ fn answer_for(kind: PhoneKind, reply: Reply) -> Option<Answer> {
 /// phone messages as they come.
 pub async fn watch(daemon: Arc<Daemon>) {
     let mut rx = daemon.events.subscribe();
+    // The CHECK-IN AGENT's part runs on a worker of its own, in order: a
+    // move to another account or a Slack round trip there never holds up
+    // another session's message.
+    let (checkin, mut statuses) = tokio::sync::mpsc::unbounded_channel::<(AgentId, AgentStatus)>();
+    let worker = daemon.clone();
+    tokio::spawn(async move {
+        while let Some((agent, status)) = statuses.recv().await {
+            worker.checkin_on_status(&agent, status).await;
+        }
+    });
     loop {
         let event = tokio::select! {
             _ = daemon.shutdown.cancelled() => return,
@@ -1047,7 +1080,12 @@ pub async fn watch(daemon: Arc<Daemon>) {
                 status,
                 reason,
                 ..
-            }) => daemon.phone_on_status(&agent, status, reason).await,
+            }) => {
+                daemon.phone_on_status(&agent, status, reason).await;
+                // After the phone has seen it: a followed session's finish
+                // is the check-in's thread's, not a DM of its own.
+                let _ = checkin.send((agent, status));
+            }
             Ok(_) => {}
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 tracing::warn!(missed = n, "phone bridge fell behind the status events");
@@ -1058,7 +1096,7 @@ pub async fn watch(daemon: Arc<Daemon>) {
 }
 
 /// Run `call` against Slack off the async workers, logging a failure.
-async fn slack<T: Send + 'static>(
+pub(crate) async fn slack<T: Send + 'static>(
     what: &'static str,
     call: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Option<T> {
@@ -1146,13 +1184,30 @@ impl Daemon {
         };
         let _one_at_a_time = POSTING.lock().await;
         let kind = kind_of(status, reason.as_ref());
+        let row = self.store.get_agent(agent).ok().flatten();
+        let checkin = row
+            .as_ref()
+            .is_some_and(|a| orion_core::automation::is_checkin(a.automation.as_deref()));
         // A plan with nothing to build has the No-change card instead, and
-        // a factory session's crash is the TUI's to relaunch.
+        // a factory session's crash is the TUI's to relaunch. A finished
+        // turn you are following in a thread goes there instead.
         let sends = kind.is_some_and(|kind| self.phone_sends(kind))
             && !factory_verdict(reason.as_ref())
-            && !(kind == Some(PhoneKind::Crash) && self.builds_tickets(agent));
+            && !(kind == Some(PhoneKind::Crash) && self.builds_tickets(agent))
+            && !(kind == Some(PhoneKind::Done) && self.checkin_follows(agent));
+        // The CHECK-IN AGENT: you are talking to it, so its own waits go
+        // whether or not you are away — but not its usage limit, which it
+        // moves itself off, nor a finished turn or a crash, which its
+        // thread hears of.
+        let (sends, away) = match (checkin, kind) {
+            (true, Some(PhoneKind::Question | PhoneKind::Plan)) => (
+                !row.as_ref().is_some_and(|a| a.limit_reached().is_some()),
+                true,
+            ),
+            (true, _) => (false, true),
+            (false, _) => (sends, self.away.is_away()),
+        };
         let mut already_up = false;
-        let away = self.away.is_away();
         for message in self.store.open_phone_messages(agent).unwrap_or_default() {
             match closes(&message, status, reason.as_ref(), sends, away) {
                 Some(close) => self.close_message(&session, message, close).await,
@@ -1178,7 +1233,7 @@ impl Daemon {
     /// Whether a message of `kind` goes to the phone now: you are away,
     /// outside quiet hours, and `away.phone` lists it.
     fn phone_sends(&self, kind: PhoneKind) -> bool {
-        let settings = crate::config::Config::load().away;
+        let settings = crate::config::Config::cached().away.clone();
         self.away.is_away()
             && !settings.is_quiet(crate::away::local_minute())
             && settings.sends(kind)
@@ -1212,6 +1267,7 @@ impl Daemon {
                 .flatten()
         };
         let time = chrono::Local::now().format("%H:%M").to_string();
+        let limit = row.limit_reached().map(|l| l.words());
         let built = build(&Ask {
             project: &project,
             time: &time,
@@ -1220,6 +1276,7 @@ impl Daemon {
             said: said.as_deref(),
             reason: reason.as_ref(),
             kind,
+            limit: limit.as_deref(),
         });
         let blocks = Value::from(built.blocks.clone()).to_string();
         let (api, dm) = (session.api.clone(), session.dm.clone());
@@ -1249,6 +1306,13 @@ impl Daemon {
         };
         if let Err(e) = self.store.insert_phone_message(&message) {
             tracing::warn!(error = %e, "phone message not recorded");
+        }
+        // A finished turn waits on nothing: recorded so a reply in its
+        // thread finds the session, never open to be closed or re-sent.
+        if kind == PhoneKind::Done {
+            let _ = self
+                .store
+                .set_phone_answered(&message.channel, &message.ts, Some("done"));
         }
         true
     }
@@ -1599,13 +1663,45 @@ impl Daemon {
     /// A reply on the phone: a plain DM posts what waits again; anything
     /// on a message opens the modal a button asks for, or answers the
     /// session it is to and updates its message to say what went in.
-    pub(crate) async fn phone_reply(self: &Arc<Self>, session: &Arc<Session>, route: Route) {
+    ///
+    /// `typed` is the `ts` of a message you typed in the DM (None for a
+    /// button or a modal): with the CHECK-IN AGENT on, a plain DM goes to
+    /// it, and so do words typed in a thread it answers or under a
+    /// session's message (`checkin`).
+    pub(crate) async fn phone_reply(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        route: Route,
+        typed: Option<String>,
+    ) {
         let say = |text: String, thread: Option<String>| {
             let (api, dm) = (session.api.clone(), session.dm.clone());
             slack("chat.postMessage", move || {
                 api.post(&dm, &text, None, thread.as_deref()).map(drop)
             })
         };
+        let checkin = crate::config::Config::cached().checkin.clone();
+        let words = match (&route.reply, &typed, checkin.enabled) {
+            (Reply::Words(words), Some(own), true) => Some((words.clone(), own.clone())),
+            _ => None,
+        };
+        if let (Target::Dm, Some((words, own))) = (&route.target, &words) {
+            let resend = words.trim().eq_ignore_ascii_case(WAITING_WORD);
+            if let (false, Some(addressed)) = (
+                resend,
+                orion_core::checkin::addressed(words, checkin.trigger),
+            ) {
+                self.checkin_dm(session, &addressed, own).await;
+                return;
+            }
+        }
+        if let (Target::Message(thread), Some((words, _))) = (&route.target, &words) {
+            if let Ok(Some(about)) = self.store.checkin_thread(thread) {
+                self.checkin_thread_reply(session, words, thread, about)
+                    .await;
+                return;
+            }
+        }
         let Target::Message(ts) = &route.target else {
             if self.phone_resend(session).await == 0 {
                 say(NOTHING_WAITING.into(), None).await;
@@ -1624,6 +1720,26 @@ impl Daemon {
             .await;
             return;
         };
+        // Words under a session's message, with the check-in agent on:
+        // it acts on them, and the session's next reply comes back here.
+        // Not its own waits: those are answered as any session's are.
+        if let Some((words, _)) = &words {
+            if !self.is_checkin(&message.agent) {
+                self.checkin_thread_reply(session, words, ts, Some(message.agent.clone()))
+                    .await;
+                return;
+            }
+        }
+        // A finished turn's message has nothing to answer: words in its
+        // thread are the session's next turn.
+        if let (PhoneKind::Done, Reply::Words(words)) = (message.kind, &route.reply) {
+            let thread = Some(message.ts.clone());
+            match self.send_turn_off_thread(&message.agent, words).await {
+                Ok(()) => say(sent_line(words), thread).await,
+                Err(e) => say(format!("✗ Not sent: {e:#}"), thread).await,
+            };
+            return;
+        }
         let (message, open) = self.reply_target(message, open);
         let reason = message.reason.clone().or_else(|| {
             self.wait_reasons
@@ -1729,6 +1845,7 @@ mod tests {
             said,
             reason,
             kind: kind_of(AgentStatus::NeedsFeedback, reason).unwrap(),
+            limit: None,
         }
     }
 

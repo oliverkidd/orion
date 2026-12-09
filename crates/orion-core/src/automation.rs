@@ -15,11 +15,24 @@ pub const ALL: [(&str, &str); 6] = [
     ("blue_sky", "Blue sky builder"),
 ];
 
+/// The CHECK-IN AGENT's tag: the one session you talk to from the Orion
+/// Slack DM (`orion-daemon/src/checkin.rs`). Not an automation the
+/// Automations screen lists — orion starts it when a DM comes in — so it
+/// is kept out of [`ALL`], but it is named like one wherever a session's
+/// kind is shown.
+pub const CHECKIN: (&str, &str) = ("checkin", "Check-in");
+
 /// The name of the automation tagged `id`, if one is.
 pub fn name(id: &str) -> Option<&'static str> {
     ALL.iter()
+        .chain(std::iter::once(&CHECKIN))
         .find(|(known, _)| *known == id.trim())
         .map(|(_, name)| *name)
+}
+
+/// Whether the session tagged `id` is the CHECK-IN AGENT.
+pub fn is_checkin(id: Option<&str>) -> bool {
+    id.is_some_and(|id| id.trim() == CHECKIN.0)
 }
 
 /// The automations that build Linear tickets — the software factory's
@@ -44,6 +57,14 @@ mod tests {
         assert_eq!(super::kind_label(Some("pr_fixer")), "PR fixer");
         assert_eq!(super::kind_label(Some("nope")), "agent");
         assert_eq!(super::kind_label(None), "agent");
+    }
+
+    #[test]
+    fn the_check_in_agent_is_named_but_not_listed() {
+        assert_eq!(super::kind_label(Some("checkin")), "Check-in");
+        assert!(super::is_checkin(Some("checkin")));
+        assert!(!super::is_checkin(Some("pr_fixer")) && !super::is_checkin(None));
+        assert!(!super::ALL.iter().any(|(id, _)| *id == "checkin"));
     }
 
     #[test]

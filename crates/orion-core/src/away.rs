@@ -16,10 +16,22 @@ pub enum PhoneKind {
     Question,
     Plan,
     Crash,
+    /// A session that finished its turn: off unless `away.phone` lists
+    /// it. Never the CHECK-IN AGENT's, whose replies go to the thread you
+    /// asked in.
+    Done,
 }
 
 impl PhoneKind {
-    pub const ALL: [PhoneKind; 3] = [PhoneKind::Question, PhoneKind::Plan, PhoneKind::Crash];
+    pub const ALL: [PhoneKind; 4] = [
+        PhoneKind::Question,
+        PhoneKind::Plan,
+        PhoneKind::Crash,
+        PhoneKind::Done,
+    ];
+    /// What goes to the phone with no `away.phone` set: every wait on you
+    /// and crashes, not a finished turn.
+    pub const DEFAULT: [PhoneKind; 3] = [PhoneKind::Question, PhoneKind::Plan, PhoneKind::Crash];
 
     /// The word a list of them is spelled with: `questions, plans, crashes`.
     pub fn plural(self) -> &'static str {
@@ -27,6 +39,7 @@ impl PhoneKind {
             PhoneKind::Question => "questions",
             PhoneKind::Plan => "plans",
             PhoneKind::Crash => "crashes",
+            PhoneKind::Done => "finished turns",
         }
     }
 }
@@ -52,7 +65,7 @@ impl Default for AwaySettings {
         Self {
             screen_lock: true,
             idle_minutes: 10,
-            phone: PhoneKind::ALL.to_vec(),
+            phone: PhoneKind::DEFAULT.to_vec(),
             quiet: Some(("22:00".into(), "07:00".into())),
         }
     }
@@ -250,6 +263,8 @@ mod tests {
         assert_eq!(away.phone_label(), "questions, crashes");
         away.phone.clear();
         assert_eq!(away.phone_label(), "nothing");
+        away.phone = vec![PhoneKind::Done, PhoneKind::Plan];
+        assert_eq!(away.phone_label(), "plans, finished turns");
         assert_eq!(AwaySettings::default().quiet_label(), "22:00 to 07:00");
     }
 }

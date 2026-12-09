@@ -487,7 +487,22 @@ const MIGRATIONS: &[&str] = &[
       at_ms  INTEGER NOT NULL
     );
     ",
+    // 42: CHECK-IN THREADS — the Slack threads in the phone's DM that the
+    // CHECK-IN AGENT answers (`checkin`): a DM you sent it, by its `ts`,
+    // or a phone message about session `agent_id` you replied to in
+    // words. A reply in one goes to the check-in agent. Pruned after a
+    // week ([`CHECKIN_THREADS_KEEP_MS`]).
+    "
+    CREATE TABLE checkin_threads (
+      thread_ts   TEXT PRIMARY KEY,
+      agent_id    TEXT,
+      created_at  INTEGER NOT NULL
+    );
+    ",
 ];
+
+/// How long a CHECK-IN THREAD is remembered.
+pub const CHECKIN_THREADS_KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 fn phone_kind_str(kind: orion_core::away::PhoneKind) -> &'static str {
     use orion_core::away::PhoneKind;
@@ -495,6 +510,7 @@ fn phone_kind_str(kind: orion_core::away::PhoneKind) -> &'static str {
         PhoneKind::Question => "question",
         PhoneKind::Plan => "plan",
         PhoneKind::Crash => "crash",
+        PhoneKind::Done => "done",
     }
 }
 
@@ -503,6 +519,7 @@ fn parse_phone_kind(text: &str) -> orion_core::away::PhoneKind {
     match text {
         "plan" => PhoneKind::Plan,
         "crash" => PhoneKind::Crash,
+        "done" => PhoneKind::Done,
         _ => PhoneKind::Question,
     }
 }
@@ -1319,6 +1336,47 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(seen)
+    }
+
+    // ---- check-in threads ----
+
+    /// Remember Slack thread `ts` as one the CHECK-IN AGENT answers, about
+    /// session `agent` when it is a phone message's. A thread already
+    /// known keeps the session it was about unless one is given now.
+    pub fn insert_checkin_thread(&self, ts: &str, agent: Option<&AgentId>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO checkin_threads (thread_ts, agent_id, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(thread_ts) DO UPDATE SET
+               agent_id = COALESCE(excluded.agent_id, checkin_threads.agent_id)",
+            params![
+                ts,
+                agent.map(|a| a.as_str().to_string()),
+                orion_core::clock::now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `ts` is a CHECK-IN THREAD: `Some(agent)` when it is, the
+    /// session it is about when it is one.
+    pub fn checkin_thread(&self, ts: &str) -> Result<Option<Option<AgentId>>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT agent_id FROM checkin_threads WHERE thread_ts = ?1",
+                params![ts],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(row.map(|agent| agent.map(AgentId)))
+    }
+
+    /// Forget the CHECK-IN THREADS made before `before_ms`.
+    pub fn prune_checkin_threads(&self, before_ms: i64) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "DELETE FROM checkin_threads WHERE created_at < ?1",
+            params![before_ms],
+        )?)
     }
 
     // ---- phone messages ----
@@ -2764,9 +2822,25 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn a_checkin_thread_remembers_its_session_and_is_pruned() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.checkin_thread("1.1").unwrap(), None);
+        store.insert_checkin_thread("1.1", None).unwrap();
+        assert_eq!(store.checkin_thread("1.1").unwrap(), Some(None));
+        let a = AgentId("a1".into());
+        store.insert_checkin_thread("1.1", Some(&a)).unwrap();
+        // Known again without a session: it keeps the one it had.
+        store.insert_checkin_thread("1.1", None).unwrap();
+        assert_eq!(store.checkin_thread("1.1").unwrap(), Some(Some(a)));
+        assert_eq!(store.prune_checkin_threads(now_ms() + 1).unwrap(), 1);
+        assert_eq!(store.checkin_thread("1.1").unwrap(), None);
+    }
+
     fn table_names_without_workspaces() -> Vec<String> {
         [
             "agents",
+            "checkin_threads",
             "factory_held",
             "factory_messages",
             "links",

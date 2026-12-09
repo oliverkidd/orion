@@ -269,6 +269,13 @@ impl UsageLimit {
             }
         }
     }
+
+    /// Claude's own line about it, else [`UsageLimit::label`].
+    pub fn words(&self) -> String {
+        self.message
+            .clone()
+            .unwrap_or_else(|| self.label().to_string())
+    }
 }
 
 /// Why a Claude session stopped on its account, under the names Claude
@@ -437,6 +444,43 @@ impl WaitReason {
     }
 }
 
+impl WaitReason {
+    /// What the session waits on, in plain words for someone answering
+    /// it from a phone or a CLI: every question with its options numbered
+    /// from 1, the plan's title line, the tool a permission is for.
+    pub fn describe(&self) -> String {
+        match self {
+            WaitReason::Question { questions } => questions
+                .iter()
+                .map(|asked| {
+                    let mut out = asked.question.clone();
+                    if asked.multi {
+                        out.push_str(" (pick any)");
+                    }
+                    for (n, option) in asked.options.iter().enumerate() {
+                        out.push_str(&format!("\n  {}. {option}", n + 1));
+                    }
+                    out
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            WaitReason::Plan { plan } => {
+                let title = plan
+                    .lines()
+                    .map(|l| l.trim().trim_start_matches('#').trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("(untitled)");
+                format!("a plan to approve: {title}")
+            }
+            WaitReason::Permission { tool } => format!("permission to use {tool}"),
+            WaitReason::Crash {
+                exit_code: Some(code),
+            } => format!("it crashed (exit {code})"),
+            WaitReason::Crash { exit_code: None } => "it crashed".into(),
+        }
+    }
+}
+
 impl Agent {
     /// The usage limit this session is stopped on, while it is: a red,
     /// unarchived row that has one recorded. A recorded limit on any other
@@ -446,6 +490,25 @@ impl Agent {
         self.usage_limit
             .as_ref()
             .filter(|_| self.status == AgentStatus::NeedsFeedback && !self.archived)
+    }
+
+    /// What it is doing, in the words `orion sessions` and the check-in
+    /// agent use.
+    pub fn status_word(&self) -> &'static str {
+        if self.archived {
+            return "archived";
+        }
+        if self.limit_reached().is_some() {
+            return "stopped on a usage limit";
+        }
+        match self.status {
+            AgentStatus::Fresh => "new",
+            AgentStatus::Running => "working",
+            AgentStatus::Finished => "done",
+            AgentStatus::NeedsFeedback => "needs you",
+            AgentStatus::Terminated => "crashed",
+            AgentStatus::Disconnected => "stopped",
+        }
     }
 }
 
@@ -682,5 +745,32 @@ mod wait_reason_tests {
             ),
             in_claude
         );
+    }
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_reads_in_plain_words() {
+        let question = WaitReason::Question {
+            questions: vec![Asked {
+                question: "Which color?".into(),
+                header: String::new(),
+                options: vec!["Red".into(), "Green".into()],
+                multi: false,
+                previews: false,
+            }],
+        };
+        assert_eq!(question.describe(), "Which color?\n  1. Red\n  2. Green");
+        let plan = WaitReason::Plan {
+            plan: "\n# Fix login\n\nsteps".into(),
+        };
+        assert_eq!(plan.describe(), "a plan to approve: Fix login");
+        let tool = WaitReason::Permission {
+            tool: "Bash".into(),
+        };
+        assert_eq!(tool.describe(), "permission to use Bash");
     }
 }

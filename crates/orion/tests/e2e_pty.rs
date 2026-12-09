@@ -4619,6 +4619,7 @@ async fn continue_on_carries_the_session_onto_the_other_account() {
             req_id,
             id: id.clone(),
             harness: harness.into(),
+            then: None,
         };
     let refusal = |events: &[ServerEvent], req_id: u64| match find_ack(events, req_id) {
         Some(ServerEvent::Error { message, .. }) => message.clone(),
@@ -5828,10 +5829,12 @@ async fn a_lost_answer_and_a_newer_question_reach_the_phone() {
         .wait_for("the plan's message", |_| slack.cards().len() == 2)
         .await;
     let (plan_ts, plan_card) = slack.cards()[1].clone();
+    let plan_texts = block_texts(&plan_card["blocks"]);
     assert_eq!(
-        block_texts(&plan_card["blocks"])[3..],
+        plan_texts[plan_texts.len() - 4..],
         [
             "1. Back up\n2. Migrate",
+            orion_daemon::phone::NO_GLANCE,
             "*Approve this plan?*",
             "[Approve|Suggest changes…]"
         ]
@@ -6210,6 +6213,7 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
                 req_id,
                 id,
                 harness: "claude-b".into(),
+                then: None,
             },
         )
     };

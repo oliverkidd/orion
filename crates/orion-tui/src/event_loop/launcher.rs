@@ -856,6 +856,7 @@ pub(super) fn continue_on_harness(
         req_id,
         id,
         harness,
+        then: None,
     });
 }
 
@@ -10388,6 +10389,7 @@ mod tests {
                     req_id,
                     id,
                     harness,
+                    then: None,
                 }] => {
                     assert_eq!(id, &card.id);
                     assert_eq!(harness, "claude-b");

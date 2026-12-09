@@ -144,6 +144,16 @@ connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A
 | Away by hand | `⌘⇧A` | Says which key does it; `Enter` here does it too. Your next key, in any orion, clears it. |
 | Send to your phone while away | `questions, plans, crashes` | `←→` steps through every mix of the three, down to `nothing`. |
 | Quiet hours | `22:00 to 07:00` | Nothing goes to your phone between them; a question or plan still waiting as they end goes then. `Enter` types them (`22:00 to 07:00`, `22:00-07:00`); empty is `off`. |
+| Check-in agent | `off` | DM Orion's bot and a Claude session answers, seeing and steering every session ([Sessions](sessions.md#the-check-in-agent)). |
+| Check-in runs on | the default Claude account | The account it starts on; at a usage limit it moves itself to the next. |
+| Check-in lives in | the first project | The project whose main checkout it runs in (`Enter` types a name). It sees every project. |
+| Check-in answers | `every DM` | Or `DMs starting @orion`. `waiting` alone always re-sends what waits. |
+
+`Send to your phone while away` also offers `questions, plans, crashes, finished`: a session that
+finishes its turn is posted too, its last reply in full, and words typed in that message's thread are
+its next turn. In `config.json` that is `"away": {"phone": ["question", "plan", "crash", "done"]}`,
+and the check-in agent is `"checkin": {"enabled": true, "account": "work", "project": "orion",
+"trigger": "every_dm", "extra": ""}` — `extra` is text added to its instructions.
 
 The software factory's Slack cards follow the same rule: a card to you goes to Slack only while you
 are away and outside quiet hours. At the desk it shows in orion instead, and goes to Slack, once, if

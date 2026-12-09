@@ -156,8 +156,20 @@ pub(crate) enum Command {
     #[command(after_help = SPAWN_EXAMPLES)]
     Spawn {
         /// The task the new session starts on; multiple words need no quotes.
-        #[arg(required = true, num_args = 1..)]
+        #[arg(required_unless_present = "presets", num_args = 1..)]
         task: Vec<String>,
+        /// Start from this agent preset (Settings → Presets, the system
+        /// ones included): its text around the task, and the harness,
+        /// model and effort it pins.
+        #[arg(long, value_name = "NAME")]
+        preset: Option<String>,
+        /// Run the new session on this Claude account: its id, a word of
+        /// its label, or `default`.
+        #[arg(long, value_name = "ACCOUNT", conflicts_with = "kind")]
+        account: Option<String>,
+        /// List the presets instead, with what each says first.
+        #[arg(long, conflicts_with_all = ["preset", "account", "kind", "worktree", "project"])]
+        presets: bool,
         /// Harness for the new session: claude, codex, cursor, grok or
         /// opencode.
         ///
@@ -178,6 +190,95 @@ pub(crate) enum Command {
         /// else its main checkout.
         #[arg(long, value_name = "PROJECT")]
         project: Option<String>,
+    },
+    /// List every session, on every account.
+    ///
+    /// Grouped by project and worktree, one line each: its short id, what
+    /// it is doing (working, done, needs you, crashed, stopped on a usage
+    /// limit), the account it runs on, its name and how long it has been
+    /// so. Runs anywhere orion's daemon does — the check-in agent you
+    /// message from Slack works through it and the verbs beside it.
+    #[command(after_help = SESSIONS_EXAMPLES)]
+    Sessions {
+        /// Archived sessions too.
+        #[arg(long)]
+        all: bool,
+        /// Only this project's (its name or folder, or the start of either).
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+        /// Only those on this Claude account.
+        #[arg(long, value_name = "ACCOUNT")]
+        account: Option<String>,
+    },
+    /// Show what a session last said and what it waits on.
+    ///
+    /// Its whole last reply, read off its transcript under its own
+    /// account, then what it waits on: a question and its options, a plan,
+    /// a permission, a usage limit. Name it by id (or the start of it) or
+    /// by name.
+    Last {
+        /// The session: its id or the start of it, or its name.
+        session: String,
+    },
+    /// Give a session its next instruction.
+    ///
+    /// Typed into its CLI and sent, or — a session the idle reaper put
+    /// down — its CLI resumed on it. Refused for a session waiting on an
+    /// answer (use `orion answer`) unless --anyway.
+    #[command(after_help = TELL_EXAMPLES)]
+    Tell {
+        /// The session: its id or the start of it, or its name.
+        session: String,
+        /// What to tell it; multiple words need no quotes.
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
+        text: Vec<String>,
+        /// Send it as its next turn even though it waits on an answer.
+        #[arg(long)]
+        anyway: bool,
+    },
+    /// Answer what a session waits on.
+    ///
+    /// The keys its question, plan or permission dialog takes, typed into
+    /// it: an option by number, the plan approved, changes asked for, or
+    /// your own words.
+    #[command(after_help = ANSWER_EXAMPLES)]
+    Answer {
+        /// The session: its id or the start of it, or its name.
+        session: String,
+        /// Approve its plan.
+        #[arg(long, group = "how")]
+        approve: bool,
+        /// Pick this option, numbered from 1.
+        #[arg(long, value_name = "N", group = "how", value_parser = clap::value_parser!(u32).range(1..))]
+        option: Option<u32>,
+        /// Answer in these words.
+        #[arg(long, value_name = "WORDS", group = "how")]
+        text: Option<String>,
+        /// Ask for changes to its plan in these words.
+        #[arg(long, value_name = "WORDS", group = "how")]
+        steer: Option<String>,
+    },
+    /// List the Claude accounts and what runs on each.
+    ///
+    /// One line each: its id, its label, how many sessions run on it and
+    /// how many of those are stopped on a usage limit.
+    Accounts,
+    /// Move a session to another Claude account.
+    ///
+    /// The same move as Continue on in orion: its conversation copied to
+    /// the other account, the session resumed there — at its input box, or
+    /// carrying on with --then. For a session out of usage on its own.
+    #[command(after_help = CONTINUE_EXAMPLES)]
+    Continue {
+        /// The session: its id or the start of it, or its name.
+        session: String,
+        /// The account to move it to: its id, a word of its label, or
+        /// `default`.
+        #[arg(long, value_name = "ACCOUNT")]
+        on: String,
+        /// What it carries on with once it is there.
+        #[arg(long, value_name = "TEXT")]
+        then: Option<String>,
     },
     /// Show files to the user inside this orion.
     ///
@@ -388,7 +489,33 @@ Examples:
   orion spawn \"port the tests to the new fixture\"
   orion spawn --kind codex \"review the diff on this branch\"
   orion spawn --worktree fix-font-names \"stop matching font names by substring\"
-  orion spawn --project web-app --worktree billing \"add the billing page\"";
+  orion spawn --project web-app --worktree billing \"add the billing page\"
+  orion spawn --preset \"Bug fixer\" --project api --worktree lin-231 LIN-231
+  orion spawn --account personal \"tidy the README\"
+  orion spawn --presets";
+
+const SESSIONS_EXAMPLES: &str = "\
+Examples:
+  orion sessions                   every session, on every account
+  orion sessions --project web     one project's
+  orion sessions --account work    one account's";
+
+const TELL_EXAMPLES: &str = "\
+Examples:
+  orion tell auth \"add tests for the expiry path\"
+  orion tell 3f9a2c1b carry on";
+
+const ANSWER_EXAMPLES: &str = "\
+Examples:
+  orion answer billing --approve
+  orion answer billing --option 2
+  orion answer billing --text \"use the existing API\"
+  orion answer billing --steer \"keep the old endpoint too\"";
+
+const CONTINUE_EXAMPLES: &str = "\
+Examples:
+  orion continue search-index --on work
+  orion continue search-index --on personal --then \"carry on\"";
 
 const OPEN_EXAMPLES: &str = "\
 Examples:

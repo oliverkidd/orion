@@ -50,6 +50,27 @@ pub(crate) fn sibling_name(taken: &[String]) -> String {
         .expect("an unbounded counter always finds a free name")
 }
 
+/// What `orion spawn` runs the new session on: a harness `kind` and/or a
+/// registry id `harness` (a Claude account's — `--account`, or a preset's
+/// pinned harness), which wins; and the model and effort to launch at
+/// (a preset's). All None: the caller's harness, model and effort.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub kind: Option<AgentKind>,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl From<Option<AgentKind>> for Launch {
+    fn from(kind: Option<AgentKind>) -> Self {
+        Launch {
+            kind,
+            ..Default::default()
+        }
+    }
+}
+
 impl Daemon {
     /// The create spec for a session started beside `id`: its worktree
     /// (`worktree` when given — the `--worktree` target, already resolved), its
@@ -61,7 +82,7 @@ impl Daemon {
     pub(crate) fn sibling_spec(
         &self,
         id: &AgentId,
-        kind: Option<AgentKind>,
+        launch: &Launch,
         starting_prompt: &str,
         worktree: Option<WorktreeId>,
     ) -> Result<CreateAgentSpec> {
@@ -76,20 +97,39 @@ impl Daemon {
             .filter(|a| a.worktree_id == worktree)
             .map(|a| a.name.clone())
             .collect::<Vec<_>>();
-        let kind = kind.unwrap_or(caller.kind);
-        let (model, effort) = if kind == caller.kind {
+        // A named registry id (an account) wins over a bare kind.
+        let named = match launch.harness.as_deref().map(str::trim) {
+            Some(want) if !want.is_empty() => {
+                let all = crate::registry::harness_registry();
+                let entry = all
+                    .iter()
+                    .find(|entry| entry.id == want)
+                    .with_context(|| format!("no harness or account `{want}`"))?;
+                Some(entry.session_kind())
+            }
+            _ => None,
+        };
+        let kind = named
+            .as_ref()
+            .map(|(kind, _)| *kind)
+            .or(launch.kind)
+            .unwrap_or(caller.kind);
+        // A sibling on the same harness keeps its custom registry id; an
+        // override to another harness drops it (an override to Custom
+        // without an id is refused at create with its reason).
+        let custom_harness = match named {
+            Some((_, custom)) => custom,
+            None if kind == caller.kind => caller.custom_harness.clone(),
+            None => None,
+        };
+        let same = kind == caller.kind && custom_harness == caller.custom_harness;
+        let (model, effort) = if same {
             (caller.model.clone(), caller.effort.clone())
         } else {
             (None, None)
         };
-        // A sibling on the same harness keeps its custom registry id; an
-        // override to another harness drops it (an override to Custom
-        // without an id is refused at create with its reason).
-        let custom_harness = if kind == caller.kind {
-            caller.custom_harness.clone()
-        } else {
-            None
-        };
+        let model = launch.model.clone().or(model);
+        let effort = launch.effort.clone().or(effort);
         Ok(CreateAgentSpec {
             mode: Default::default(),
             worktree,
@@ -116,7 +156,7 @@ impl Daemon {
     pub async fn spawn_sibling_agent(
         self: &Arc<Self>,
         id: &AgentId,
-        kind: Option<AgentKind>,
+        launch: Launch,
         starting_prompt: &str,
         worktree: Option<&str>,
         base: Option<&str>,
@@ -124,7 +164,7 @@ impl Daemon {
     ) -> Result<EntityId> {
         // Checked before any worktree is made: a refused spawn leaves no
         // checkout behind.
-        let mut spec = self.sibling_spec(id, kind, starting_prompt, None)?;
+        let mut spec = self.sibling_spec(id, &launch, starting_prompt, None)?;
         crate::registry::validate_starting_prompt(starting_prompt)?;
         let caller = self.store.get_agent(id)?.context("agent not found")?;
         let current = self
@@ -138,7 +178,7 @@ impl Daemon {
             None => None,
         };
         if target.is_some() {
-            spec = self.sibling_spec(id, kind, starting_prompt, target)?;
+            spec = self.sibling_spec(id, &launch, starting_prompt, target)?;
         }
         self.create_agent(spec).await
     }
@@ -243,7 +283,7 @@ mod tests {
         let spec = daemon
             .sibling_spec(
                 &AgentId("agent-1".into()),
-                None,
+                &Launch::default(),
                 "Fix the login redirect",
                 None,
             )
@@ -271,7 +311,7 @@ mod tests {
         let spec = daemon
             .sibling_spec(
                 &AgentId("agent-1".into()),
-                Some(AgentKind::Codex),
+                &Launch::from(Some(AgentKind::Codex)),
                 "Run the tests",
                 None,
             )
@@ -285,7 +325,7 @@ mod tests {
         let same = daemon
             .sibling_spec(
                 &AgentId("agent-1".into()),
-                Some(AgentKind::Claude),
+                &Launch::from(Some(AgentKind::Claude)),
                 "Run the tests",
                 None,
             )
@@ -299,7 +339,7 @@ mod tests {
         // `CreateAgentSpec` is deliberately not Debug (it carries the
         // prompt), so the Err side is taken by hand.
         let missing = daemon
-            .sibling_spec(&AgentId("nope".into()), None, "x", None)
+            .sibling_spec(&AgentId("nope".into()), &Launch::default(), "x", None)
             .err()
             .expect("an unknown caller is refused");
         assert!(missing.to_string().contains("agent not found"));
@@ -308,7 +348,7 @@ mod tests {
         archived.archived = true;
         daemon.store.insert_agent(&archived).unwrap();
         let err = daemon
-            .sibling_spec(&AgentId("agent-1".into()), None, "x", None)
+            .sibling_spec(&AgentId("agent-1".into()), &Launch::default(), "x", None)
             .err()
             .expect("an archived caller is refused");
         assert!(err.to_string().contains("archived"));
@@ -348,7 +388,14 @@ mod tests {
             .insert_agent(&agent("agent-1", "feat", AgentKind::Claude, None))
             .unwrap();
         let err = daemon
-            .spawn_sibling_agent(&AgentId("agent-1".into()), None, " \n ", None, None, None)
+            .spawn_sibling_agent(
+                &AgentId("agent-1".into()),
+                Launch::default(),
+                " \n ",
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("is empty"), "{err}");

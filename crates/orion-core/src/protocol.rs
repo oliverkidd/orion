@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// Bump on any breaking change to these enums. The daemon refuses mismatched
 /// clients; the client then offers a kill-and-restart of the old daemon.
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// What the reader of a frame its build can't decode is told to do. The
 /// frames are positional msgpack, so a peer built from different protocol
@@ -294,6 +294,17 @@ pub enum ClientRequest {
         base: Option<String>,
         #[serde(default)]
         project: Option<String>,
+        /// The registry id to run on (`orion spawn --account`, or a
+        /// preset's pinned harness): a Claude account's id, `claude` for
+        /// the default account, or any harness id. Wins over `kind`.
+        #[serde(default)]
+        harness: Option<String>,
+        /// Model and effort to launch with (an AGENT PRESET's): None keeps
+        /// the caller's on the same harness, the harness default on another.
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
     },
     /// `orion open <file>…`, run by the agent from inside its own session:
     /// show these files to the user in every attached TUI's FILE TABS —
@@ -351,6 +362,12 @@ pub enum ClientRequest {
         req_id: u64,
         id: AgentId,
         harness: String,
+        /// The resumed CLI's first prompt (`orion continue --then`): it
+        /// opens on it instead of waiting at its input box. A turn typed
+        /// at a CLI still booting is dropped, so this is the way to say
+        /// "carry on" with the move.
+        #[serde(default)]
+        then: Option<String>,
     },
     /// `text` as a local agent's next turn: typed down its PTY and
     /// submitted when its CLI is up; otherwise the CLI is booted (resuming

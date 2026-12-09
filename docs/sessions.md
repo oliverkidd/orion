@@ -340,6 +340,35 @@ conversation yet or a transcript orion can't find is refused with the reason in 
 anything stops; an archived session or one off Claude has nowhere to go, and
 `⇧C` on it lists nothing.
 
+## The check-in agent
+
+A Claude session you reach by DMing Orion's Slack bot, from your phone or any device, that sees and
+steers every session on every Claude account. Turn it on in Settings → Connections (**Check-in
+agent**); Slack must be connected. It answers only when you message it, and never messages you
+otherwise: the sessions it starts or steers still reach you as they always do, through the
+[phone bridge](how-it-works.md#phone-bridge) while you're away.
+
+- **A DM** goes to it as its next turn: "what's running?", "tell the auth session to add tests",
+  "start a bug fixer on LIN-231 in api", "approve the billing plan". `⏳ On it…` shows at once and
+  becomes its reply. It works through `orion sessions`, `last`, `tell`, `answer`, `accounts`,
+  `continue` and `spawn` ([Commands](commands.md#seeing-and-steering-sessions)), and can read the
+  code and `git`/`gh` to answer about it; those are all it may run unasked. A DM sent while it is
+  still on the last one waits for it (`Queued`). Sent while the Mac slept, the day's DMs (up to 10)
+  go to it when the Mac wakes.
+- **Words under a session's message** — a question, a plan, a usage limit — go to it with that
+  session named, so "move to work and carry on" or "use the existing API instead" does what you
+  mean. Whatever that session says next comes back into the same thread, for two hours. The
+  message's buttons still answer directly.
+- **`waiting`** re-sends what waits, as a plain DM did before. **`new`** (or `reset`) starts it
+  fresh, **`use <account>`** moves it to that account.
+- **It lives** in the main checkout of the project **Check-in lives in** names, as a session
+  called `check-in` you can open like any other. It is the one session orion moves off a usage
+  limit by itself: to the next Claude account (the one **Check-in runs on** first, then the
+  default, then the rest), carrying the turn it was on. When every account is at its limit it says
+  so once and tries again every 30 minutes.
+
+`orion sessions`, `last`, `tell`, `answer`, `accounts` and `continue` work from any shell too.
+
 ## The GRID
 
 orion opens on a GRID of sessions — no modal over it, ever, on any launch. Starting a session

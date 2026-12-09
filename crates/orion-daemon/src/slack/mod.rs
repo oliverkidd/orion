@@ -367,7 +367,8 @@ async fn handle(daemon: &Arc<Daemon>, session: &Arc<Session>, envelope: socket::
                 // The same message can come once per token that sees it.
                 let key = format!("{}:{}", session.dm, event["ts"].as_str().unwrap_or(""));
                 if daemon.slack.first_sight(&key) {
-                    daemon.phone_reply(session, route).await;
+                    let typed = event["ts"].as_str().map(str::to_string);
+                    daemon.phone_reply(session, route, typed).await;
                 }
             }
         }
@@ -391,7 +392,7 @@ async fn handle(daemon: &Arc<Daemon>, session: &Arc<Session>, envelope: socket::
                 _ => crate::phone::route_action(payload, session),
             };
             if let Some(route) = route {
-                daemon.phone_reply(session, route).await;
+                daemon.phone_reply(session, route, None).await;
             }
         }
         _ => {}

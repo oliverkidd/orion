@@ -233,6 +233,9 @@ pub struct Daemon {
     pub away: crate::away::AwayWatch,
     /// The SLACK BRIDGE's connection and status (`slack`).
     pub slack: crate::slack::SlackBridge,
+    /// The CHECK-IN AGENT's turn queue, followed threads and account
+    /// memory (`checkin`).
+    pub checkin: crate::checkin::CheckIn,
 }
 
 impl Daemon {
@@ -269,6 +272,7 @@ impl Daemon {
             spares: Default::default(),
             away: Default::default(),
             slack: Default::default(),
+            checkin: Default::default(),
         })
     }
 
@@ -3464,6 +3468,24 @@ impl Daemon {
         )
     }
 
+    /// [`Daemon::spawn_agent_session`] opening on `prompt` as the CLI's
+    /// first turn, at the default size: a moved session told to carry on.
+    pub(crate) fn spawn_agent_session_on(
+        self: &Arc<Self>,
+        agent: &Agent,
+        worktree: &Worktree,
+        prompt: &str,
+    ) -> Result<Arc<PtySession>> {
+        self.spawn_agent_session_with(
+            agent,
+            worktree,
+            crate::pty::DEFAULT_COLS,
+            crate::pty::DEFAULT_ROWS,
+            Some(prompt),
+            orion_core::harness::AgentMode::Edit,
+        )
+    }
+
     /// The general spawn: `initial_prompt` a first turn the CLI submits on
     /// its own (the relocation notice a `orion worktree` respawn opens with,
     /// or the prefix + task + postfix an AGENT PRESET launch composes). It
@@ -3630,6 +3652,16 @@ impl Daemon {
             agent.session_id.is_some(),
             prompts.system.as_deref(),
         );
+        // The CHECK-IN AGENT: its instructions ride the system prompt on
+        // every launch, resumes included, and its verbs run unprompted.
+        let checkin = (orion_core::automation::is_checkin(agent.automation.as_deref())
+            && harness.claude_like()
+            && harness.system.append_flag.is_some())
+        .then(|| crate::checkin::launch_extras(system.clone()));
+        let system = match &checkin {
+            Some((_, prompt)) => Some(prompt.clone()),
+            None => system,
+        };
         let (program, args, resumed) = match attach {
             // Never a watched resume: an attach that dies at once keeps the
             // row's session id, and the pane keeps the CLI's reason.
@@ -3657,6 +3689,11 @@ impl Daemon {
                 );
                 if !resumed && cmd_override.is_none() {
                     push_mode(&harness, mode, &mut args);
+                }
+                // Up front, where a flag follows: `--allowedTools` takes
+                // several values and would swallow a trailing prompt.
+                if let (Some((flags, _)), None) = (&checkin, &cmd_override) {
+                    args.splice(0..0, flags.iter().cloned());
                 }
                 (program, args, resumed)
             }
@@ -7620,7 +7657,7 @@ pub(crate) mod tests {
         let a1 = AgentId("a1".into());
 
         let err = daemon
-            .spawn_sibling_agent(&a1, None, "  ", Some("feat"), None, None)
+            .spawn_sibling_agent(&a1, Default::default(), "  ", Some("feat"), None, None)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("is empty"), "{err}");
@@ -7648,7 +7685,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(again.id, made.id, "an existing branch row is reused");
         let spec = daemon
-            .sibling_spec(&a1, None, "Fix fonts", Some(made.id.clone()))
+            .sibling_spec(&a1, &Default::default(), "Fix fonts", Some(made.id.clone()))
             .unwrap();
         assert_eq!(spec.worktree, made.id);
         assert_eq!(spec.name, "agent-1", "names count in the target worktree");

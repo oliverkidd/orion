@@ -64,6 +64,9 @@ pub async fn heartbeat(daemon: &Daemon) {
             let _ = daemon
                 .store
                 .prune_slack_inbox(now - crate::store::SLACK_INBOX_KEEP_MS);
+            let _ = daemon
+                .store
+                .prune_checkin_threads(now - crate::store::CHECKIN_THREADS_KEEP_MS);
         }
         tokio::time::sleep(BEAT).await;
     }
@@ -182,6 +185,69 @@ pub async fn catch_up(daemon: Arc<Daemon>, session: Arc<Session>, from_ms: i64) 
         conversations = channels.len(),
         "slack: caught up on the gap"
     );
+    if crate::config::Config::cached().checkin.enabled {
+        checkin_dms(&daemon, &session, &oldest).await;
+    }
+}
+
+/// The most DMs to the CHECK-IN AGENT one catch-up hands it.
+const MAX_CHECKIN_DMS: usize = 10;
+/// How old a missed DM may be and still be handed to it.
+const CHECKIN_DMS_WITHIN_SECS: f64 = 24.0 * 60.0 * 60.0;
+
+/// The DMs you sent the CHECK-IN AGENT while the bridge wasn't listening
+/// (the Mac asleep): each handed to it as it would have been, oldest
+/// first, up to [`MAX_CHECKIN_DMS`] from the last day; past that, one
+/// line saying how many were missed.
+async fn checkin_dms(daemon: &Arc<Daemon>, session: &Arc<Session>, oldest: &str) {
+    let (dm, o) = (session.dm.clone(), oldest.to_string());
+    let Some(reply) = call(session, "conversations.history", move |api| {
+        api.call_form(
+            "conversations.history",
+            As::Bot,
+            &[("channel", &dm), ("oldest", &o), ("limit", "200")],
+        )
+    })
+    .await
+    else {
+        return;
+    };
+    let trigger = crate::config::Config::cached().checkin.trigger;
+    let since = orion_core::clock::now_ms() as f64 / 1000.0 - CHECKIN_DMS_WITHIN_SECS;
+    let mut missed: Vec<Value> = messages(&reply, &session.dm, "im")
+        .into_iter()
+        .filter(|event| {
+            let ts = event["ts"].as_str().unwrap_or_default();
+            event["user"] == session.me.as_str()
+                && event["bot_id"].is_null()
+                && event["subtype"].is_null()
+                && event["thread_ts"].as_str().is_none_or(|t| t == ts)
+                && ts_of(event) >= since
+                && event["text"].as_str().is_some_and(|text| {
+                    !text.trim().eq_ignore_ascii_case(crate::phone::WAITING_WORD)
+                        && orion_core::checkin::addressed(text, trigger).is_some()
+                })
+                && matches!(daemon.store.checkin_thread(ts), Ok(None))
+        })
+        .collect();
+    let dropped = missed.len().saturating_sub(MAX_CHECKIN_DMS);
+    missed.drain(..dropped);
+    if dropped > 0 {
+        let (api, dm) = (session.api.clone(), session.dm.clone());
+        let line = format!(
+            "Missed {dropped} older message(s) while this Mac was asleep — send again if still needed."
+        );
+        let _ = tokio::task::spawn_blocking(move || api.post(&dm, &line, None, None)).await;
+    }
+    for event in missed {
+        let Some(route) = crate::phone::route_message(&event, session) else {
+            continue;
+        };
+        let ts = event["ts"].as_str().unwrap_or_default().to_string();
+        if daemon.slack.first_sight(&format!("{}:{ts}", session.dm)) {
+            daemon.phone_reply(session, route, Some(ts)).await;
+        }
+    }
 }
 
 /// The conversations to read: each once, the phone's DM (the bot's, not

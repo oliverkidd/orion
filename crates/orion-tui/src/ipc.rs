@@ -11,9 +11,9 @@ use tokio::net::UnixStream;
 
 /// Request id for the one-shot CLIs: each opens a fresh connection, sends a
 /// single request and waits for its reply, so there is never a second id.
-const ONE_SHOT_REQ_ID: u64 = 1;
+pub(crate) const ONE_SHOT_REQ_ID: u64 = 1;
 /// The daemon hung up mid-request — the message every one-shot client shows.
-const CLOSED_BEFORE_REPLY: &str = "daemon closed the connection before replying";
+pub(crate) const CLOSED_BEFORE_REPLY: &str = "daemon closed the connection before replying";
 /// How often the connect and shutdown waits re-check the daemon.
 const POLL_STEP: Duration = Duration::from_millis(50);
 
@@ -53,7 +53,7 @@ pub async fn connect_or_spawn() -> Result<Connection> {
     }
 }
 
-async fn try_connect(sock: &std::path::Path) -> Result<UnixStream> {
+pub(crate) async fn try_connect(sock: &std::path::Path) -> Result<UnixStream> {
     Ok(UnixStream::connect(sock).await?)
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn own_session() -> std::io::Result<()> {
     Ok(())
 }
 
-async fn handshake(mut stream: UnixStream) -> Result<Connection> {
+pub(crate) async fn handshake(mut stream: UnixStream) -> Result<Connection> {
     // Asked of the kernel before the daemon gets a word in: a daemon on
     // another protocol hangs up right after its answer.
     let listener_pid = peer_pid(&stream);
@@ -278,7 +278,7 @@ fn agent_id_from(value: Option<String>, verb: &str) -> Result<String> {
 }
 
 /// [`agent_id_from`] over the live environment.
-fn current_agent_id(verb: &str) -> Result<String> {
+pub(crate) fn current_agent_id(verb: &str) -> Result<String> {
     agent_id_from(env::non_empty(env::AGENT_ID), verb)
 }
 
@@ -309,7 +309,7 @@ async fn await_reply(conn: &mut Connection, req_id: u64) -> Result<Reply> {
 
 /// [`await_reply`] for the callers where the daemon declining *is* the
 /// failure: its message becomes the error.
-async fn await_ack(conn: &mut Connection, req_id: u64) -> Result<()> {
+pub(crate) async fn await_ack(conn: &mut Connection, req_id: u64) -> Result<()> {
     match await_reply(conn, req_id).await? {
         Reply::Ack => Ok(()),
         Reply::Error(message) => bail!("{message}"),
@@ -452,13 +452,26 @@ pub async fn delete_worktree(id: &orion_core::WorktreeId) -> Result<()> {
 /// project instead — slugified like `orion worktree`'s name, and created
 /// from `base` when the branch has none. `project` (`--project <name>`)
 /// aims at another project: that worktree of it, or its main checkout.
+/// What `orion spawn` runs the new session on, beyond the place: `--kind`,
+/// or an account (`--account`, a preset's pinned harness) by registry id
+/// with its label for the reply, and a preset's model and effort.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnLaunch {
+    pub kind: Option<AgentKind>,
+    pub harness: Option<String>,
+    pub harness_label: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 pub async fn spawn_sibling_for_current_agent(
     task: &str,
-    kind: Option<AgentKind>,
+    launch: SpawnLaunch,
     worktree: Option<String>,
     base: Option<String>,
     project: Option<String>,
 ) -> Result<()> {
+    let kind = launch.kind;
     let agent_id = current_agent_id("spawn")?;
     let task = task.trim();
     if task.is_empty() {
@@ -488,11 +501,18 @@ pub async fn spawn_sibling_for_current_agent(
             worktree: worktree.clone(),
             base,
             project: project.clone(),
+            harness: launch.harness.clone(),
+            model: launch.model.clone(),
+            effort: launch.effort.clone(),
         },
     )
     .await?;
     await_ack(&mut conn, req_id).await?;
-    let harness = kind.map(|k| format!("{} ", k.as_str())).unwrap_or_default();
+    let harness = match (&launch.harness_label, kind) {
+        (Some(label), _) => format!("{label} "),
+        (None, Some(k)) => format!("{} ", k.as_str()),
+        (None, None) => String::new(),
+    };
     let place = match (&worktree, &project) {
         (Some(branch), Some(project)) => {
             format!("in the worktree \"{branch}\" of the project \"{project}\"")

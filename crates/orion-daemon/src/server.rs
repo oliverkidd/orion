@@ -550,12 +550,20 @@ async fn handle_client(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     worktree,
                     base,
                     project,
+                    harness,
+                    model,
+                    effort,
                 } => {
                     // Logged by mode only — never the prompt text.
                     let result = daemon
                         .spawn_sibling_agent(
                             &id,
-                            kind,
+                            crate::sibling::Launch {
+                                kind,
+                                harness,
+                                model,
+                                effort,
+                            },
                             &starting_prompt,
                             worktree.as_deref(),
                             base.as_deref(),
@@ -680,6 +688,7 @@ async fn handle_client(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     req_id,
                     id,
                     harness,
+                    then,
                 } => {
                     // A transcript runs to megabytes and the respawn is a
                     // login shell: off the request loop, and off the async
@@ -689,7 +698,7 @@ async fn handle_client(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     let out_tx = out_tx.clone();
                     tokio::spawn(async move {
                         let result = tokio::task::spawn_blocking(move || {
-                            daemon.continue_agent_on(&id, &harness)
+                            daemon.continue_agent_on_with(&id, &harness, then.as_deref())
                         })
                         .await
                         .unwrap_or_else(|e| {

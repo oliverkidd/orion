@@ -109,6 +109,7 @@ pub mod tree_browser;
 pub mod ui;
 pub mod update_check;
 pub mod usage;
+pub mod verbs;
 pub mod view_jobs;
 pub mod week_review;
 pub mod whats_new;
@@ -328,16 +329,56 @@ pub fn open_link(
 /// in another worktree of its project, or in another project (see
 /// `ipc::spawn_sibling_for_current_agent`). `kind` is the CLI's `--kind`,
 /// already parsed where the flag is.
-pub fn run_spawn(
-    task: String,
-    kind: Option<orion_core::AgentKind>,
-    worktree: Option<String>,
-    base: Option<String>,
-    project: Option<String>,
-) -> Result<()> {
+pub fn run_spawn(task: String, opts: verbs::SpawnOptions) -> Result<()> {
+    let presets = match opts.preset {
+        Some(_) => agent_presets::load_seeded(),
+        None => Vec::new(),
+    };
+    let all = config::Config::load().harness_registry();
+    let (task, launch) = verbs::spawn_launch(&task, &opts, &presets, &all)?;
     runtime()?.block_on(ipc::spawn_sibling_for_current_agent(
-        &task, kind, worktree, base, project,
+        &task,
+        launch,
+        opts.worktree,
+        opts.base,
+        opts.project,
     ))
+}
+
+/// `orion spawn --presets`: the presets a spawn can start from.
+pub fn run_list_presets() -> Result<()> {
+    println!("{}", verbs::presets_text(&agent_presets::load_seeded()));
+    Ok(())
+}
+
+/// `orion sessions` (see [`verbs::sessions`]).
+pub fn run_sessions(all: bool, project: Option<String>, account: Option<String>) -> Result<()> {
+    runtime()?.block_on(verbs::sessions(all, project, account))
+}
+
+/// `orion last <session>` (see [`verbs::last`]).
+pub fn run_last(session: String) -> Result<()> {
+    runtime()?.block_on(verbs::last(&session))
+}
+
+/// `orion tell <session> <text>` (see [`verbs::tell`]).
+pub fn run_tell(session: String, text: String, anyway: bool) -> Result<()> {
+    runtime()?.block_on(verbs::tell(&session, &text, anyway))
+}
+
+/// `orion answer <session> …` (see [`verbs::answer`]).
+pub fn run_answer(session: String, answer: orion_core::Answer) -> Result<()> {
+    runtime()?.block_on(verbs::answer(&session, answer))
+}
+
+/// `orion accounts` (see [`verbs::accounts`]).
+pub fn run_accounts() -> Result<()> {
+    runtime()?.block_on(verbs::accounts())
+}
+
+/// `orion continue <session> --on <account>` (see [`verbs::continue_on`]).
+pub fn run_continue(session: String, account: String, then: Option<String>) -> Result<()> {
+    runtime()?.block_on(verbs::continue_on(&session, &account, then))
 }
 
 /// `orion add <dir>` / bare `orion <dir>` — register a directory as a

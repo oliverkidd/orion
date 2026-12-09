@@ -19,6 +19,12 @@ orion worktree [name]      move this session into a worktree           (agents r
 orion spawn <task>         start another agent session beside it       (agents run this)
 orion open <file[:line]>…  show files in this orion's file tabs       (agents run this)
 orion run <command>        start this checkout's app in its run line   (agents run this)
+orion sessions             list every session, on every Claude account
+orion last <session>       what a session last said and what it waits on
+orion tell <session> <text>  give a session its next instruction
+orion answer <session> …   answer a session's question, plan or permission
+orion accounts             the Claude accounts and what runs on each
+orion continue <session> --on <account>  move a session to another account
 orion config <cmd>         locate this machine's settings
 orion ssh <host>           open orion on a remote host over ssh
 orion setup                open orion on its setup: Claude, your first project, the keys
@@ -58,13 +64,18 @@ orion worktree [name] [--base <ref>]  # move the current session into a worktree
                           # worktree; no name invents one; --base picks a new branch's start point,
                           # a branch name meaning origin's fetched copy — main is origin/main;
                           # without it the project's Base branch, else origin's default)
-orion spawn <task> [--kind <claude|codex|cursor|grok|opencode>] [--worktree <name> [--base <ref>]]
+orion spawn <task> [--kind <claude|codex|cursor|grok|opencode> | --account <account>] [--preset <name>]
+                  [--project <name>] [--worktree <name> [--base <ref>]]
                           # start a new agent session beside the current one, in the same
                           # worktree, opening on <task> (agents run this when you ask for a new
                           # orion session; --kind defaults to this session's harness; custom
                           # harnesses launch from the TUI picker and presets, not --kind).
                           # --worktree starts it in that branch's worktree instead, cutting one
-                          # when it has none, from --base or the project's Base branch
+                          # when it has none, from --base or the project's Base branch.
+                          # --preset starts from an agent preset (its text around the task, the
+                          # harness, model and effort it pins); --account runs it on that Claude
+                          # account (its id, a word of its label, or `default`). `orion spawn
+                          # --presets` lists the presets
 orion open <file>…       # show the files in this orion's FILE TABS — a modal with one tab per
                           # file, the focused one previewed, Enter editing it (agents run this only
                           # when you ask to see a file; text files only — an image or any other
@@ -78,6 +89,33 @@ orion run --restart      # stop it and start it again with the command it last r
 orion run --status       # print `up: http://localhost:3000 …`, `starting`, `stopping` or `down`
                           # (agents run these instead of starting a stack in their own shell; a
                           # Claude session's Bash call that would is turned away with the right one)
+```
+
+## Seeing and steering sessions
+
+These work from any shell on the machine, across every Claude account, and they are what the
+[check-in agent](sessions.md#the-check-in-agent) you message from Slack works through. A
+`<session>` is its id, the start of its id (4 characters or more), its name, or a word of its name
+when only one session has it; `orion sessions` shows the short ids.
+
+```sh
+orion sessions [--all] [--project <name>] [--account <account>]
+                          # every session by project and worktree: short id, status (working,
+                          # done, needs you, crashed, stopped on a usage limit), account, name,
+                          # how long. --all adds archived ones
+orion last <session>     # its whole last reply, then what it waits on — a question and its
+                          # numbered options, a plan, a permission, a usage limit
+orion tell <session> <text>  # type <text> into it and send it, as its next turn (a session the
+                          # idle reaper put down is resumed first). Refused when it waits on an
+                          # answer, unless --anyway
+orion answer <session> --approve | --option <n> | --text <words> | --steer <words>
+                          # answer what it waits on: approve its plan, pick option n (from 1),
+                          # answer in your words, or ask its plan for changes
+orion accounts           # each Claude account: id, label, its sessions, how many at a limit
+orion continue <session> --on <account> [--then <text>]
+                          # Continue on, from a shell: its conversation copied to the other
+                          # account and resumed there — at its input box, or carrying on with
+                          # --then. <account> is an id, a word of its label, or `default`
 ```
 
 ## Settings
@@ -143,6 +181,19 @@ orion upgrade            # install the latest release (--force on a dev build). 
                           # When the new build speaks another protocol, and so can't attach to
                           # that daemon, it says that too and offers the restart then and there
 ```
+
+### From another laptop
+
+Everything orion keeps (sessions, transcripts, worktrees) lives on the machine that runs it, and
+signing in to the same Claude account elsewhere brings none of it. To work on it from another
+laptop, reach that machine:
+
+- **Tailscale** (or any VPN mesh): install it on both laptops and sign in to the same tailnet,
+  then turn on Remote Login (System Settings → General → Sharing) on the machine orion runs on.
+  `orion ssh <its tailscale name>` then works from anywhere, enterprise wifi included, since both
+  ends connect out. Keep that machine awake (`caffeinate -s`, or Amphetamine) while you're away.
+- **Slack**: with the [check-in agent](sessions.md#the-check-in-agent) on, DM Orion's bot from any
+  device to see and steer every session.
 
 From source: `cargo install --path crates/orion --locked`, then `orion kill && orion` to restart the daemon.
 

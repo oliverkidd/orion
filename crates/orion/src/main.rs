@@ -42,13 +42,59 @@ fn main() -> Result<()> {
             base,
             project,
         }) => orion_tui::run_worktree(name.join(" "), base, project),
+        Some(Command::Spawn { presets: true, .. }) => orion_tui::run_list_presets(),
         Some(Command::Spawn {
             task,
             kind,
             worktree,
             base,
             project,
-        }) => orion_tui::run_spawn(task.join(" "), kind, worktree, base, project),
+            preset,
+            account,
+            presets: false,
+        }) => orion_tui::run_spawn(
+            task.join(" "),
+            orion_tui::verbs::SpawnOptions {
+                kind,
+                worktree,
+                base,
+                project,
+                preset,
+                account,
+            },
+        ),
+        Some(Command::Sessions {
+            all,
+            project,
+            account,
+        }) => orion_tui::run_sessions(all, project, account),
+        Some(Command::Last { session }) => orion_tui::run_last(session),
+        Some(Command::Tell {
+            session,
+            text,
+            anyway,
+        }) => orion_tui::run_tell(session, text.join(" "), anyway),
+        Some(Command::Answer {
+            session,
+            approve,
+            option,
+            text,
+            steer,
+        }) => {
+            let answer = match (approve, option, text, steer) {
+                (true, ..) => orion_core::Answer::ApprovePlan,
+                (_, Some(n), ..) => orion_core::Answer::Option(n as usize - 1),
+                (_, _, Some(words), _) => orion_core::Answer::Text(words),
+                (_, _, _, Some(words)) => orion_core::Answer::Steer(words),
+                _ => {
+                    eprintln!("say how: --approve, --option N, --text \"…\" or --steer \"…\"");
+                    std::process::exit(2);
+                }
+            };
+            orion_tui::run_answer(session, answer)
+        }
+        Some(Command::Accounts) => orion_tui::run_accounts(),
+        Some(Command::Continue { session, on, then }) => orion_tui::run_continue(session, on, then),
         Some(Command::Open { files }) => orion_tui::run_open(files),
         Some(Command::Run {
             command,
