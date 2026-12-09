@@ -14,6 +14,11 @@ pub const AGENT_ID: &str = "ORION_AGENT_ID";
 /// repo's commit and PR skills can tell an unattended run from a person
 /// and take their unattended path.
 pub const AUTOMATION: &str = "ORION_AUTOMATION";
+/// Set (to anything): the Slack DM works as it did before the CHECK-IN
+/// AGENT — a plain DM re-sends what waits on you and words typed in a
+/// message's thread answer its session. The e2e tests' phone bridge runs
+/// this way, but for the check-in agent's own.
+pub const NO_CHECKIN: &str = "ORION_NO_CHECKIN";
 /// Base URL of the daemon's hook receiver, set on agent PTYs.
 pub const API_URL: &str = "ORION_API_URL";
 /// Bearer token the hook receiver expects, set on agent PTYs.

@@ -188,12 +188,13 @@ Everything orion keeps (sessions, transcripts, worktrees) lives on the machine t
 signing in to the same Claude account elsewhere brings none of it. To work on it from another
 laptop, reach that machine:
 
-- **Tailscale** (or any VPN mesh): install it on both laptops and sign in to the same tailnet,
-  then turn on Remote Login (System Settings → General → Sharing) on the machine orion runs on.
-  `orion ssh <its tailscale name>` then works from anywhere, enterprise wifi included, since both
-  ends connect out. Keep that machine awake (`caffeinate -s`, or Amphetamine) while you're away.
-- **Slack**: with the [check-in agent](sessions.md#the-check-in-agent) on, DM Orion's bot from any
-  device to see and steer every session.
+- **Remote access**: Settings → Connections › **REMOTE ACCESS**, `c` on each laptop until it says
+  `on` — it installs Tailscale, signs you in and, on the Mac orion runs on, opens Remote Login
+  ([Configuration](configuration.md#connections)). The other laptop's **SSH hosts** then lists that
+  Mac, and `orion ssh <its tailnet name>` works from anywhere, enterprise wifi included, since both
+  ends connect out. Keep that Mac awake (`caffeinate -s`, or Amphetamine) while you're away.
+- **Slack**: with Slack connected, DM Orion's bot from any device and the
+  [check-in agent](sessions.md#the-check-in-agent) sees and steers every session.
 
 From source: `cargo install --path crates/orion --locked`, then `orion kill && orion` to restart the daemon.
 

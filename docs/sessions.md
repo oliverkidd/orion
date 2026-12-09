@@ -343,8 +343,8 @@ anything stops; an archived session or one off Claude has nowhere to go, and
 ## The check-in agent
 
 A Claude session you reach by DMing Orion's Slack bot, from your phone or any device, that sees and
-steers every session on every Claude account. Turn it on in Settings → Connections (**Check-in
-agent**); Slack must be connected. It answers only when you message it, and never messages you
+steers every session on every Claude account. It is there whenever Slack is connected (Settings →
+Connections), with nothing to set up. It answers only when you message it, and never messages you
 otherwise: the sessions it starts or steers still reach you as they always do, through the
 [phone bridge](how-it-works.md#phone-bridge) while you're away.
 
@@ -359,12 +359,14 @@ otherwise: the sessions it starts or steers still reach you as they always do, t
   session named, so "move to work and carry on" or "use the existing API instead" does what you
   mean. Whatever that session says next comes back into the same thread, for two hours. The
   message's buttons still answer directly.
-- **`waiting`** re-sends what waits, as a plain DM did before. **`new`** (or `reset`) starts it
+- **Every DM** is for it; an `@orion` in front is taken off. **`waiting`** alone re-sends what
+  waits, as a plain DM did before. **`new`** (or `reset`) starts it
   fresh, **`use <account>`** moves it to that account.
-- **It lives** in the main checkout of the project **Check-in lives in** names, as a session
-  called `check-in` you can open like any other. It is the one session orion moves off a usage
-  limit by itself: to the next Claude account (the one **Check-in runs on** first, then the
-  default, then the rest), carrying the turn it was on. When every account is at its limit it says
+- **It lives** in the main checkout of the project you worked in last (the one whose session moved
+  most recently), as a session called `check-in` you can open like any other, and starts on the
+  Claude account with the fewest sessions at work, the default account among equals, skipping any
+  at a usage limit. It is the one session orion moves off a usage limit by itself: to the next such
+  account, carrying the turn it was on. When every account is at its limit it says
   so once and tries again every 30 minutes.
 
 `orion sessions`, `last`, `tell`, `answer`, `accounts` and `continue` work from any shell too.

@@ -259,6 +259,22 @@ pub(crate) fn open_url(url: &str, account: Option<&str>) -> bool {
     spawn_and_reap(open, "open url")
 }
 
+/// Open a System Settings pane (an `x-apple.systempreferences:` URL):
+/// not a web link, so no browser choice applies.
+pub(crate) fn open_system_settings(url: &str) -> bool {
+    if !url.starts_with("x-apple.systempreferences:") {
+        return false;
+    }
+    if cfg!(test) {
+        #[cfg(test)]
+        OPENED.with(|opened| opened.borrow_mut().push((url.to_string(), None)));
+        return true;
+    }
+    let mut open = std::process::Command::new("open");
+    open.arg(url);
+    spawn_and_reap(open, "open system settings")
+}
+
 /// An http(s) link — the only kind a browser choice applies to.
 fn is_web(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")

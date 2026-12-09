@@ -92,6 +92,7 @@ pub mod pull_request;
 pub mod quick_prompt;
 pub mod recent_files;
 pub mod remote;
+pub mod remote_access;
 pub mod review;
 pub mod rule_review;
 pub mod run_targets;

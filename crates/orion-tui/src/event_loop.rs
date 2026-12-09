@@ -423,6 +423,9 @@ async fn main_loop(
     let (accounts_tx, mut accounts_rx) =
         tokio::sync::mpsc::unbounded_channel::<(crate::fetch::Ticket<()>, bool)>();
     app.accounts_tx = Some(accounts_tx);
+    // REMOTE ACCESS: a Tailscale reading landed off the loop.
+    let (remote_wake, mut remote_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    app.remote_wake = Some(remote_wake);
     // The INPUT LATENCY PROBE (`ORION_PERF_LOG`); None outside a
     // measurement run.
     let mut perf = crate::perf::Perf::from_env();
@@ -715,6 +718,9 @@ async fn main_loop(
                 if let Some(ev) = ev {
                     handle_editor_event(&mut app, ev);
                 }
+            }
+            Some(()) = remote_rx.recv() => {
+                app.dirty = true;
             }
             answer = accounts_rx.recv() => {
                 // Never None: `app.accounts_tx` keeps a sender alive.
@@ -5568,9 +5574,13 @@ fn show_diff_listing(
 /// by `orion ssh`, newest first. Opens even when empty — the modal's hint
 /// is how the feature introduces itself.
 fn open_hosts_picker(app: &mut App) {
-    app.overlay = Some(Overlay::Hosts(crate::app::HostsView::new(
-        crate::hosts::load(),
-    )));
+    let mut hosts = crate::hosts::load();
+    let tailnet = crate::remote_access::tailnet_hosts(
+        crate::remote_access::current(app.remote_wake.as_ref()).as_ref(),
+        &hosts,
+    );
+    hosts.extend(tailnet);
+    app.overlay = Some(Overlay::Hosts(crate::app::HostsView::new(hosts)));
 }
 
 fn open_file_finder(app: &mut App) {
@@ -8768,6 +8778,12 @@ fn connection_cmd(app: &mut App, connection: crate::config::Connection, connect:
         // The Slack tokens' prompts, or forgetting them: each says its own.
         (Connection::Slack, true) => return crate::phone::connect(app),
         (Connection::Slack, false) => return crate::phone::disconnect(app),
+        // The next step missing; a modal it opens says its own.
+        (Connection::Remote, true) => match crate::remote_access::connect(app) {
+            Some(note) => note,
+            None => return,
+        },
+        (Connection::Remote, false) => crate::remote_access::disconnect(),
     };
     if let Some(view) = settings_mut(app) {
         view.info(note);

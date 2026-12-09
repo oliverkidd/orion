@@ -1959,6 +1959,16 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                                 {
                                     crate::phone::status_label(&app.slack_status)
                                 }
+                                None if spec.kind
+                                    == crate::config::SettingKind::Connection(
+                                        crate::config::Connection::Remote,
+                                    ) =>
+                                {
+                                    crate::remote_access::label(
+                                        crate::remote_access::current(app.remote_wake.as_ref())
+                                            .as_ref(),
+                                    )
+                                }
                                 None => cfg.value_label(spec.kind),
                             };
                             (spec.label.to_string(), value, None)

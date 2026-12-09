@@ -128,9 +128,9 @@ save. A key inside an entry this build doesn't know is kept.
 ### Connections
 
 What orion reaches outside itself through, a section each (**Connections** in the command palette
-opens Settings here): **AWAY AND PHONE**, **SLACK**,
+opens Settings here): **AWAY AND PHONE**, **SLACK**, **REMOTE ACCESS**,
 **MICROSOFT 365** and **GITHUB AND LINEAR**. `←→` changes a row, `Enter` edits it, `Tab` goes on
-to the next tab and `Esc` closes. SLACK and MICROSOFT 365 each have a status row: `c` (or `Enter`)
+to the next tab and `Esc` closes. SLACK, REMOTE ACCESS and MICROSOFT 365 each have a status row: `c` (or `Enter`)
 connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A section whose rows haven't arrived yet reads
 `not connected`, and its keys below are read as they are written.
 
@@ -144,20 +144,27 @@ connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A
 | Away by hand | `⌘⇧A` | Says which key does it; `Enter` here does it too. Your next key, in any orion, clears it. |
 | Send to your phone while away | `questions, plans, crashes` | `←→` steps through every mix of the three, down to `nothing`. |
 | Quiet hours | `22:00 to 07:00` | Nothing goes to your phone between them; a question or plan still waiting as they end goes then. `Enter` types them (`22:00 to 07:00`, `22:00-07:00`); empty is `off`. |
-| Check-in agent | `off` | DM Orion's bot and a Claude session answers, seeing and steering every session ([Sessions](sessions.md#the-check-in-agent)). |
-| Check-in runs on | the default Claude account | The account it starts on; at a usage limit it moves itself to the next. |
-| Check-in lives in | the first project | The project whose main checkout it runs in (`Enter` types a name). It sees every project. |
-| Check-in answers | `every DM` | Or `DMs starting @orion`. `waiting` alone always re-sends what waits. |
 
 `Send to your phone while away` also offers `questions, plans, crashes, finished`: a session that
 finishes its turn is posted too, its last reply in full, and words typed in that message's thread are
-its next turn. In `config.json` that is `"away": {"phone": ["question", "plan", "crash", "done"]}`,
-and the check-in agent is `"checkin": {"enabled": true, "account": "work", "project": "orion",
-"trigger": "every_dm", "extra": ""}` — `extra` is text added to its instructions.
+its next turn. In `config.json` that is `"away": {"phone": ["question", "plan", "crash", "done"]}`.
+With Slack connected, every DM to Orion's bot goes to the [check-in agent](sessions.md#the-check-in-agent);
+it has no settings.
 
 The software factory's Slack cards follow the same rule: a card to you goes to Slack only while you
 are away and outside quiet hours. At the desk it shows in orion instead, and goes to Slack, once, if
 it is still open when you go away.
+
+**REMOTE ACCESS · from your other laptops, over Tailscale** — one **Status** row: `on · <this Mac's
+tailnet name>`, or what is missing. `c` on it does the next step, one a press: installs Tailscale
+(`brew install --cask tailscale-app`, in the install modal; its download page without Homebrew),
+signs you in (`tailscale up` in a terminal modal, the app started first; the browser finishes it),
+then opens System Settings at Sharing for **Remote Login**, which macOS leaves to you. With all
+three it says how to connect; `o` disconnects (`tailscale down`). Do the same on your other laptop
+(Remote Login isn't needed there), signed in to the same tailnet, and its **SSH hosts** picker lists
+this Mac: `orion ssh <its name>` works from anywhere, enterprise wifi included, since both ends
+connect out. Keep this Mac awake while you're away. Tailscale isn't part of orion's install: it
+needs your admin password and a sign-in, so it waits until you ask for it here.
 
 **SLACK** — the **Workspace** row says which workspace orion is signed in to, `connecting…`, what
 is wrong, or `not connected`. `c` on it asks for the three tokens of the Orion Slack app in turn —
@@ -698,6 +705,7 @@ Everything orion writes under its data dir:
 | `ORION_AWAY_POLL_MS` | how often the DAEMON reads whether you are away, from the screen lock and the time since your last key, while Slack is connected (default 5000; `0` off, so only `⌘⇧A` makes you away) |
 | `ORION_PHONE_ANSWER_CHECK_MS` | how long after a phone answer goes into a dialog the DAEMON looks again: a session still waiting on the same thing didn't take it, and its Slack message gets its buttons back (default 20000) |
 | `ORION_SLACK_API_URL`, `ORION_SLACK_TOKENS` | a Slack Web API base URL used instead of `https://slack.com/api`, and the three tokens as `<app>,<bot>,<user>` used instead of the Keychain's (tests: a fake Slack) |
+| `ORION_NO_CHECKIN` | set: the Slack DM works without the check-in agent — a plain DM re-sends what waits and words in a message's thread answer its session (tests) |
 | `ORION_PROJECT_ABOUT` | `off` stops orion writing a project's **What it is** (tests) |
 | `ORION_BLUE_SKY_DIR` | the folder the Blue sky builder builds ideas tied to no project in (default `~/Code/orion-blue-sky`) |
 | `ORION_NEEDS_YOU_POLL_SECS` | `0` stops Needs you asking `gh` for the reviews asked of you and Linear for your notifications, which are otherwise read as the board opens when the last read is a minute old (tests) |

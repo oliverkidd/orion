@@ -4,8 +4,8 @@
 //! `tell`, `answer`, `spawn`, `accounts`, `continue`); it never edits code
 //! itself.
 //!
-//! - **Asked, it answers.** A plain DM (`checkin.enabled`, `checkin.trigger`)
-//!   becomes its next turn; `⏳ On it…` goes up in the DM's thread at
+//! - **Asked, it answers.** With Slack connected, every plain DM becomes
+//!   its next turn (`waiting` alone still re-sends what waits); `⏳ On it…` goes up in the DM's thread at
 //!   once and is replaced by its reply when the turn ends. It never posts
 //!   unasked.
 //! - **One turn at a time.** A DM that comes while it works waits in a
@@ -27,7 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use orion_core::checkin::CheckInSettings;
 use orion_core::harness::HarnessDescriptor;
 use orion_core::{Agent, AgentId, AgentStatus, EntityId};
 use serde_json::Value;
@@ -191,34 +190,39 @@ pub fn thread_turn(agent: &Agent, account: &str, waits: Option<&str>, words: &st
     )
 }
 
-/// A session's status in the words the verbs use.
 /// The Claude accounts in the order the check-in agent tries them: the
-/// one it is set to start on, then the default account, then the rest as
-/// Settings lists them. Only accounts that can take a Claude session.
-pub fn account_order(all: &[HarnessDescriptor], first: Option<&str>) -> Vec<HarnessDescriptor> {
-    let usable: Vec<&HarnessDescriptor> = all
+/// one with the fewest sessions at work on it first, to spread the load
+/// (`agents`, the check-in agent's own left out), the default account
+/// first among equals, then as Settings lists them. Only accounts that
+/// can take a Claude session; which are at their limit is
+/// [`next_account`]'s to skip.
+pub fn account_order(all: &[HarnessDescriptor], agents: &[Agent]) -> Vec<HarnessDescriptor> {
+    let busy = |id: &str| {
+        agents
+            .iter()
+            .filter(|a| {
+                !a.archived
+                    && !orion_core::automation::is_checkin(a.automation.as_deref())
+                    && matches!(a.status, AgentStatus::Running | AgentStatus::NeedsFeedback)
+                    && account_of(a) == id
+            })
+            .count()
+    };
+    let mut usable: Vec<(usize, bool, usize, &HarnessDescriptor)> = all
         .iter()
         .filter(|entry| entry.enabled && entry.takes_claude_sessions())
+        .enumerate()
+        .map(|(at, e)| {
+            (
+                busy(&e.id),
+                e.id != orion_core::AgentKind::Claude.as_str(),
+                at,
+                e,
+            )
+        })
         .collect();
-    let mut out: Vec<HarnessDescriptor> = Vec::new();
-    let mut push = |entry: &HarnessDescriptor| {
-        if !out.iter().any(|e| e.id == entry.id) {
-            out.push(entry.clone());
-        }
-    };
-    let first = first.map(str::trim).filter(|f| !f.is_empty());
-    for want in [first, Some(orion_core::AgentKind::Claude.as_str())]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(entry) = usable.iter().find(|e| e.id == want) {
-            push(entry);
-        }
-    }
-    for entry in usable {
-        push(entry);
-    }
-    out
+    usable.sort_by_key(|(busy, not_default, at, _)| (*busy, *not_default, *at));
+    usable.into_iter().map(|(.., e)| e.clone()).collect()
 }
 
 /// The account `agent` runs on, as a registry id.
@@ -257,35 +261,39 @@ fn accounts_at_limit(agents: &[Agent]) -> HashSet<String> {
         .collect()
 }
 
-/// The project the check-in agent runs in: the one `want` names (its
-/// name or folder, or the start of either, any case), else the first.
+/// The project the check-in agent runs in: the one you worked in last —
+/// the project of the session whose status moved most recently — else
+/// the first. It sees and steers every project from there.
 fn pick_project<'a>(
     projects: &'a [orion_core::Project],
-    want: Option<&str>,
+    worktrees: &[orion_core::Worktree],
+    agents: &[Agent],
 ) -> Option<&'a orion_core::Project> {
-    let mut sorted: Vec<&orion_core::Project> = projects.iter().collect();
-    sorted.sort_by_key(|p| p.sort_order);
-    let want = want
-        .map(|w| w.trim().to_lowercase())
-        .filter(|w| !w.is_empty());
-    if let Some(want) = want {
-        let names = |p: &orion_core::Project| {
-            [
-                p.name.to_lowercase(),
-                orion_core::Project::folder_name(&p.repo_path).to_lowercase(),
-            ]
-        };
-        if let Some(found) = sorted.iter().find(|p| names(p).contains(&want)) {
-            return Some(found);
-        }
-        if let Some(found) = sorted
-            .iter()
-            .find(|p| names(p).iter().any(|n| n.starts_with(&want)))
-        {
-            return Some(found);
-        }
-    }
-    sorted.first().copied()
+    let latest = agents
+        .iter()
+        .filter(|a| !a.archived && !orion_core::automation::is_checkin(a.automation.as_deref()))
+        .filter_map(|a| {
+            let worktree = worktrees.iter().find(|w| w.id == a.worktree_id)?;
+            Some((a.status_changed_at, &worktree.project_id))
+        })
+        .max_by_key(|(at, _)| *at)
+        .and_then(|(_, id)| projects.iter().find(|p| &p.id == id));
+    latest.or_else(|| projects.iter().min_by_key(|p| p.sort_order))
+}
+
+/// The words of DM `text` for the check-in agent: all of it, an
+/// `@orion` / `orion,` / `orion:` it starts with taken off. None when
+/// nothing is left.
+pub(crate) fn addressed(text: &str) -> Option<String> {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    let rest = ["@orion", "orion,", "orion:"]
+        .iter()
+        .find(|prefix| lower.starts_with(**prefix))
+        .map_or(text, |prefix| {
+            text[prefix.len()..].trim_start_matches([',', ':']).trim()
+        });
+    (!rest.is_empty()).then(|| rest.to_string())
 }
 
 /// Run `f` off the async workers, a panic read as its error.
@@ -298,16 +306,24 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 impl Daemon {
-    fn checkin_settings(&self) -> CheckInSettings {
-        crate::config::Config::cached().checkin.clone()
+    /// Whether the CHECK-IN AGENT takes typed DMs: with Slack connected,
+    /// whenever it has a project to live in and a Claude account to run
+    /// on — but never under [`orion_core::env::NO_CHECKIN`]. Otherwise a
+    /// plain DM re-sends what waits, and words in a thread answer its
+    /// session, as before it.
+    pub(crate) fn checkin_listening(&self) -> bool {
+        if std::env::var_os(orion_core::env::NO_CHECKIN).is_some() {
+            return false;
+        }
+        let Ok((projects, _, agents, _)) = self.store.load_tree() else {
+            return false;
+        };
+        !projects.is_empty() && !self.checkin_accounts(&agents).is_empty()
     }
 
     /// The Claude accounts it may run on, in the order it tries them.
-    fn checkin_accounts(&self) -> Vec<HarnessDescriptor> {
-        account_order(
-            &crate::registry::harness_registry(),
-            self.checkin_settings().account.as_deref(),
-        )
+    fn checkin_accounts(&self, agents: &[Agent]) -> Vec<HarnessDescriptor> {
+        account_order(&crate::registry::harness_registry(), agents)
     }
 
     /// The check-in agent: the unarchived session tagged `checkin`.
@@ -508,19 +524,18 @@ impl Daemon {
         }
     }
 
-    /// A new check-in agent opening on `first`: in the configured
-    /// project's main checkout, on the first account not known to be at
-    /// its limit.
+    /// A new check-in agent opening on `first`: in the main checkout of
+    /// the project you worked in last, on the least busy account not
+    /// known to be at its limit.
     async fn create_checkin(self: &Arc<Self>, first: &str) -> Result<EntityId> {
-        let settings = self.checkin_settings();
         let (projects, worktrees, agents, _) = self.store.load_tree()?;
-        let project = pick_project(&projects, settings.project.as_deref())
+        let project = pick_project(&projects, &worktrees, &agents)
             .context("no project to run the check-in agent in — add one in orion")?;
         let worktree = worktrees
             .iter()
             .find(|w| w.project_id == project.id && w.is_main)
             .context("the check-in agent's project has no main checkout")?;
-        let order = self.checkin_accounts();
+        let order = self.checkin_accounts(&agents);
         let account = {
             let state = self.checkin.state.lock().unwrap();
             next_account(
@@ -740,12 +755,12 @@ impl Daemon {
             return;
         };
         let from = account_of(&agent);
-        let order = self.checkin_accounts();
         let agents = self
             .store
             .load_tree()
             .map(|(_, _, agents, _)| agents)
             .unwrap_or_default();
+        let order = self.checkin_accounts(&agents);
         let mut limited_now = accounts_at_limit(&agents);
         // Its own row is red on `from`; the others' tell about theirs.
         limited_now.remove(&from);
@@ -880,7 +895,12 @@ impl Daemon {
         // (the move carries the held turn); else its own, which may have
         // reset.
         let here = account_of(&agent);
-        if self.checkin_accounts().iter().any(|e| e.id != here) {
+        let agents = self
+            .store
+            .load_tree()
+            .map(|(_, _, agents, _)| agents)
+            .unwrap_or_default();
+        if self.checkin_accounts(&agents).iter().any(|e| e.id != here) {
             self.checkin_move_off_limit(&session, &agent.id).await;
             return;
         }
@@ -1014,16 +1034,12 @@ async fn post_reply(session: &Arc<Session>, turn: &Turn, said: &str) {
 
 /// `--allowedTools` and orion's check-in prompt for the check-in agent's
 /// Claude launch: the flag pair, and the system prompt with its
-/// instructions (and `checkin.extra`) after `system`.
+/// instructions after `system`.
 pub fn launch_extras(system: Option<String>) -> (Vec<String>, String) {
-    let extra = crate::config::Config::cached().checkin.extra.clone();
-    let mut prompt = match system {
+    let prompt = match system {
         Some(system) => format!("{system}\n\n{CHECKIN_PROMPT}"),
         None => CHECKIN_PROMPT.to_string(),
     };
-    if !extra.trim().is_empty() {
-        prompt.push_str(&format!("\n\n{}", extra.trim()));
-    }
     (
         vec!["--allowedTools".to_string(), ALLOWED_TOOLS.join(",")],
         prompt,
@@ -1092,23 +1108,46 @@ mod tests {
     }
 
     #[test]
-    fn accounts_are_tried_from_the_set_one_then_the_default_then_the_rest() {
-        let order: Vec<String> = account_order(&accounts(), Some("personal"))
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(order[0], "personal");
-        assert_eq!(order[1], "claude");
-        assert!(order.contains(&"work".to_string()));
-        assert!(
-            !order.contains(&"codex".to_string()),
-            "only Claude accounts"
+    fn accounts_are_tried_least_busy_first_the_default_among_equals() {
+        let ids = |agents: &[Agent]| -> Vec<String> {
+            account_order(&accounts(), agents)
+                .into_iter()
+                .map(|e| e.id)
+                .collect()
+        };
+        let idle = ids(&[]);
+        assert_eq!(idle[0], "claude");
+        assert!(idle.contains(&"work".to_string()) && idle.contains(&"personal".to_string()));
+        assert!(!idle.contains(&"codex".to_string()), "only Claude accounts");
+        let busy = ids(&[
+            agent("a", None, AgentStatus::Running),
+            agent("b", Some("work"), AgentStatus::Finished),
+        ]);
+        assert_ne!(busy[0], "claude", "the default has a session at work");
+        assert_eq!(busy.last().map(String::as_str), Some("claude"));
+    }
+
+    #[test]
+    fn every_dm_is_for_it_and_a_name_in_front_is_taken_off() {
+        assert_eq!(
+            addressed("what's running?").as_deref(),
+            Some("what's running?")
         );
+        assert_eq!(
+            addressed("@orion what's running?").as_deref(),
+            Some("what's running?")
+        );
+        assert_eq!(
+            addressed("Orion, status please").as_deref(),
+            Some("status please")
+        );
+        assert_eq!(addressed("@orion"), None);
+        assert_eq!(addressed("   "), None);
     }
 
     #[test]
     fn the_next_account_skips_tried_remembered_and_limited_ones() {
-        let order = account_order(&accounts(), None);
+        let order = account_order(&accounts(), &[]);
         let now = Instant::now();
         let mut tried = HashSet::new();
         tried.insert("claude".to_string());
@@ -1151,17 +1190,39 @@ mod tests {
     }
 
     #[test]
-    fn the_project_is_the_named_one_else_the_first() {
+    fn the_project_is_the_one_worked_in_last_else_the_first() {
         let project = |id: &str, name: &str, order: i64| orion_core::Project {
             id: orion_core::ProjectId(id.into()),
             name: name.into(),
             repo_path: format!("/r/{name}").into(),
             sort_order: order,
         };
+        let worktree = |id: &str, project: &str| orion_core::Worktree {
+            id: orion_core::WorktreeId(id.into()),
+            project_id: orion_core::ProjectId(project.into()),
+            path: format!("/r/{id}").into(),
+            branch: "main".into(),
+            is_main: true,
+            sort_order: 0,
+        };
         let projects = vec![project("b", "web", 1), project("a", "api", 0)];
-        assert_eq!(pick_project(&projects, None).unwrap().name, "api");
-        assert_eq!(pick_project(&projects, Some("WE")).unwrap().name, "web");
-        assert_eq!(pick_project(&projects, Some("nope")).unwrap().name, "api");
+        let worktrees = vec![worktree("wa", "a"), worktree("wb", "b")];
+        assert_eq!(
+            pick_project(&projects, &worktrees, &[]).unwrap().name,
+            "api"
+        );
+        let mut old = agent("old", None, AgentStatus::Finished);
+        old.worktree_id = orion_core::WorktreeId("wa".into());
+        old.status_changed_at = 1;
+        let mut new = agent("new", None, AgentStatus::Running);
+        new.worktree_id = orion_core::WorktreeId("wb".into());
+        new.status_changed_at = 2;
+        assert_eq!(
+            pick_project(&projects, &worktrees, &[old, new])
+                .unwrap()
+                .name,
+            "web"
+        );
     }
 
     #[test]

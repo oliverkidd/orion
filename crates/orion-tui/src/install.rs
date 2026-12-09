@@ -117,6 +117,7 @@ pub fn installed(program: &str) -> bool {
     }
     crate::config::program_installed(program)
         || (program == GHOSTTY && !cfg!(test) && crate::event_loop::ghostty_app().is_some())
+        || (program == TAILSCALE && crate::remote_access::cli().is_some())
 }
 
 /// `brew install [--cask] <name>` with Homebrew at `brew`, else `link`
@@ -206,6 +207,21 @@ pub fn ghostty_plan(brew: Option<&Path>) -> Plan {
     brew_plan(GHOSTTY, "ghostty", true, GHOSTTY_LINK, brew)
 }
 
+/// Tailscale, for REMOTE ACCESS (`remote_access`): its app's cask, which
+/// puts `tailscale` on PATH too, else its download page.
+pub fn tailscale_plan(brew: Option<&Path>) -> Plan {
+    brew_plan(
+        TAILSCALE,
+        "tailscale-app",
+        true,
+        "https://tailscale.com/download/mac",
+        brew,
+    )
+}
+
+/// The program [`tailscale_plan`] installs.
+pub const TAILSCALE: &str = "tailscale";
+
 /// How the browser **Open links in** stores as `name` gets onto a Mac:
 /// its cask. None for one that's installed, or that orion doesn't know.
 pub fn browser_plan(name: &str, brew: Option<&Path>) -> Option<Plan> {
@@ -216,7 +232,7 @@ pub fn browser_plan(name: &str, brew: Option<&Path>) -> Option<Plan> {
 /// Whether `program` is an app rather than a CLI: missing after its
 /// install means the install failed, not that PATH is stale.
 fn is_app(program: &str) -> bool {
-    program == GHOSTTY || crate::open_url::installed(program).is_some()
+    program == GHOSTTY || program == TAILSCALE || crate::open_url::installed(program).is_some()
 }
 
 /// The agent CLIs orion can install, by the program a harness runs: each
@@ -374,6 +390,10 @@ impl Tools {
 
     pub fn ghostty_plan(&self) -> Plan {
         ghostty_plan(self.brew.as_deref())
+    }
+
+    pub fn tailscale_plan(&self) -> Plan {
+        tailscale_plan(self.brew.as_deref())
     }
 
     pub fn browser_plan(&self, name: &str) -> Option<Plan> {

@@ -46,9 +46,6 @@ pub struct Config {
     /// AWAY AND PHONE (`away`, the TUI's Connections tab): when you count
     /// as away, and what the phone bridge sends then.
     pub away: orion_core::away::AwaySettings,
-    /// The CHECK-IN AGENT (`checkin`, the TUI's Connections tab): whether
-    /// plain DMs reach it, and where it runs.
-    pub checkin: orion_core::checkin::CheckInSettings,
     /// STACKS (`stacks`): what the daemon does about dev stacks left up.
     pub stacks: StackSettings,
 }
@@ -94,7 +91,6 @@ impl Default for Config {
             quick_prompt_kind: AgentKind::Claude.as_str().into(),
             claude_enabled: false,
             away: Default::default(),
-            checkin: Default::default(),
             stacks: Default::default(),
         }
     }

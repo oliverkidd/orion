@@ -4510,6 +4510,9 @@ pub struct App {
     /// (`claude_accounts::request_refresh`). None in a unit test, which
     /// reads inline.
     pub accounts_tx: Option<tokio::sync::mpsc::UnboundedSender<(crate::fetch::Ticket<()>, bool)>>,
+    /// Told when a REMOTE ACCESS reading lands off the loop, so its row
+    /// redraws (`remote_access::current`). None in a unit test.
+    pub remote_wake: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     /// The accounts read running off the loop, at most one: a forced read
     /// asked while one runs is owed, and starts once it lands.
     pub accounts_reads: crate::fetch::Flights<()>,
@@ -4954,6 +4957,7 @@ impl App {
             editor_tx: None,
             editor_generation: 0,
             accounts_tx: None,
+            remote_wake: None,
             accounts_reads: Default::default(),
             accounts_polled: None,
             usage: crate::usage::Usage::default(),

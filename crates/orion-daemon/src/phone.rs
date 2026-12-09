@@ -1665,9 +1665,9 @@ impl Daemon {
     /// session it is to and updates its message to say what went in.
     ///
     /// `typed` is the `ts` of a message you typed in the DM (None for a
-    /// button or a modal): with the CHECK-IN AGENT on, a plain DM goes to
-    /// it, and so do words typed in a thread it answers or under a
-    /// session's message (`checkin`).
+    /// button or a modal): a plain DM goes to the CHECK-IN AGENT (`checkin`,
+    /// but under `NO_CHECKIN`), and so do words typed in a thread it answers or under a
+    /// session's message.
     pub(crate) async fn phone_reply(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -1680,17 +1680,15 @@ impl Daemon {
                 api.post(&dm, &text, None, thread.as_deref()).map(drop)
             })
         };
-        let checkin = crate::config::Config::cached().checkin.clone();
-        let words = match (&route.reply, &typed, checkin.enabled) {
-            (Reply::Words(words), Some(own), true) => Some((words.clone(), own.clone())),
+        let words = match (&route.reply, &typed) {
+            (Reply::Words(words), Some(own)) if self.checkin_listening() => {
+                Some((words.clone(), own.clone()))
+            }
             _ => None,
         };
         if let (Target::Dm, Some((words, own))) = (&route.target, &words) {
             let resend = words.trim().eq_ignore_ascii_case(WAITING_WORD);
-            if let (false, Some(addressed)) = (
-                resend,
-                orion_core::checkin::addressed(words, checkin.trigger),
-            ) {
+            if let (false, Some(addressed)) = (resend, crate::checkin::addressed(words)) {
                 self.checkin_dm(session, &addressed, own).await;
                 return;
             }
@@ -1720,7 +1718,7 @@ impl Daemon {
             .await;
             return;
         };
-        // Words under a session's message, with the check-in agent on:
+        // Words under a session's message go to the check-in agent:
         // it acts on them, and the session's next reply comes back here.
         // Not its own waits: those are answered as any session's are.
         if let Some((words, _)) = &words {

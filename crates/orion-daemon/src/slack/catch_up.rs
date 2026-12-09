@@ -185,7 +185,7 @@ pub async fn catch_up(daemon: Arc<Daemon>, session: Arc<Session>, from_ms: i64) 
         conversations = channels.len(),
         "slack: caught up on the gap"
     );
-    if crate::config::Config::cached().checkin.enabled {
+    if daemon.checkin_listening() {
         checkin_dms(&daemon, &session, &oldest).await;
     }
 }
@@ -212,7 +212,6 @@ async fn checkin_dms(daemon: &Arc<Daemon>, session: &Arc<Session>, oldest: &str)
     else {
         return;
     };
-    let trigger = crate::config::Config::cached().checkin.trigger;
     let since = orion_core::clock::now_ms() as f64 / 1000.0 - CHECKIN_DMS_WITHIN_SECS;
     let mut missed: Vec<Value> = messages(&reply, &session.dm, "im")
         .into_iter()
@@ -225,7 +224,7 @@ async fn checkin_dms(daemon: &Arc<Daemon>, session: &Arc<Session>, oldest: &str)
                 && ts_of(event) >= since
                 && event["text"].as_str().is_some_and(|text| {
                     !text.trim().eq_ignore_ascii_case(crate::phone::WAITING_WORD)
-                        && orion_core::checkin::addressed(text, trigger).is_some()
+                        && crate::checkin::addressed(text).is_some()
                 })
                 && matches!(daemon.store.checkin_thread(ts), Ok(None))
         })

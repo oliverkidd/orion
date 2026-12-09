@@ -75,6 +75,7 @@ impl TestEnv {
             .env("SHELL", shell)
             .env(env::WORKTREE_SYNC_MS, "100") // fast external-worktree pickup
             .env(env::SLACK_TOKENS, "off") // never the machine's real Slack; a test's own wins below
+            .env(env::NO_CHECKIN, "1") // the phone answers directly; a test can remove it below
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         match agent_cmd {
@@ -82,7 +83,10 @@ impl TestEnv {
             None => cmd.env_remove(env::AGENT_CMD),
         };
         for (k, v) in envs {
-            cmd.env(k, v);
+            match *v {
+                UNSET => cmd.env_remove(k),
+                v => cmd.env(k, v),
+            };
         }
         DaemonProc(cmd.spawn().unwrap())
     }
@@ -4991,6 +4995,88 @@ struct FakeSlack {
 }
 
 const FAKE_TOKENS: &str = "xapp-fake,xoxb-fake,xoxp-fake";
+/// An env value `spawn_daemon_in` takes as "remove this variable".
+const UNSET: &str = "\0unset";
+
+/// With Slack connected, a plain DM goes to the CHECK-IN AGENT: `⏳ On
+/// it…` in its thread at once, and a session named `check-in` (tagged
+/// `checkin`) started on it in the project's main checkout. `waiting`
+/// alone still re-sends what waits.
+#[tokio::test]
+async fn a_dm_reaches_the_check_in_agent() {
+    let slack = FakeSlack::start().await;
+    let env = TestEnv::new();
+    let repo = env.make_repo();
+    env.write_config(r#"{"away": {"quiet": null}}"#);
+    let script = env.tmp.path().join("agent.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+    make_executable(&script);
+    let _daemon = env.spawn_daemon_with(
+        script.to_str().unwrap(),
+        &[
+            (env::SLACK_API_URL, &slack.base_url),
+            (env::SLACK_TOKENS, FAKE_TOKENS),
+            (env::AWAY_POLL_MS, "0"),
+            (env::NO_CHECKIN, UNSET),
+        ],
+    );
+    let mut c = connect(&env.sock()).await;
+    handshake(&mut c).await;
+    let worktree = add_project_get_main_worktree(&mut c, &repo).await;
+    tokio::time::timeout(SLOW_TIMEOUT, slack.connected.notified())
+        .await
+        .expect("the daemon never opened Socket Mode");
+    let dm = |envelope: &str, text: &str, ts: &str| {
+        serde_json::json!({
+            "envelope_id": envelope,
+            "type": "events_api",
+            "payload": {"type": "event_callback", "event_id": envelope, "event": {
+                "type": "message", "channel": "DPHONE", "channel_type": "im",
+                "user": "UME", "text": text, "ts": ts,
+            }}
+        })
+    };
+
+    slack.send(dm("env-0", "waiting", "1990.000100"));
+    slack
+        .wait_for("nothing is waiting", |calls| {
+            calls
+                .iter()
+                .any(|(_, b)| b["text"] == "Nothing is waiting for you.")
+        })
+        .await;
+
+    slack.send(dm("env-1", "@orion what's running?", "1991.000100"));
+    slack
+        .wait_for("the placeholder in the DM's thread", |calls| {
+            calls.iter().any(|(m, b)| {
+                m == "chat.postMessage"
+                    && b["thread_ts"] == "1991.000100"
+                    && b["text"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("⏳ On it"))
+            })
+        })
+        .await;
+    let events = read_events_until(&mut c, SLOW_TIMEOUT, |evs| {
+        evs.iter().any(|e| {
+            matches!(e, ServerEvent::EntityUpserted { entity: Entity::Agent(a) }
+                if a.name == "check-in")
+        })
+    })
+    .await;
+    let agent = events
+        .iter()
+        .find_map(|e| match e {
+            ServerEvent::EntityUpserted {
+                entity: Entity::Agent(a),
+            } if a.name == "check-in" => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(agent.automation.as_deref(), Some("checkin"));
+    assert_eq!(agent.worktree_id, worktree.id);
+}
 
 impl FakeSlack {
     async fn start() -> FakeSlack {
