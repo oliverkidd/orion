@@ -1,0 +1,74 @@
+ARCHITECTURE.md
+  s_2a5891d22f886f::t_1aa780e2fe6255 80-82
+crates/orion-tui/src/config.rs
+  s_2a5891d22f886f::t_d1c4e3285bcb4e 480-481,799-803
+  s_2a5891d22f886f::t_fee9afd90c2a46 5613-5614,5617,5634
+  s_2a5891d22f886f::t_d5d137b2efc56b 804
+crates/orion-tui/src/lib.rs
+  s_2a5891d22f886f::t_d1c4e3285bcb4e 95
+crates/orion-daemon/src/checkin.rs
+  s_2a5891d22f886f::t_e1d53c2c7616c2 309-321,325-326,538,763,898-903
+  s_2a5891d22f886f::t_897e675b2bdeea 7-8,194-211,214,224-225,264-266,269-270,272-296,527-529,532,1037,1039,1111-1131,1144-1145,1150,1193,1200-1207,1209,1214-1220,1224-1225
+  s_2a5891d22f886f::t_fee9afd90c2a46 215-222,1132-1142,1210-1213,1221-1223
+crates/orion/tests/e2e_pty.rs
+  s_2a5891d22f886f::t_fee9afd90c2a46 5055-5057
+  s_2a5891d22f886f::t_2189e5168c31c7 5014
+  s_2a5891d22f886f::t_48fa1d922841ab 78,86-89
+  s_2a5891d22f886f::t_b25a82f5c73d25 4998-5013,5015-5054,5058-5079
+crates/orion-tui/src/install.rs
+  s_2a5891d22f886f::t_d1c4e3285bcb4e 120,210-224,235,395-396
+  s_2a5891d22f886f::t_13f72d0d2f0c34 397-398
+docs/commands.md
+  s_2a5891d22f886f::t_1aa780e2fe6255 191-197
+docs/sessions.md
+  s_2a5891d22f886f::t_1aa780e2fe6255 346-347,362-363,365-369
+crates/orion-tui/src/event_loop.rs
+  s_2a5891d22f886f::t_4a0546974efe3f 426-428,722-724,5578-5581
+  s_2a5891d22f886f::t_d1c4e3285bcb4e 5577,5582-5583,8781-8786
+crates/orion-tui/src/open_url.rs
+  s_2a5891d22f886f::t_fee9afd90c2a46 262-277
+crates/orion-daemon/src/phone.rs
+  s_2a5891d22f886f::t_476363904f08e2 1683-1686
+  s_2a5891d22f886f::t_2c8744a39b33ef 1691
+  s_2a5891d22f886f::t_1848c3059e4a27 1668-1670,1721
+crates/orion-daemon/src/slack/catch_up.rs
+  s_2a5891d22f886f::t_e1d53c2c7616c2 188
+  s_2a5891d22f886f::t_2c8744a39b33ef 227
+docs/configuration.md
+  s_2a5891d22f886f::t_1aa780e2fe6255 150-152,158-167
+  s_2a5891d22f886f::t_37592dbf5fb373 131,133
+  s_2a5891d22f886f::t_b75b0415b2edf8 708
+  s_2a5891d22f886f::t_de1e19aecb1c61 168
+crates/orion-core/src/env.rs
+  s_2a5891d22f886f::t_2c8744a39b33ef 17-21
+crates/orion-tui/src/remote_access.rs
+  s_2a5891d22f886f::t_f1173151d28dd2 19,137,139-143,145-149,151-154,158-186,202,210,231,272-273,322-328
+  s_2a5891d22f886f::t_0cfcaa80860ded 394-417,419-432
+  s_2a5891d22f886f::t_31c51ee643c475 418
+  s_2a5891d22f886f::t_1d8c8f3c2c9a63 155-156,187-196
+  s_2a5891d22f886f::t_fee9afd90c2a46 126-130,254,290-299,369-372
+  s_2a5891d22f886f::t_ec4765c614dcf4 1-18,20-125,131-136,138,144,150,157,197-201,203-209,211-230,232-253,255-271,274-289,300-321,329-368,373-393,433-450
+crates/orion-tui/src/ui.rs
+  s_2a5891d22f886f::t_d1c4e3285bcb4e 1962-1967,1970-1971
+  s_2a5891d22f886f::t_4a0546974efe3f 1968-1969
+crates/orion-tui/src/app.rs
+  s_2a5891d22f886f::t_f1173151d28dd2 4513-4515,4960
+docs/how-it-works.md
+  s_2a5891d22f886f::t_1aa780e2fe6255 363-365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6687bfd71e2594c61ac319ba3d6948081c1e3fb5",
+  "prompts": {},
+  "sessions": {
+    "s_2a5891d22f886f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3ed81fac-49b1-48dc-b3d4-04e1a7d4813e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
