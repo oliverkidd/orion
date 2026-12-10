@@ -1,0 +1,37 @@
+docs/configuration.md
+  s_c86e92e0ebec06::t_366eb2baa0931e 48
+crates/orion-tui/src/event_loop/dictation_input.rs
+  s_c86e92e0ebec06::t_24d9e59a79f5a5 150-157
+crates/orion-tui/listen/orion-listen.swift
+  s_c86e92e0ebec06::t_5a4f35b8207090 196
+  s_c86e92e0ebec06::t_e158a1a5e9bd5d 7-8,10,14-15,25-31,35,37,70-71,82-83,143-195,197-226,327,445,491-495
+crates/orion-tui/src/config.rs
+  s_c86e92e0ebec06::t_24d9e59a79f5a5 382-383,682-687,1221-1227,1556,3056-3059,5419
+  s_c86e92e0ebec06::t_5d0a33c17b2192 2874
+  s_c86e92e0ebec06::t_247f5e3a746609 5776-5801
+crates/orion-tui/src/event_loop.rs
+  s_c86e92e0ebec06::t_24d9e59a79f5a5 9043
+crates/orion-tui/src/app.rs
+  s_c86e92e0ebec06::t_24d9e59a79f5a5 4100-4101,4865
+crates/orion-tui/src/dictation.rs
+  s_c86e92e0ebec06::t_4db5e65f0c6bb8 410-414
+  s_c86e92e0ebec06::t_24d9e59a79f5a5 325,369-372,381-409,415-421
+  s_c86e92e0ebec06::t_5d0a33c17b2192 331,373-380
+  s_c86e92e0ebec06::t_aec049476d64b9 422
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c55da3659f1ceb10c20b2d7cfc1dc6eb56e140cc",
+  "prompts": {},
+  "sessions": {
+    "s_c86e92e0ebec06": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9e9f3f31-3e6f-42c4-926c-9c0933b64917",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
