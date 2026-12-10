@@ -4,11 +4,15 @@
 // binary into orion; the TUI writes it out once and runs one per
 // dictation (src/dictation.rs). Audio never leaves the Mac.
 //
-//   orion-listen [--engine auto|analyzer|basic] [--words a,b] [--locale id] [--file x.wav]
+//   orion-listen [--engine auto|analyzer|basic] [--mic auto|built-in|system|<name>]
+//                [--words a,b] [--locale id] [--file x.wav]
 //   orion-listen --probe
+//   orion-listen --mics
 //
 // stdout: one JSON object per line, `ev` naming it —
 //   {"ev":"engine","name":"analyzer"|"basic"}
+//   {"ev":"mic","name":"MacBook Pro Microphone"}  the input it listens to
+//   {"ev":"mics","names":["…"]}             --mics: every input this Mac has
 //   {"ev":"download","progress":0.42}      the language's model, first use only
 //   {"ev":"listening"}
 //   {"ev":"level","v":0.31}                  the mic, 0…1, about 15 a second
@@ -18,10 +22,19 @@
 // stdin: a `stop` line, or EOF, finishes: the mic closes, what was heard
 // settles, `done` follows. orion kills the process to throw it away.
 //
+// The microphone (`--mic`): `auto`, the default, is the Mac's own input
+// unless that is a Bluetooth headset (paired headphones take the default
+// input over, and their call-quality mic is the one that can't hear
+// you), when it is the built-in mic instead; `built-in` always the
+// built-in one; `system` whatever macOS has; a name, that device, or
+// `auto` while it isn't connected.
+//
 // The engines, best first: SpeechAnalyzer (macOS 26), then the older
 // on-device SFSpeechRecognizer (macOS 13+). Neither ever uses a server.
 
+import AudioToolbox
 import AVFoundation
+import CoreAudio
 import Foundation
 import Speech
 
@@ -54,6 +67,8 @@ struct Options: Sendable {
     var words: [String] = []
     var file: String? = nil
     var probe = false
+    var mics = false
+    var mic = "auto"
 
     static let given: Options = {
         var o = Options()
@@ -64,6 +79,8 @@ struct Options: Sendable {
             case "--locale": o.locale = args.next().map { Locale(identifier: $0) } ?? o.locale
             case "--file": o.file = args.next()
             case "--probe": o.probe = true
+            case "--mics": o.mics = true
+            case "--mic": o.mic = args.next() ?? o.mic
             case "--words":
                 o.words = (args.next() ?? "").split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -122,6 +139,90 @@ final class Meter: @unchecked Sendable {
 }
 
 let meter = Meter()
+
+// MARK: microphone
+
+func systemObject() -> AudioObjectID { AudioObjectID(kAudioObjectSystemObject) }
+
+func address(_ selector: AudioObjectPropertySelector,
+             _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+}
+
+func uint32Property(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+    var where_ = address(selector)
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(object, &where_, 0, nil, &size, &value) == noErr else { return nil }
+    return value
+}
+
+/// Every audio device that can record.
+func inputDevices() -> [AudioDeviceID] {
+    var where_ = address(kAudioHardwarePropertyDevices)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(systemObject(), &where_, 0, nil, &size) == noErr else { return [] }
+    var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(systemObject(), &where_, 0, nil, &size, &ids) == noErr else { return [] }
+    return ids.filter { id in
+        var streams = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
+        var bytes: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &bytes) == noErr && bytes > 0
+    }
+}
+
+func deviceName(_ id: AudioDeviceID) -> String {
+    var where_ = address(kAudioObjectPropertyName)
+    var name: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(id, &where_, 0, nil, &size, &name) == noErr, let name else { return "" }
+    return name.takeRetainedValue() as String
+}
+
+func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+    uint32Property(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
+}
+
+func isBluetooth(_ id: AudioDeviceID) -> Bool {
+    let transport = uint32Property(id, kAudioDevicePropertyTransportType)
+    return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+}
+
+/// The device `--mic` names, or nil for macOS's own default input.
+func chosenMic(_ choice: String) -> AudioDeviceID? {
+    let devices = inputDevices()
+    let builtIn = devices.first(where: isBuiltIn)
+    let system = uint32Property(systemObject(), kAudioHardwarePropertyDefaultInputDevice)
+        .flatMap { $0 == kAudioObjectUnknown ? nil : AudioDeviceID($0) }
+    switch choice.lowercased() {
+    case "system": return nil
+    case "built-in": return builtIn
+    case "auto", "": break
+    default:
+        if let named = devices.first(where: { deviceName($0).caseInsensitiveCompare(choice) == .orderedSame }) {
+            return named
+        }
+    }
+    if let system, isBluetooth(system), let builtIn { return builtIn }
+    return nil
+}
+
+/// Point the engine's input at `--mic`'s device, before anything reads
+/// its format; then say which device it listens to.
+func pickMic(_ input: AVAudioInputNode) {
+    if var device = chosenMic(Options.given.mic), let unit = input.audioUnit {
+        let status = AudioUnitSetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+            &device, UInt32(MemoryLayout<AudioDeviceID>.size))
+        if status == noErr {
+            emit(["ev": "mic", "name": deviceName(device)])
+            return
+        }
+    }
+    if let system = uint32Property(systemObject(), kAudioHardwarePropertyDefaultInputDevice) {
+        emit(["ev": "mic", "name": deviceName(AudioDeviceID(system))])
+    }
+}
 
 /// Waits for `stop` (or EOF) on stdin, then runs `onStop` once.
 func watchStdin(_ onStop: @escaping @Sendable () -> Void) {
@@ -223,6 +324,7 @@ func runAnalyzer(_ loc: Locale) async {
     let stream = AsyncStream<AnalyzerInput> { feed = $0 }
     let audio = AVAudioEngine()
     let input = audio.inputNode
+    pickMic(input)
     let micFormat = input.outputFormat(forBus: 0)
     guard micFormat.sampleRate > 0, let converter = AVAudioConverter(from: micFormat, to: format) else {
         fail("failed", "no microphone to listen to")
@@ -340,6 +442,7 @@ func runBasic() async {
 
     let audio = AVAudioEngine()
     let input = audio.inputNode
+    pickMic(input)
     let micFormat = input.outputFormat(forBus: 0)
     guard micFormat.sampleRate > 0 else { fail("failed", "no microphone to listen to") }
     input.installTap(onBus: 0, bufferSize: 2048, format: micFormat) { buffer, _ in
@@ -382,6 +485,11 @@ if opts.probe {
         "microphone": AVCaptureDevice.authorizationStatus(for: .audio).rawValue,
         "speech": SFSpeechRecognizer.authorizationStatus().rawValue,
     ])
+    exit(0)
+}
+
+if opts.mics {
+    emit(["ev": "mics", "names": inputDevices().map(deviceName).filter { !$0.isEmpty }])
     exit(0)
 }
 

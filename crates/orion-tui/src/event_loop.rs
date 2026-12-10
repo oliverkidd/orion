@@ -9040,6 +9040,7 @@ fn apply_config(app: &mut App, cfg: &crate::config::Config) {
     app.spotify_enabled = cfg.spotify;
     app.dictation_enabled = cfg.dictation;
     app.dictation_words = cfg.dictation_words.clone();
+    app.dictation_mic = cfg.dictation_mic.clone();
     if !cfg.dictation {
         app.dictation = None;
     }

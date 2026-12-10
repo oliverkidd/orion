@@ -322,11 +322,13 @@ pub fn start(
     id: u64,
     target: Target,
     words: &[String],
+    mic: &str,
     tx: tokio::sync::mpsc::UnboundedSender<(u64, Heard)>,
     now: Instant,
 ) -> std::io::Result<Dictation> {
     let path = install()?;
     let mut cmd = Command::new(path);
+    cmd.arg("--mic").arg(mic_or_auto(mic));
     let words: Vec<&str> = words
         .iter()
         .map(|w| w.trim())
@@ -362,6 +364,60 @@ pub fn start(
     dictation.child = Some(child);
     dictation.stdin = stdin;
     Ok(dictation)
+}
+
+/// DICTATION's default **Microphone** (`Config::dictation_mic`): the
+/// Mac's default input, unless that is a Bluetooth headset — then the
+/// built-in mic.
+pub const MIC_AUTO: &str = "auto";
+
+/// A **Microphone** setting as the helper takes it: blank is auto.
+pub fn mic_or_auto(mic: &str) -> &str {
+    match mic.trim() {
+        "" => MIC_AUTO,
+        mic => mic,
+    }
+}
+
+/// The **Microphone** row's steps: the three standing choices, then every
+/// input this Mac has connected now, by name.
+pub fn mic_choices() -> Vec<String> {
+    let mut choices: Vec<String> = [MIC_AUTO, "built-in", "system"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for name in mic_names() {
+        if !choices.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+            choices.push(name);
+        }
+    }
+    choices
+}
+
+/// The inputs connected now, as the helper's `--mics` names them; none
+/// where dictation doesn't run.
+fn mic_names() -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Mics {
+        names: Vec<String>,
+    }
+    if engine().is_none() {
+        return Vec::new();
+    }
+    let Ok(path) = install() else {
+        return Vec::new();
+    };
+    let Ok(out) = Command::new(path)
+        .arg("--mics")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| serde_json::from_str::<Mics>(line).ok())
+        .map_or_else(Vec::new, |m| m.names)
 }
 
 /// What the footer says for a helper's error.

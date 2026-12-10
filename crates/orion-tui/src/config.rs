@@ -379,6 +379,8 @@ pub enum SettingKind {
     FollowNewSession,
     /// DICTATION's mic on every box, and `⌘D` (`crate::dictation`).
     Dictation,
+    /// DICTATION's **Microphone** (`dictation_mic`): which input it hears.
+    DictationMic,
     OutsideEditor,
     /// **Stop idle stacks after**: how long a dev stack may sit idle before
     /// the DAEMON stops it (`stacks.idle_stop`, `orion_core::stack`).
@@ -675,6 +677,12 @@ pub const GENERAL_SETTINGS: &[SettingSpec] = &[
         kind: SettingKind::Dictation,
         label: "Dictation",
         hint: "A mic on every text box, and {dictate} to talk into it — on this Mac, nothing sent anywhere (words it should expect: `dictation_words` in config.json)",
+        group: "Dictation",
+    },
+    SettingSpec {
+        kind: SettingKind::DictationMic,
+        label: "Microphone",
+        hint: "What dictation hears: auto is the Mac's input unless that is Bluetooth headphones, then the built-in mic; built-in always that; system whatever macOS picked; ←/→ also steps through every mic connected now",
         group: "Dictation",
     },
 ];
@@ -1210,6 +1218,13 @@ pub struct Config {
     /// Words DICTATION should expect — project names, jargon, people — as
     /// the speech engine's contextual strings. Hand-edited: no Settings row.
     pub dictation_words: Vec<String>,
+    /// DICTATION's **Microphone**: `"auto"` (the default) listens to
+    /// macOS's default input unless that is a Bluetooth device — paired
+    /// headphones take the default over with a call-quality mic — when
+    /// it takes the built-in mic instead; `"built-in"` always the Mac's
+    /// own; `"system"` whatever macOS picked; anything else a device's
+    /// name, `auto` while it isn't connected (`listen/orion-listen.swift`).
+    pub dictation_mic: String,
     /// Leave draft pull requests out of the PROJECT OPEN PRS GROUP and the
     /// `/` PALETTE's pull-request rows, so browsing what's open shows only
     /// the rows asking for a reviewer. A view filter, not a fetch filter:
@@ -1538,6 +1553,7 @@ impl Default for Config {
             spotify: true,
             dictation: true,
             dictation_words: Vec::new(),
+            dictation_mic: crate::dictation::MIC_AUTO.into(),
             hide_draft_prs: false,
             diff_tree_view: true,
             pr_merge_method: None,
@@ -2855,6 +2871,7 @@ impl Config {
             SettingKind::Animations => on_off(self.animations).into(),
             SettingKind::Spotify => on_off(self.spotify).into(),
             SettingKind::Dictation => on_off(self.dictation).into(),
+            SettingKind::DictationMic => crate::dictation::mic_or_auto(&self.dictation_mic).into(),
             // A CLAUDE ACCOUNT — the default one too — reads as the name
             // it goes by, with its email.
             SettingKind::QuickPromptKind => match self.quick_prompt_harness() {
@@ -3035,6 +3052,10 @@ impl Config {
             }
             SettingKind::Dictation => {
                 self.dictation = !self.dictation;
+            }
+            SettingKind::DictationMic => {
+                self.dictation_mic =
+                    cycle_owned(&self.dictation_mic, &crate::dictation::mic_choices(), step);
             }
             SettingKind::QuickPromptKind => {
                 self.quick_prompt_kind =
@@ -5395,6 +5416,7 @@ mod tests {
                 ("Look", "Animations"),
                 ("Look", "Spotify in footer"),
                 ("Dictation", "Dictation"),
+                ("Dictation", "Microphone"),
             ]
         );
         let project: Vec<&str> = PROJECT_SETTINGS.iter().map(|s| s.label).collect();
@@ -5749,6 +5771,32 @@ mod tests {
         cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
         cfg.set_project_text(repo, SettingKind::About, "");
         assert!(cfg.projects.is_empty());
+    }
+
+    /// DICTATION's **Microphone** opens on auto — the built-in mic when
+    /// paired headphones took the default input — steps through its
+    /// standing choices, keeps a device named by hand, and a config from
+    /// before it reads as auto.
+    #[test]
+    fn dictation_mic_row_defaults_to_auto_and_steps() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.value_label(SettingKind::DictationMic), "auto");
+        cfg.cycle_kind(SettingKind::DictationMic, 1);
+        assert_eq!(cfg.dictation_mic, "built-in");
+        cfg.cycle_kind(SettingKind::DictationMic, 1);
+        assert_eq!(cfg.dictation_mic, "system");
+        cfg.cycle_kind(SettingKind::DictationMic, 1);
+        assert_eq!(cfg.dictation_mic, "auto");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"dictation_mic": "Studio Display Microphone"}"#).unwrap();
+        assert_eq!(
+            load_from(&path).value_label(SettingKind::DictationMic),
+            "Studio Display Microphone"
+        );
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(load_from(&path).dictation_mic, "auto");
     }
 
     /// **Stop idle stacks after** opens on 2h, steps its spans round, and

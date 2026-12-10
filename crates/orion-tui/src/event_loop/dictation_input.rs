@@ -147,7 +147,14 @@ fn start(app: &mut App, now: Instant) -> bool {
     };
     let id = app.dictation_next;
     app.dictation_next += 1;
-    match dictation::start(id, target, &app.dictation_words, tx, now) {
+    match dictation::start(
+        id,
+        target,
+        &app.dictation_words,
+        &app.dictation_mic,
+        tx,
+        now,
+    ) {
         Ok(d) => {
             app.dictation = Some(d);
             app.flash = None;

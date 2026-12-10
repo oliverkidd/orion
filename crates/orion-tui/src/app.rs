@@ -4097,6 +4097,8 @@ pub struct App {
     pub dictation_enabled: bool,
     /// `Config::dictation_words`, handed to each dictation.
     pub dictation_words: Vec<String>,
+    /// `Config::dictation_mic`, handed to each dictation.
+    pub dictation_mic: String,
     /// The engine this Mac runs, once known: the OS's guess
     /// (`dictation::engine`), then what a dictation reported.
     pub dictation_engine: Option<crate::dictation::Engine>,
@@ -4860,6 +4862,7 @@ impl App {
             dictation_chip: None,
             dictation_enabled: true,
             dictation_words: Vec::new(),
+            dictation_mic: crate::dictation::MIC_AUTO.into(),
             dictation_engine: crate::dictation::engine(),
             dictation_blocked: false,
             dictation_tx: None,

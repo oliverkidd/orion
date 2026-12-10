@@ -45,6 +45,7 @@ The DAEMON reads `harnesses`, `claude_accounts`, `quick_prompt_kind`,
 | `animations` | `true` | Look → **Animations** | The unread shimmer, the one-shot sweep, the working spinner and the splash's motion. Off means fewer repaints. |
 | `spotify` | `true` | Look → **Spotify in footer** | What Spotify is playing, with ⏮ ⏸ ⏭ buttons, in the footer. macOS only; the first ask raises macOS's Automation prompt. Off stops the polling. |
 | `dictation` | `true` | Dictation → **Dictation** | The mic on every text box and `⌘D` to talk into it ([keys](keys.md#typed-fields)). On-device on macOS 13 and later; the first use asks macOS for the microphone. |
+| `dictation_mic` | `"auto"` | Dictation → **Microphone** | Which input dictation hears. `auto` takes macOS's default input unless that is a Bluetooth device (paired headphones take the default over with a call-quality mic), then the Mac's built-in mic; `built-in` always the built-in mic; `system` whatever macOS picked; or a device's name, as ←/→ lists the ones connected (`auto` while it isn't). |
 | `dictation_words` | `[]` | — | Words dictation should expect — project names, jargon, people (`["orion", "worktree", "Claude Code"]`). Hand-edited. |
 
 Sounds are played with `afplay` and fall back to the terminal bell over ssh. Desktop
