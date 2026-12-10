@@ -32,7 +32,6 @@
 // The engines, best first: SpeechAnalyzer (macOS 26), then the older
 // on-device SFSpeechRecognizer (macOS 13+). Neither ever uses a server.
 
-import AudioToolbox
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -171,13 +170,15 @@ func inputDevices() -> [AudioDeviceID] {
     }
 }
 
-func deviceName(_ id: AudioDeviceID) -> String {
-    var where_ = address(kAudioObjectPropertyName)
-    var name: Unmanaged<CFString>?
+func stringProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String {
+    var where_ = address(selector)
+    var value: Unmanaged<CFString>?
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-    guard AudioObjectGetPropertyData(id, &where_, 0, nil, &size, &name) == noErr, let name else { return "" }
-    return name.takeRetainedValue() as String
+    guard AudioObjectGetPropertyData(object, &where_, 0, nil, &size, &value) == noErr, let value else { return "" }
+    return value.takeRetainedValue() as String
 }
+
+func deviceName(_ id: AudioDeviceID) -> String { stringProperty(id, kAudioObjectPropertyName) }
 
 func isBuiltIn(_ id: AudioDeviceID) -> Bool {
     uint32Property(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
@@ -207,20 +208,96 @@ func chosenMic(_ choice: String) -> AudioDeviceID? {
     return nil
 }
 
-/// Point the engine's input at `--mic`'s device, before anything reads
-/// its format; then say which device it listens to.
-func pickMic(_ input: AVAudioInputNode) {
-    if var device = chosenMic(Options.given.mic), let unit = input.audioUnit {
-        let status = AudioUnitSetProperty(
-            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-            &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-        if status == noErr {
-            emit(["ev": "mic", "name": deviceName(device)])
-            return
+/// `--mic`'s microphone, heard through a capture session, which opens
+/// that one device and nothing else. Not AVAudioEngine: its input is
+/// built on macOS's default input and output together, so with Bluetooth
+/// headphones it opens their mic as it starts — dropping them to call
+/// quality, the echoey sound in your ears — and pointed at the built-in
+/// mic instead it hangs for good waiting for a format.
+///
+/// Buffers reach `onBuffer` one at a time, mono 32-bit float, at the
+/// device's own rate, on one serial queue.
+final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "orion-listen.mic")
+    private let onBuffer: (AVAudioPCMBuffer) -> Void
+
+    init(_ onBuffer: @escaping (AVAudioPCMBuffer) -> Void) {
+        self.onBuffer = onBuffer
+        super.init()
+        let chosen = chosenMic(Options.given.mic)
+            .flatMap { AVCaptureDevice(uniqueID: stringProperty($0, kAudioDevicePropertyDeviceUID)) }
+        guard let device = chosen ?? AVCaptureDevice.default(for: .audio),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            fail("failed", "no microphone to listen to")
         }
+        session.addInput(input)
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: true,
+            AVNumberOfChannelsKey: 1,
+        ]
+        output.setSampleBufferDelegate(self, queue: queue)
+        guard session.canAddOutput(output) else { fail("failed", "no microphone to listen to") }
+        session.addOutput(output)
+        emit(["ev": "mic", "name": device.localizedName])
     }
-    if let system = uint32Property(systemObject(), kAudioHardwarePropertyDefaultInputDevice) {
-        emit(["ev": "mic", "name": deviceName(AudioDeviceID(system))])
+
+    func start() {
+        session.startRunning()
+        guard session.isRunning else { fail("failed", "the microphone wouldn't start") }
+    }
+
+    /// Closes the mic; no buffer reaches `onBuffer` after it returns.
+    func stop() {
+        session.stopRunning()
+        queue.sync {}
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let description = CMSampleBufferGetFormatDescription(sample) else { return }
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sample))
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+        buffer.frameLength = frames
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sample, at: 0, frameCount: Int32(frames), into: buffer.mutableAudioBufferList) == noErr else { return }
+        onBuffer(buffer)
+    }
+}
+
+/// Turns the mic's buffers into `format`, the one a speech engine takes.
+/// Used from the mic's one queue only.
+final class Resampler {
+    let format: AVAudioFormat
+    private var converter: AVAudioConverter?
+
+    init(to format: AVAudioFormat) { self.format = format }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        if converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: format)
+        }
+        guard let converter else { return nil }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var handed = false
+        var error: NSError?
+        converter.convert(to: out, error: &error) { _, status in
+            if handed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            handed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return error == nil && out.frameLength > 0 ? out : nil
     }
 }
 
@@ -322,46 +399,20 @@ func runAnalyzer(_ loc: Locale) async {
 
     var feed: AsyncStream<AnalyzerInput>.Continuation!
     let stream = AsyncStream<AnalyzerInput> { feed = $0 }
-    let audio = AVAudioEngine()
-    let input = audio.inputNode
-    pickMic(input)
-    let micFormat = input.outputFormat(forBus: 0)
-    guard micFormat.sampleRate > 0, let converter = AVAudioConverter(from: micFormat, to: format) else {
-        fail("failed", "no microphone to listen to")
-    }
     let sink = feed!
-    input.installTap(onBus: 0, bufferSize: 2048, format: micFormat) { buffer, _ in
+    let resample = Resampler(to: format)
+    let mic = Mic { buffer in
         meter.feed(buffer)
-        let ratio = format.sampleRate / micFormat.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
-        var handed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if handed {
-                status.pointee = .noDataNow
-                return nil
-            }
-            handed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        if error == nil, out.frameLength > 0 {
-            sink.yield(AnalyzerInput(buffer: out))
-        }
+        if let out = resample.convert(buffer) { sink.yield(AnalyzerInput(buffer: out)) }
     }
-    audio.prepare()
-    do { try audio.start() } catch {
-        fail("failed", "the microphone wouldn't start: \(error.localizedDescription)")
-    }
+    mic.start()
     do { try await analyzer.start(inputSequence: stream) } catch {
         fail("failed", "the speech model wouldn't listen: \(error.localizedDescription)")
     }
     emit(["ev": "listening"])
 
     watchStdin {
-        audio.stop()
-        input.removeTap(onBus: 0)
+        mic.stop()
         sink.finish()
         Task {
             try? await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -440,24 +491,18 @@ func runBasic() async {
         finishProcess()
     }
 
-    let audio = AVAudioEngine()
-    let input = audio.inputNode
-    pickMic(input)
-    let micFormat = input.outputFormat(forBus: 0)
-    guard micFormat.sampleRate > 0 else { fail("failed", "no microphone to listen to") }
-    input.installTap(onBus: 0, bufferSize: 2048, format: micFormat) { buffer, _ in
+    // It hears nothing in the mic's own buffers; 16 kHz 16-bit it takes.
+    let resample = Resampler(to: AVAudioFormat(
+        commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!)
+    let mic = Mic { buffer in
         meter.feed(buffer)
-        request.append(buffer)
+        if let out = resample.convert(buffer) { request.append(out) }
     }
-    audio.prepare()
-    do { try audio.start() } catch {
-        fail("failed", "the microphone wouldn't start: \(error.localizedDescription)")
-    }
+    mic.start()
     emit(["ev": "listening"])
 
     watchStdin {
-        audio.stop()
-        input.removeTap(onBus: 0)
+        mic.stop()
         request.endAudio()
         // The final result settles everything; a recognizer that never
         // sends one leaves what it last guessed.
