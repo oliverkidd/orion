@@ -1,0 +1,21 @@
+crates/orion-tui/listen/orion-listen.swift
+  s_5f37dde1f587be::t_d290f1ff351ce7 273-300,403,406,494-496,499
+  s_5f37dde1f587be::t_744f45e363f0d1 173-175,177-178,181-182,211-233,235-258,260-270,404,408,415,497,501,505
+  s_5f37dde1f587be::t_c532a72175373b 271-272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "174e9e08595c14de93fb672a5075cc61b4f7168f",
+  "prompts": {},
+  "sessions": {
+    "s_5f37dde1f587be": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36ae34c5-c485-4f3d-adfa-509cf50ba931",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
