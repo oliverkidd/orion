@@ -580,11 +580,24 @@ fn skipped_ignored(path: &str) -> bool {
             .is_some_and(|ext| COMPILED_EXTENSIONS.contains(&ext))
 }
 
+/// How many repositories deep [`list_files`] walks into a checkout's
+/// nested ones: a clone kept inside another (`local/<name>/code`) is
+/// listed, a clone inside that one too, and no further.
+const NESTED_REPO_DEPTH: usize = 2;
+
 /// Every file in the checkout (tracked + untracked, gitignore respected) in
 /// git listing order, then the gitignored files worth seeing
 /// ([`ignored_files`]): for the fuzzy file finder, the tree browser and `@`
 /// mentions. `Err` is a user-facing flash message.
+///
+/// A repository nested in the checkout, which git names as a folder
+/// (`code/`) and won't walk into, is listed in its place as that
+/// repository's own files.
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
+    list_files_within(root, NESTED_REPO_DEPTH)
+}
+
+fn list_files_within(root: &Path, depth: usize) -> Result<Vec<String>, String> {
     let output = run_git(
         root,
         &[
@@ -599,8 +612,21 @@ pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("git ls-files failed: {}", stderr.trim()));
     }
-    let mut files = nul_separated(&output.stdout);
-    files.extend(ignored_files(root));
+    let mut listed = nul_separated(&output.stdout);
+    listed.extend(ignored_files(root));
+    let mut files = Vec::with_capacity(listed.len());
+    for path in listed {
+        let Some(repo) = path.strip_suffix('/') else {
+            files.push(path);
+            continue;
+        };
+        if depth == 0 {
+            continue;
+        }
+        if let Ok(inner) = list_files_within(&root.join(repo), depth - 1) {
+            files.extend(inner.into_iter().map(|file| format!("{repo}/{file}")));
+        }
+    }
     Ok(files)
 }
 
@@ -1470,6 +1496,33 @@ mod tests {
                 || f.ends_with(".pyc")),
             "{files:?}"
         );
+    }
+
+    /// A clone inside the checkout, ignored or not, is listed as its
+    /// files rather than as a `code/` folder entry the tree can't show.
+    #[test]
+    fn list_files_lists_nested_repositories_as_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = make_repo(&dir);
+        std::fs::write(repo.join(".gitignore"), "local/\n").unwrap();
+        for nested in ["local/ana/code", "vendor/lib"] {
+            let nested = repo.join(nested);
+            std::fs::create_dir_all(&nested).unwrap();
+            let ok = Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&nested)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            std::fs::write(nested.join("main.py"), "x\n").unwrap();
+        }
+
+        let files = list_files(&repo).unwrap();
+        assert!(!files.iter().any(|f| f.ends_with('/')), "{files:?}");
+        for want in ["local/ana/code/main.py", "vendor/lib/main.py"] {
+            assert!(files.contains(&want.to_string()), "{want}: {files:?}");
+        }
     }
 
     #[test]
