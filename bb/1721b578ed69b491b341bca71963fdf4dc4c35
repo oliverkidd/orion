@@ -1,0 +1,35 @@
+crates/orion-tui/src/config.rs
+  s_e5bcc51fbd96ec::t_9264191a9a7460 417-419,563,722-727,736-738,1448-1454,1474,1486-1492,1501,2805-2813,2817-2822,2942,3115,4542,5824-5854
+  s_e5bcc51fbd96ec::t_6ba7efd6f5ba72 5477
+  s_e5bcc51fbd96ec::t_e36d9eec513bf7 3306
+  s_e5bcc51fbd96ec::t_2e8117634db339 5855
+crates/orion-tui/src/ui.rs
+  s_e5bcc51fbd96ec::t_b5b9c28237bc74 1946-1947
+  s_e5bcc51fbd96ec::t_9264191a9a7460 1948
+crates/orion-tui/src/knowledge/mod.rs
+  s_e5bcc51fbd96ec::t_b5b9c28237bc74 75-82
+docs/configuration.md
+  s_e5bcc51fbd96ec::t_606a388e057421 119
+docs/how-it-works.md
+  s_e5bcc51fbd96ec::t_990d93e7618c36 632-638
+crates/orion-tui/src/knowledge/runner.rs
+  s_e5bcc51fbd96ec::t_b5b9c28237bc74 250-261,540-542,758-760,765
+crates/orion-tui/src/automations/linear_builder.rs
+  s_e5bcc51fbd96ec::t_b5b9c28237bc74 1355-1358
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bb1721b578ed69b491b341bca71963fdf4dc4c35",
+  "prompts": {},
+  "sessions": {
+    "s_e5bcc51fbd96ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cc9fdf9f-b151-4b46-a5e0-aa03d52a03d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Oliver Kidd <oliver.kidd@hotmail.co.uk>"
+    }
+  }
+}
