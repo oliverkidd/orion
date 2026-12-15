@@ -924,7 +924,8 @@ pub(crate) fn build_nodes(files: &[String]) -> (Vec<TreeNode>, Vec<usize>, usize
     let mut dir_index: HashMap<String, usize> = HashMap::new();
     let mut file_count = 0;
     for path in files {
-        if path.is_empty() {
+        // A folder entry (`code/`) is no file: it would make a nameless row.
+        if path.is_empty() || path.ends_with('/') {
             continue;
         }
         let segments: Vec<&str> = path.split('/').collect();
