@@ -72,6 +72,14 @@ pub(crate) use read::prompt_context;
 pub(crate) use records::Checkout;
 pub(crate) use runner::{merge_landed, on_action, tick};
 
+/// Whether the checkout at `repo` holds harvested pages: a repo that took
+/// up knowledge before **Learn from merged PRs** existed, or whose team
+/// did, and so has it on until switched off
+/// (`crate::config::ProjectSettings::knowledge_on`).
+pub(crate) fn harvested_here(repo: &Path) -> bool {
+    repo.join(store::DIR).is_dir()
+}
+
 /// `knowledge` in `config.json`: what each background step asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

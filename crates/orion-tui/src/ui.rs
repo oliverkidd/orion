@@ -1943,6 +1943,9 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                                 Some(p) if spec.kind == crate::config::SettingKind::About => {
                                     crate::projects::label(app, &cfg, &p.repo_path)
                                 }
+                                Some(p) if spec.kind == crate::config::SettingKind::Knowledge => {
+                                    crate::config::on_off(cfg.knowledge_on(&p.repo_path)).into()
+                                }
                                 None if spec.kind
                                     == crate::config::SettingKind::Connection(
                                         crate::config::Connection::Microsoft,

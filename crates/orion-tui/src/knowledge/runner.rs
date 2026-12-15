@@ -247,6 +247,18 @@ fn enqueue(job: Job) {
 /// was, its tries untouched, and goes again once the factory's pause
 /// lifts (`automations::limit`).
 async fn work(job: Job) {
+    // Queued before **Learn from merged PRs** went off: dropped unrun.
+    if !crate::config::Config::load().knowledge_on(&job.root) {
+        tracing::info!(
+            "knowledge: #{} of {} is dropped: knowledge is off for it",
+            job.number,
+            job.project
+        );
+        with_queue(&Local::of(&job.id), |jobs| {
+            jobs.retain(|j| j.url != job.url)
+        });
+        return;
+    }
     let result = run_job(&job).await;
     if let Err(why) = &result {
         if crate::automations::limit::is_limit(why) {
@@ -525,6 +537,9 @@ pub(crate) fn merge_landed(app: &App, worktree: &WorktreeId) {
     if wt.branch.starts_with(share::PREFIX) {
         return;
     }
+    if !crate::config::Config::load().knowledge_on(&project.repo_path) {
+        return;
+    }
     note_sessions(app);
     enqueue(Job {
         id: project.id.to_string(),
@@ -740,10 +755,14 @@ pub(crate) fn tick(app: &mut App) {
     let now_ms = now.timestamp_millis();
     let today = now.format("%Y-%m-%d").to_string();
     let auto = app.pr_body.settings.knowledge_auto_merge;
+    // Only the projects with **Learn from merged PRs** on: no review,
+    // push, merge or staleness pass for the rest.
+    let cfg = crate::config::Config::load();
     let projects: Vec<(String, String, PathBuf)> = app
         .tree
         .projects
         .iter()
+        .filter(|p| cfg.knowledge_on(&p.repo_path))
         .map(|p| (p.id.to_string(), p.name.clone(), p.repo_path.clone()))
         .collect();
     if review::refresh_due(Instant::now()) {

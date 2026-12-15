@@ -629,6 +629,13 @@ then `Extra steer: …` when the automation has one.
 
 ## Knowledge
 
+Knowledge runs only for the projects with **Learn from merged PRs** on, a row of each project in
+Settings › Projects (`projects.<repo>.knowledge`). It is off for a new project, and on for one
+whose checkout already holds `.orion/decisions/harvested/`, until switched. Off, nothing of what
+follows runs for that project: no harvest at merge, rule review, push, merge, staleness pass or
+promotion, and a harvest queued before it went off is dropped. The pages a repo already has are
+still read into agents' prompts.
+
 When a pull request merges, orion harvests the rules that would change what an agent does on a
 different ticket — only what an agent sent to fix a small bug, reading the code it touches, would
 still get wrong, because the reason lies in another area, path or surface, or the outside world: a

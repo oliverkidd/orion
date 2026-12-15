@@ -414,6 +414,9 @@ pub enum SettingKind {
     /// A project's **Link to meeting takeaways**
     /// (`projects.<repo>.takeaways`): whether takeaways may land in it.
     TakeawaysLink,
+    /// A project's **Learn from merged PRs** (`projects.<repo>.knowledge`):
+    /// whether its merges are harvested into rules (`crate::knowledge`).
+    Knowledge,
     /// A project's **What it is** (`projects.<repo>.about`): the one line
     /// routing reads ([`crate::projects::about`]).
     About,
@@ -557,6 +560,7 @@ impl SettingKind {
                 | SettingKind::WorktreeContainers
                 | SettingKind::LinearKey
                 | SettingKind::TakeawaysLink
+                | SettingKind::Knowledge
                 | SettingKind::About
         )
     }
@@ -716,12 +720,21 @@ pub const PROJECT_SETTINGS: &[SettingSpec] = &[
         group: "",
     },
     SettingSpec {
+        kind: SettingKind::Knowledge,
+        label: "Learn from merged PRs",
+        hint: KNOWLEDGE_HINT,
+        group: "",
+    },
+    SettingSpec {
         kind: SettingKind::About,
         label: "What it is",
         hint: ABOUT_HINT,
         group: "",
     },
 ];
+
+/// **Learn from merged PRs**' explanation.
+pub const KNOWLEDGE_HINT: &str = "Whether Opus reads each pull request merged here for the rules you set, and orion proposes them in a knowledge pull request and checks them daily. Off unless switched on, or the repo already has .orion/decisions/harvested/";
 
 /// **What it is**'s explanation.
 pub const ABOUT_HINT: &str = "Orion writes \"What it is\" when you add a project, from its README and recent PRs. Edit it if takeaways land in the wrong place. Enter edits it; ^R writes it again";
@@ -1432,6 +1445,13 @@ pub struct ProjectSettings {
     /// file while on.
     #[serde(skip_serializing_if = "is_true")]
     pub takeaways: bool,
+    /// **Learn from merged PRs**: whether `crate::knowledge` harvests this
+    /// project's merges, checks its pages and proposes them. Unset is on
+    /// only for a repo whose checkout has harvested pages already
+    /// ([`crate::knowledge::harvested_here`]); left out of the file while
+    /// it matches that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub knowledge: Option<bool>,
     /// **What it is**: one line saying what the project is, which routing
     /// reads (`projects::about`). orion writes it; the user may edit it.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1451,6 +1471,7 @@ impl Default for ProjectSettings {
             worktree_containers: String::new(),
             merge_method: String::new(),
             takeaways: true,
+            knowledge: None,
             about: String::new(),
             other: BTreeMap::new(),
         }
@@ -1462,6 +1483,13 @@ fn is_true(value: &bool) -> bool {
 }
 
 impl ProjectSettings {
+    /// Whether **Learn from merged PRs** is on for the project checked
+    /// out at `repo_path`: as switched, else on where harvested pages are.
+    pub fn knowledge_on(&self, repo_path: &Path) -> bool {
+        self.knowledge
+            .unwrap_or_else(|| crate::knowledge::harvested_here(repo_path))
+    }
+
     /// The overlay's label for a PROJECTS TAB row
     /// ([`SettingKind::is_project`]); empty for a row that is not one, and
     /// for the status row, which is the app's to tell.
@@ -1470,6 +1498,7 @@ impl ProjectSettings {
             SettingKind::BaseBranch => blank_as(&self.base_branch, AUTO_CHOICE),
             SettingKind::WorktreeContainers => self.containers().as_str().into(),
             SettingKind::TakeawaysLink => on_off(self.takeaways).into(),
+            SettingKind::Knowledge => on_off(self.knowledge.unwrap_or(false)).into(),
             SettingKind::About => blank_as(&self.about, crate::projects::NOT_WRITTEN),
             _ => String::new(),
         }
@@ -2773,7 +2802,22 @@ impl Config {
     /// what [`Config::cycle_kind`] is for a top-level row. False for a row
     /// that is not one.
     pub fn cycle_project(&mut self, repo_path: &Path, kind: SettingKind, delta: i32) -> bool {
+        if kind == SettingKind::Knowledge {
+            // Stored only where it differs from what the checkout implies.
+            let implied = crate::knowledge::harvested_here(repo_path);
+            return self.edit_project(repo_path, |settings| {
+                let next = !settings.knowledge.unwrap_or(implied);
+                settings.knowledge = (next != implied).then_some(next);
+                true
+            });
+        }
         self.edit_project(repo_path, |settings| settings.cycle(kind, delta))
+    }
+
+    /// Whether **Learn from merged PRs** is on for the project checked out
+    /// at `repo_path`.
+    pub fn knowledge_on(&self, repo_path: &Path) -> bool {
+        self.project(repo_path).knowledge_on(repo_path)
     }
 
     /// Apply `edit` to the entry of the project at `repo_path` and store
@@ -2895,6 +2939,7 @@ impl Config {
             | SettingKind::WorktreeContainers
             | SettingKind::LinearKey
             | SettingKind::TakeawaysLink
+            | SettingKind::Knowledge
             | SettingKind::About => ProjectSettings::default().value_label(kind),
             SettingKind::Connection(_) => NOT_CONNECTED.into(),
             SettingKind::MicrosoftFooterMeeting => on_off(self.microsoft.footer_meeting).into(),
@@ -3067,6 +3112,7 @@ impl Config {
             | SettingKind::WorktreeContainers
             | SettingKind::LinearKey
             | SettingKind::TakeawaysLink
+            | SettingKind::Knowledge
             | SettingKind::About => {}
             // Says how a connection stands; nothing to step.
             SettingKind::Connection(_) => {}
@@ -3257,7 +3303,7 @@ pub(crate) fn non_default(value: &str) -> Option<String> {
     (!value.is_empty() && !value.eq_ignore_ascii_case(DEFAULT_CHOICE)).then(|| value.to_string())
 }
 
-fn on_off(v: bool) -> &'static str {
+pub(crate) fn on_off(v: bool) -> &'static str {
     if v {
         "on"
     } else {
@@ -4493,6 +4539,7 @@ mod tests {
                 SettingKind::WorktreeContainers,
                 SettingKind::LinearKey,
                 SettingKind::TakeawaysLink,
+                SettingKind::Knowledge,
                 SettingKind::About,
             ]
         );
@@ -5427,6 +5474,7 @@ mod tests {
                 "On worktree delete",
                 "Linear key",
                 "Link to meeting takeaways",
+                "Learn from merged PRs",
                 "What it is"
             ]
         );
@@ -5771,6 +5819,38 @@ mod tests {
         cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
         cfg.set_project_text(repo, SettingKind::About, "");
         assert!(cfg.projects.is_empty());
+    }
+
+    /// **Learn from merged PRs** is off for a repo with no harvested pages
+    /// and on for one that has them, until switched; an entry is kept only
+    /// while it differs from that.
+    #[test]
+    fn project_knowledge_is_opt_in_unless_the_repo_has_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        let harvested = dir.path().join("harvested");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(harvested.join(crate::knowledge::store::DIR)).unwrap();
+        assert!(SettingKind::Knowledge.is_project());
+
+        let mut cfg = Config::default();
+        assert!(!cfg.knowledge_on(&plain));
+        assert!(cfg.knowledge_on(&harvested));
+
+        assert!(cfg.cycle_project(&plain, SettingKind::Knowledge, 1));
+        assert!(cfg.cycle_project(&harvested, SettingKind::Knowledge, 1));
+        assert!(cfg.knowledge_on(&plain));
+        assert!(!cfg.knowledge_on(&harvested));
+        assert_eq!(cfg.project(&plain).knowledge, Some(true));
+        assert_eq!(cfg.project(&harvested).knowledge, Some(false));
+
+        let path = dir.path().join("config.json");
+        cfg.save_to(&path).unwrap();
+        assert_eq!(load_from(&path).project(&plain), cfg.project(&plain));
+
+        cfg.cycle_project(&plain, SettingKind::Knowledge, 1);
+        cfg.cycle_project(&harvested, SettingKind::Knowledge, 1);
+        assert!(cfg.projects.is_empty(), "back on what the checkout implies");
     }
 
     /// DICTATION's **Microphone** opens on auto — the built-in mic when

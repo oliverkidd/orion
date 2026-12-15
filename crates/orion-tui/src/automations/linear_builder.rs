@@ -1352,8 +1352,10 @@ pub fn context(app: &App, group: &Group) -> String {
             index.trim()
         ));
     }
-    // The areas and topics its last step notes rules on.
-    if let Some(catalog) = repo.and_then(|p| {
+    // The areas and topics its last step notes rules on, where they are
+    // harvested.
+    let learning = repo.filter(|p| crate::config::Config::load().knowledge_on(&p.repo_path));
+    if let Some(catalog) = learning.and_then(|p| {
         let setting = crate::config::base_branch_of(Some(&p.repo_path));
         let rev = crate::commit_list::resolve_base_cached(&p.repo_path, &setting)?;
         Some(crate::knowledge::read::topics_catalog(

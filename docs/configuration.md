@@ -116,6 +116,7 @@ One block per project in the tree, each row reading and writing that project's e
 | `merge_method` | `""` (squash) | — | The method the project's last merge took; its next merge form opens on it. |
 | — | — | **Linear key** | Not a setting: where the project's `LINEAR_API_KEY` was found. See [Linear](#linear). |
 | `takeaways` | `true` | **Link to meeting takeaways** | Whether takeaways from your meetings can be placed in this project's todos. |
+| `knowledge` | unset: on only where the checkout has `.orion/decisions/harvested/` | **Learn from merged PRs** | Whether [knowledge](how-it-works.md#knowledge) harvests this project's merged pull requests with Opus, proposes the rules it finds in a knowledge pull request, and checks them daily. Off, nothing runs for the project: no harvest, rule review, push, merge or staleness pass. |
 | `about` | `""` | **What it is** | One line saying what the project is. Meeting takeaways and tickets are routed by it. |
 
 orion writes **What it is** when you add a project, from its README and its last 20 merged PRs. It
