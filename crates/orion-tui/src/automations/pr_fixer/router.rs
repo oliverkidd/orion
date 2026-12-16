@@ -8,7 +8,9 @@
 //!    it (nothing is sent twice); words queue for it;
 //! 2. the branch's own agent ([`branch_agent`]), idle and under
 //!    [`CONTEXT_LIMIT`] of its window ([`context_used`]): a new turn
-//!    (`event_loop::send_turn`);
+//!    (`event_loop::send_turn`), which tells it to finish any work it is
+//!    partway through for the pull request first and push the two
+//!    together ([`IN_PROGRESS_RULE`]);
 //! 3. that agent busy — at work, starting, or waiting on the owner: the
 //!    work is queued and routed again once it is idle ([`deliver_queued`]);
 //! 4. that agent too full, its context unreadable, or no agent at all: a
@@ -824,17 +826,26 @@ fn sent(app: &mut App, work: &Work, to: &str, fresh: bool) {
     crate::factory::runs::update(&identifier, |r| r.fixer_sends.push(send));
 }
 
+/// What a turn tells an agent it lands on mid-work: an idle agent may
+/// still be partway through something for the pull request — changes not
+/// committed yet, or a question to the owner not answered — and a fix
+/// pushed on its own can turn the pull request green and see it merged
+/// without that work. So the work in hand comes first, and the fix goes
+/// up with it.
+pub const IN_PROGRESS_RULE: &str = "If this reaches you partway through other work for this pull request (changes you haven't committed yet, or a question to the owner they haven't answered), that work comes first. Don't commit around it, and don't push this on its own: once its checks pass, the pull request can be merged without that work. Make the fix (commit it locally if you must), but push nothing yet. End by saying in one line that the fix is ready and waits for that work, then ask your open question again so it isn't lost. Once the owner answers, finish that work and push it together with the fix. With nothing else in progress, carry on as above.";
+
 /// `work` as a new turn for the branch's own agent, ending on
-/// [`MARKER_RULE`].
+/// [`IN_PROGRESS_RULE`] and [`MARKER_RULE`].
 pub fn turn_text(work: &Work) -> String {
-    match work {
+    let body = match work {
         Work::Fix(form) => format!(
-            "orion's PR fixer: pull request #{n} needs fixing. Fix only what is listed under \"Fix\" below, on this branch: no new pull request, no force-push, nothing unrelated.\n\n{task}\n\nRead each failing check's logs with `gh run view <run-id> --log-failed`; no local e2e unless the logs aren't enough. Then commit with the repo's commit skill, push, then stop: orion watches CI.\n\n{MARKER_RULE}",
+            "orion's PR fixer: pull request #{n} needs fixing. Fix only what is listed under \"Fix\" below, on this branch: no new pull request, no force-push, nothing unrelated.\n\n{task}\n\nRead each failing check's logs with `gh run view <run-id> --log-failed`; no local e2e unless the logs aren't enough. Then commit with the repo's commit skill, push, then stop: orion watches CI.",
             n = form.pr.number,
             task = super::task_of(form),
         ),
-        Work::Words { text, .. } => format!("{text}\n\n{MARKER_RULE}"),
-    }
+        Work::Words { text, .. } => text.clone(),
+    };
+    format!("{body}\n\n{IN_PROGRESS_RULE}\n\n{MARKER_RULE}")
 }
 
 /// The owner's new review comments on `pr`, as the agent reads them.
@@ -1195,8 +1206,10 @@ mod tests {
             plan: None,
             reason: String::new(),
         };
-        assert!(turn_text(&words).ends_with(MARKER_RULE));
-        assert!(turn_text(&Work::Fix(Box::new(fix))).ends_with(MARKER_RULE));
+        for text in [turn_text(&words), turn_text(&Work::Fix(Box::new(fix)))] {
+            assert!(text.ends_with(MARKER_RULE), "{text}");
+            assert!(text.contains(IN_PROGRESS_RULE), "{text}");
+        }
     }
 
     /// The first look baselines — nothing said before is relayed — and
