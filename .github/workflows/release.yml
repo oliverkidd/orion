@@ -23,7 +23,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  # Dry run: build the whole matrix on demand without publishing anything, so
+  # Dry run: build both targets on demand without publishing anything, so
   # a cross-compile break is caught before a release is cut.
   workflow_dispatch:
 
@@ -77,18 +77,12 @@ jobs:
           fi
           echo "next version: $next (latest tag: ${latest:-none}, Cargo.toml: $base)"
 
+  # Both Macs' binaries come from one job, so a release waits for one of
+  # GitHub's Mac runners, not two: they run short, and a job that gets none in
+  # 15 minutes is cancelled (retry-release.yml then tries again).
   build:
-    name: build (${{ matrix.target }})
     needs: version
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
-            runner: macos-latest
+    runs-on: macos-latest
     steps:
       # Full history and tags: the build bakes in every release's notes
       # from git (crates/orion-tui/build.rs) for the What's new page.
@@ -96,8 +90,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Add rust target
-        run: rustup target add ${{ matrix.target }}
+      - name: Add rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       # Stamp the release version so the binary's CARGO_PKG_VERSION (what the
       # update check compares against) matches its tag.
@@ -109,15 +103,19 @@ jobs:
           grep -A1 '^\[workspace.package\]' Cargo.toml
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
 
       - name: Package
-        run: tar -czf orion-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release orion
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            tar -czf "orion-$target.tar.gz" -C "target/$target/release" orion
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: orion-${{ matrix.target }}
-          path: orion-${{ matrix.target }}.tar.gz
+          name: orion
+          path: orion-*.tar.gz
+          if-no-files-found: error
 
   release:
     needs: [version, build]
@@ -126,7 +124,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
+          name: orion
 
       - uses: softprops/action-gh-release@v2
         with:

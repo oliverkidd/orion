@@ -1,0 +1,60 @@
+name: Retry release
+
+# GitHub cancels a job that no hosted runner picks up within 15 minutes, which
+# is how releases fail when its Macs run short. This re-runs a release that
+# failed that way until it gets one. A build that ran and broke is left alone.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: retry-release-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      MAX_ATTEMPTS: 8
+    steps:
+      - name: Re-run until a runner takes it
+        run: |
+          set -eu
+          while sleep 60; do
+            state=$(gh api "$RUN" --jq '"\(.status) \(.conclusion) \(.run_attempt)"') || continue
+            read -r status conclusion attempt <<< "$state"
+            [ "$status" = completed ] || continue
+            if [ "$conclusion" != failure ]; then
+              echo "attempt $attempt: $conclusion"
+              exit 0
+            fi
+            unassigned=$(gh api "$RUN/jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and .runner_id == 0)] | length')
+            if [ "$unassigned" -eq 0 ]; then
+              echo "attempt $attempt failed on a runner, so a retry would not help"
+              exit 0
+            fi
+            # A newer push releases this commit too, and may already have
+            # taken the version number this run would publish.
+            if [ "$(gh api "$REPO/commits/main" --jq .sha)" != "$SHA" ]; then
+              echo "main has moved on; its own release carries this commit"
+              exit 0
+            fi
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              echo "::error::No runner took the release in $attempt attempts. Re-run its failed jobs once GitHub has Macs free."
+              exit 1
+            fi
+            echo "attempt $attempt got no runner; trying again"
+            gh api -X POST "$RUN/rerun-failed-jobs"
+          done
