@@ -231,6 +231,9 @@ pub struct Daemon {
     pub(crate) spares: crate::spare::SpareBook,
     /// AWAY: whether you are at the desk, for the phone bridge (`away`).
     pub away: crate::away::AwayWatch,
+    /// STAY AWAKE: keeping this Mac from sleeping while you are
+    /// (`stay_awake`).
+    pub stay_awake: crate::stay_awake::StayAwake,
     /// The SLACK BRIDGE's connection and status (`slack`).
     pub slack: crate::slack::SlackBridge,
     /// The CHECK-IN AGENT's turn queue, followed threads and account
@@ -271,6 +274,7 @@ impl Daemon {
             stacks: crate::stacks::StackWatch::default(),
             spares: Default::default(),
             away: Default::default(),
+            stay_awake: Default::default(),
             slack: Default::default(),
             checkin: Default::default(),
         })

@@ -62,6 +62,8 @@ fn spawn_daemon() -> Result<()> {
     let exe = std::env::current_exe().context("resolve current_exe")?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
+        // This session's, not the daemon's or its agents'.
+        .env_remove(orion_core::env::SSH_FROM)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

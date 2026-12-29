@@ -24,15 +24,15 @@
 //! settings come from the mtime-keyed [`Config::cached`], not a fresh
 //! parse each look.
 //!
-//! The reading runs only while Slack is connected — away means nothing
-//! without somewhere to send to: with it signed out, the loop sleeps until
-//! it signs in. `ORION_AWAY_POLL_MS` pins a fixed period instead (`0`
+//! With Slack signed out the screen and the clock never make you away —
+//! that means nothing without somewhere to send to — but they are still
+//! read, for STAY AWAKE (`stay_awake`). `ORION_AWAY_POLL_MS` pins a fixed period instead (`0`
 //! turns it off: the e2e tests, only the hand flag then).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use orion_core::away::{AwaySettings, Signals};
+use orion_core::away::{Awake, AwaySettings, Signals};
 use orion_core::ServerEvent;
 
 use crate::config::Config;
@@ -64,10 +64,32 @@ struct State {
     signals: Signals,
     by_hand: bool,
     away: bool,
+    /// Whether the hand flag keeps the Mac awake (`stay_awake`).
+    awake: Awake,
     /// How many times you have left the desk, and the last of those the
     /// phone re-sent what still waits for ([`AwayWatch::take_departure`]).
     left: u64,
     resent_for: u64,
+}
+
+impl State {
+    /// The hand flag turned. Going away asks for the Mac to be kept awake
+    /// afresh, so the last time's refusal is no answer to it.
+    fn set_by_hand(&mut self, on: bool) {
+        self.by_hand = on;
+        if on && self.awake == Awake::Refused {
+            self.awake = Awake::Off;
+        }
+    }
+
+    /// What a TUI shows of it.
+    fn event(&self) -> ServerEvent {
+        ServerEvent::AwayChanged {
+            away: self.away,
+            by_hand: self.by_hand,
+            awake: self.awake,
+        }
+    }
 }
 
 /// Whether you are away, on the daemon.
@@ -93,11 +115,12 @@ impl AwayWatch {
 
     /// The state as `ServerEvent::AwayChanged`.
     pub fn current(&self) -> ServerEvent {
-        let state = *self.state.lock().unwrap();
-        ServerEvent::AwayChanged {
-            away: state.away,
-            by_hand: state.by_hand,
-        }
+        self.state.lock().unwrap().event()
+    }
+
+    /// Whether the hand flag keeps the Mac awake, as last applied.
+    pub fn awake(&self) -> Awake {
+        self.state.lock().unwrap().awake
     }
 
     /// Apply `change` and the rule, as `settings` say; the event to send
@@ -114,30 +137,40 @@ impl AwayWatch {
         if state.away && !before.away {
             state.left += 1;
         }
-        let changed = (before.away, before.by_hand) != (state.away, state.by_hand);
+        let changed =
+            (before.away, before.by_hand, before.awake) != (state.away, state.by_hand, state.awake);
         if changed && before.away != state.away {
             tracing::info!(away = state.away, by_hand = state.by_hand, "away changed");
         }
-        changed.then(|| ServerEvent::AwayChanged {
-            away: state.away,
-            by_hand: state.by_hand,
-        })
+        changed.then(|| state.event())
     }
 }
 
 impl Daemon {
     /// AWAY BY HAND on or off (`ClientRequest::SetAway`); away now, the
     /// factory cards held and the sessions already waiting go to Slack.
-    pub fn set_away_by_hand(self: &Arc<Self>, on: bool) {
+    /// The Mac is kept awake with it, and let go unless `keep_awake`.
+    pub fn set_away_by_hand(self: &Arc<Self>, on: bool, keep_awake: bool) {
         let settings = &Config::cached().away;
-        if let Some(event) = self.away.update(settings, |s| s.by_hand = on) {
+        if let Some(event) = self.away.update(settings, |s| s.set_by_hand(on)) {
             self.broadcast(event);
+        }
+        if on || !keep_awake {
+            self.hold_awake(on);
         }
         let daemon = self.clone();
         tokio::spawn(async move {
             daemon.factory_flush().await;
             daemon.phone_flush().await;
         });
+    }
+
+    /// What came of keeping the Mac awake, for every TUI to say.
+    pub(crate) fn note_awake(&self, awake: Awake) {
+        let settings = &Config::cached().away;
+        if let Some(event) = self.away.update(settings, |s| s.awake = awake) {
+            self.broadcast(event);
+        }
     }
 
     fn note_away_signals(&self, settings: &AwaySettings, signals: Signals) {
@@ -155,29 +188,31 @@ pub async fn watch(daemon: Arc<Daemon>, pace: Option<Pace>) {
     };
     loop {
         let connected = daemon.slack.connected();
-        let signals = match connected {
-            true => read_signals(),
-            false => Signals::default(),
-        };
+        let signals = read_signals();
         let config = Config::cached();
-        daemon.note_away_signals(&config.away, signals);
+        daemon.awake_signals(&config.away, signals);
+        daemon.note_away_signals(
+            &config.away,
+            match connected {
+                true => signals,
+                false => Signals::default(),
+            },
+        );
         daemon.factory_flush().await;
         daemon.phone_flush().await;
-        if !connected {
-            // Nothing to read for: the next look is when Slack signs in.
-            tokio::select! {
-                _ = daemon.shutdown.cancelled() => return,
-                _ = daemon.slack.until_connected() => {}
-            }
-            continue;
-        }
         let wait = match pace {
             Pace::Fixed(period) => period,
-            Pace::Adaptive => next_wait(&config.away, signals, daemon.away.is_away()),
+            // Idle counts whether or not Slack is there to make you away.
+            Pace::Adaptive => next_wait(
+                &config.away,
+                signals,
+                daemon.away.is_away() || config.away.is_idle(signals),
+            ),
         };
         tokio::select! {
             _ = daemon.shutdown.cancelled() => return,
-            _ = tokio::time::sleep(wait) => {}
+            _ = tokio::time::sleep(wait), if connected || crate::stay_awake::enabled() => {}
+            _ = daemon.slack.until_connected(), if !connected => {}
         }
     }
 }
@@ -244,6 +279,21 @@ mod tests {
             locked: Some(false),
             idle: Some(Duration::from_secs(idle_secs)),
         }
+    }
+
+    #[test]
+    fn going_away_again_forgets_an_old_refusal() {
+        let mut state = State {
+            awake: Awake::Refused,
+            ..State::default()
+        };
+        state.set_by_hand(false);
+        assert_eq!(state.awake, Awake::Refused);
+        state.set_by_hand(true);
+        assert_eq!(state.awake, Awake::Off);
+        state.awake = Awake::On;
+        state.set_by_hand(true);
+        assert_eq!(state.awake, Awake::On);
     }
 
     /// At the desk the reading sleeps until the idle threshold could be

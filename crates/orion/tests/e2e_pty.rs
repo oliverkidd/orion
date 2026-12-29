@@ -41,7 +41,8 @@ impl TestEnv {
     fn cli(&self) -> std::process::Command {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_orion"));
         cmd.env(env::RUNTIME_DIR, &self.runtime_dir)
-            .env(env::DATA_DIR, self.tmp.path().join("data"));
+            .env(env::DATA_DIR, self.tmp.path().join("data"))
+            .env(env::STAY_AWAKE, "0"); // never this machine's own sleep
         cmd
     }
 
@@ -5411,16 +5412,23 @@ async fn a_waiting_session_reaches_the_phone_and_the_phone_answers_it() {
     tokio::time::timeout(SLOW_TIMEOUT, slack.connected.notified())
         .await
         .expect("the daemon never opened Socket Mode");
-    write_frame(&mut c, &ClientRequest::SetAway { on: true })
-        .await
-        .unwrap();
+    write_frame(
+        &mut c,
+        &ClientRequest::SetAway {
+            on: true,
+            keep_awake: true,
+        },
+    )
+    .await
+    .unwrap();
     read_events_until(&mut c, EVENT_TIMEOUT, |evs| {
         evs.iter().any(|e| {
             matches!(
                 e,
                 ServerEvent::AwayChanged {
                     away: true,
-                    by_hand: true
+                    by_hand: true,
+                    ..
                 }
             )
         })
@@ -5814,9 +5822,15 @@ async fn a_lost_answer_and_a_newer_question_reach_the_phone() {
     tokio::time::timeout(SLOW_TIMEOUT, slack.connected.notified())
         .await
         .expect("the daemon never opened Socket Mode");
-    write_frame(&mut c, &ClientRequest::SetAway { on: true })
-        .await
-        .unwrap();
+    write_frame(
+        &mut c,
+        &ClientRequest::SetAway {
+            on: true,
+            keep_awake: true,
+        },
+    )
+    .await
+    .unwrap();
     read_events_until(&mut c, EVENT_TIMEOUT, |evs| {
         evs.iter()
             .any(|e| matches!(e, ServerEvent::AwayChanged { away: true, .. }))
@@ -6057,7 +6071,10 @@ async fn a_session_already_waiting_reaches_the_phone_as_you_go_away() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(slack.cards().is_empty(), "{:#?}", slack.chats());
 
-    let set_away = |on: bool| ClientRequest::SetAway { on };
+    let set_away = |on: bool| ClientRequest::SetAway {
+        on,
+        keep_awake: false,
+    };
     write_frame(&mut c, &set_away(true)).await.unwrap();
     slack
         .wait_for("the waiting session's message", |_| {

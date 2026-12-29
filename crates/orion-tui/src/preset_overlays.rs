@@ -1238,7 +1238,7 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) {
 }
 
 /// Mouse in the AGENT PRESETS PICKER: the wheel moves the selection, a
-/// click on a row picks it (rows are actions, as in the hosts picker), a
+/// click on a row picks it (rows are actions), a
 /// click outside the modal closes; everything else is swallowed.
 /// A click is Enter on that row, in both modes: in a QUICK PROMPT picker it
 /// hands the row to the box waiting behind the list (`view.quick`), which

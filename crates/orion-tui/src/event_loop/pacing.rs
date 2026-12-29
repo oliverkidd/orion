@@ -23,6 +23,10 @@ use tokio::time::Instant;
 /// Steady-state redraw cap (~60 fps): how often a spent token comes back.
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+/// The same over ssh: 25 a second. Each frame crosses the network, and
+/// more of them than it carries queue up ahead of the answer to a key.
+pub(super) const REMOTE_FRAME_INTERVAL: Duration = Duration::from_millis(40);
+
 /// Frames an idle loop may paint back to back: the key's own, its
 /// answer's, and one for an answer that arrives in two parts (an Ack, then
 /// the replay it set off).
@@ -52,14 +56,17 @@ pub(super) fn idle_cap(next: Instant, now: Instant, idle: bool) -> Instant {
 }
 
 pub(super) struct FramePacer {
+    /// How often a spent token comes back.
+    interval: Duration,
     tokens: u32,
     /// When the token being earned started accruing.
     since: Instant,
 }
 
 impl FramePacer {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(now: Instant, interval: Duration) -> Self {
         Self {
+            interval,
             tokens: BURST,
             since: now,
         }
@@ -71,7 +78,7 @@ impl FramePacer {
             return;
         }
         let earned = (now.saturating_duration_since(self.since).as_micros()
-            / FRAME_INTERVAL.as_micros()) as u32;
+            / self.interval.as_micros()) as u32;
         if earned == 0 {
             return;
         }
@@ -79,7 +86,7 @@ impl FramePacer {
         self.since = if self.tokens >= BURST {
             now
         } else {
-            self.since + FRAME_INTERVAL * earned
+            self.since + self.interval * earned
         };
     }
 
@@ -94,7 +101,7 @@ impl FramePacer {
         if self.tokens > 0 {
             gap
         } else {
-            gap.max(self.since + FRAME_INTERVAL)
+            gap.max(self.since + self.interval)
         }
     }
 }
@@ -112,7 +119,7 @@ mod tests {
     #[test]
     fn an_idle_loop_paints_a_key_and_its_answer_back_to_back() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         let next = pacer.drew(t0, ms(1));
         assert_eq!(next, t0 + MIN_GAP, "the answer's frame waits only the gap");
         let next = pacer.drew(t0 + ms(4), ms(1));
@@ -128,7 +135,7 @@ mod tests {
     #[test]
     fn sustained_output_settles_at_the_frame_interval() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         let mut now = t0;
         let mut painted = Vec::new();
         // Always dirty: paint the moment the pacer allows.
@@ -152,12 +159,26 @@ mod tests {
         );
     }
 
+    /// Over ssh a key still paints at once; only sustained output is slower.
+    #[test]
+    fn over_ssh_only_sustained_output_slows_down() {
+        let t0 = Instant::now();
+        let mut pacer = FramePacer::new(t0, REMOTE_FRAME_INTERVAL);
+        let mut now = t0;
+        for _ in 0..BURST {
+            assert!(now < t0 + ms(10));
+            now = pacer.drew(now, ms(1));
+        }
+        assert_eq!(now, t0 + REMOTE_FRAME_INTERVAL);
+        assert_eq!(pacer.drew(now, ms(1)), t0 + REMOTE_FRAME_INTERVAL * 2);
+    }
+
     /// The bucket refills while nothing paints, so the next keypress after
     /// a streaming burst gets its back-to-back frames again.
     #[test]
     fn a_quiet_spell_refills_the_burst() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         let mut now = t0;
         for _ in 0..10 {
             now = pacer.drew(now, ms(1));
@@ -173,7 +194,7 @@ mod tests {
     #[test]
     fn a_partly_earned_token_keeps_accruing() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         let mut now = t0;
         for _ in 0..BURST {
             now = pacer.drew(now, ms(1));
@@ -193,7 +214,7 @@ mod tests {
     #[test]
     fn a_slow_draw_is_followed_by_as_long_a_pause() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         assert_eq!(pacer.drew(t0 + ms(30), ms(30)), t0 + ms(60));
     }
 
@@ -202,7 +223,7 @@ mod tests {
     #[test]
     fn an_idle_app_paints_at_most_four_times_a_second() {
         let t0 = Instant::now();
-        let mut pacer = FramePacer::new(t0);
+        let mut pacer = FramePacer::new(t0, FRAME_INTERVAL);
         let next = pacer.drew(t0, ms(1));
         assert_eq!(idle_cap(next, t0, true), t0 + IDLE_FRAME);
         assert_eq!(idle_cap(next, t0, false), next);

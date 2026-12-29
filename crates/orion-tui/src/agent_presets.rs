@@ -6,7 +6,7 @@
 //! as its positional starting prompt.
 //!
 //! A plain JSON list in the DATA DIR beside `config.json`, in list order.
-//! A missing or malformed file reads as empty — like the SSH HOSTS FILE it
+//! A missing or malformed file reads as empty — like the REMOTE MACHINES file it
 //! is a convenience store, never load-bearing. Writes go through a temp
 //! file + rename so a crash mid-write cannot truncate the list. The list is
 //! read entry by entry, and a save keeps what this build can't read — a

@@ -50,7 +50,11 @@ fn fields(overlay: &mut Overlay) -> Vec<(Field, &mut TextInput)> {
             }
             fields
         }
-        Overlay::Hosts(v) => v.input.iter_mut().map(|i| (Field::Only, i)).collect(),
+        Overlay::Machines(v) => v
+            .editing
+            .iter_mut()
+            .map(|e| (Field::Only, &mut e.text))
+            .collect(),
         // A SYSTEM PRESET's name is orion's: drawn, never a field.
         Overlay::AgentPresetEditor(e) => {
             let mut fields = vec![(Field::Preset(PresetField::Text), &mut e.text)];

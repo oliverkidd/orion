@@ -299,12 +299,12 @@ fn run_tui(setup: bool) -> Result<()> {
     init_tui_logging()?;
     let exit = log_fatal(orion_tui::run_tui(), &orion_core::paths::tui_log_path())?;
     match exit {
-        // Hosts-picker handoff: the TUI quit and restored the
-        // terminal so a fresh `orion ssh` can exec over us (the
-        // local daemon and its sessions stay up).
+        // **Remote Machines** opened one: the TUI quit and restored the
+        // terminal for ssh to use, and orion opens again when it ends (the
+        // local daemon and its sessions stay up throughout).
         orion_tui::Exit::Ssh(entry) => {
-            eprintln!("orion: connecting to {}…", entry.host);
-            ssh::run_ssh(&entry.host, entry.path.as_deref())
+            ssh::visit(&entry);
+            log_fatal(orion_tui::relaunch(), &orion_core::paths::tui_log_path())
         }
         // **Restart orion**: the daemon goes, and a fresh
         // `orion` execs over us.

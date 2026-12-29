@@ -336,6 +336,17 @@
   instead, cancelling the dialog, and sends the words as the next turn under `You asked:` and the
   questions, so a session is never left half-answered. A session with no dialog open (stopped, or
   asked before a restart) gets the answer as its next turn instead, in words.
+- **Stay awake.** <a id="stay-awake"></a>`⌘⇧A` also turns this Mac's sleep off (`pmset disablesleep 1`),
+  so its sessions carry on with the lid shut and `orion ssh` from another laptop still reaches it. The
+  screen still locks. The first time asks for your password in a terminal modal and installs a rule in
+  `/etc/sudoers.d/orion-sleep` that lets orion run that command, and the one that undoes it, without
+  asking again. Wait for the footer to say it is safe to shut the lid. Sleep comes back when you
+  unlock the Mac or press a key in an orion on it; a key in an orion over ssh, `⌘⇧A` included, never
+  turns it back on, since a shut Mac would sleep and drop the connection. After the minutes that
+  count as away with no keys or mouse, orion keeps the Mac from dozing off on its own too, but there
+  shutting the lid still puts it to sleep. It holds on battery as well: a shut laptop left awake in a
+  bag gets warm and drains. Sleep something else had already turned off is left alone, and a daemon
+  that restarts takes the hold over (`stay-awake` in the data dir marks it).
 - **Phone bridge.** <a id="phone-bridge"></a>While you are away, a session that starts waiting on you
   — a question, a plan, a permission prompt — or crashes goes to your phone at once, as a Slack DM
   from the Orion app's bot; there is never a delay. You are away when the screen is locked (macOS's

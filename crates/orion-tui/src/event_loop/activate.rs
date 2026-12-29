@@ -133,15 +133,6 @@ pub(super) fn needs_you_card(app: &mut App, out: &mut Vec<ClientRequest>) {
     jump_to_target(app, jump, landing, out);
 }
 
-/// A destination of the HOSTS PICKER — Enter on a row, a click on one,
-/// Enter on a typed destination: orion leaves this machine's UI for a
-/// fresh `orion ssh` at it (the daemon and its sessions stay up).
-pub(super) fn host(app: &mut App, entry: crate::hosts::HostEntry) {
-    app.overlay = None;
-    app.pending_ssh = Some(entry);
-    app.should_quit = true;
-}
-
 /// Move the DIFF modal's file cursor to `index` (clamped) and read that
 /// file's diff when the cursor actually moved — ↑/↓ and a click on a file
 /// row alike.

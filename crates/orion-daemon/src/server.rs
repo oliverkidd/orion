@@ -266,7 +266,9 @@ async fn handle_client(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                         tracing::warn!(error = %e, "mark agent seen failed");
                     }
                 }
-                ClientRequest::SetAway { on } => daemon.set_away_by_hand(on),
+                ClientRequest::SetAway { on, keep_awake } => {
+                    daemon.set_away_by_hand(on, keep_awake)
+                }
                 ClientRequest::SlackReconnect => daemon.slack.reconnect(),
                 ClientRequest::SlackBacklog { since } => {
                     let (daemon, out_tx) = (daemon.clone(), out_tx.clone());

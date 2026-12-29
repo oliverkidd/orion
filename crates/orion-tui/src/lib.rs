@@ -58,6 +58,7 @@ pub mod linear_cache;
 pub mod links;
 pub mod list_filter;
 pub(crate) mod list_hit;
+mod machines;
 pub mod markdown;
 pub mod markdown_view;
 pub mod mention;
@@ -209,8 +210,8 @@ pub use event_loop::Exit;
 
 /// Entry point for the TUI client. Terminal setup/teardown lives here so the
 /// binary crate stays a thin arg-parser. The [`Exit`] says what the caller
-/// does next, the terminal already restored: nothing, exec `orion ssh` at
-/// a recent host, or [`restart`].
+/// does next, the terminal already restored: nothing, `orion ssh` at a
+/// machine, or [`restart`].
 pub fn run_tui() -> Result<Exit> {
     runtime()?.block_on(event_loop::run_app())
 }
@@ -248,6 +249,22 @@ pub fn restart() -> Result<()> {
     eprintln!("orion: restarting…");
     runtime()?.block_on(ipc::kill_daemon())?;
     relaunch()
+}
+
+/// Run `cmd` on this terminal and wait for it to end, `^C` its own to take.
+/// One that ended badly may have left the terminal as its screen had it, so
+/// that is put right.
+pub fn run_attached(cmd: &mut std::process::Command) -> Result<std::process::ExitStatus> {
+    let status = runtime()?.block_on(async {
+        // Caught here, so it can't end orion; the child starts with it
+        // uncaught.
+        let _caught = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        cmd.status()
+    })?;
+    if !status.success() {
+        event_loop::leave_child_screen();
+    }
+    Ok(status)
 }
 
 /// Exec this binary again with the arguments it was started with, the

@@ -63,8 +63,12 @@ pub const STACK_POLL_MS: &str = "ORION_STACK_POLL_MS";
 /// How often (ms, default 5 s) the DAEMON reads whether you are away —
 /// the screen lock and the time since the last key — for the phone
 /// bridge. `0` turns the reading off, as the e2e tests do: then only the
-/// hand flag (⌘⇧A) makes you away. It runs only while Slack is connected.
+/// hand flag (⌘⇧A) makes you away. With Slack signed out the reading only
+/// decides whether this Mac is kept awake.
 pub const AWAY_POLL_MS: &str = "ORION_AWAY_POLL_MS";
+/// `0`: the DAEMON never touches this Mac's sleep while you are away
+/// (`stay_awake`), as the e2e tests need. `1`: a DEV INSTANCE does too.
+pub const STAY_AWAKE: &str = "ORION_STAY_AWAKE";
 /// How long (ms, default 20 s) after a phone answer goes into a dialog
 /// the DAEMON looks again: a session still waiting on the same thing
 /// didn't take it, and its phone message gets its buttons back. The e2e
@@ -84,6 +88,9 @@ pub const SLACK_TOKENS: &str = "ORION_SLACK_TOKENS";
 pub const LOG: &str = "ORION_LOG";
 /// Overrides the install script URL `orion upgrade` / `orion ssh` fetch.
 pub const INSTALL_URL: &str = "ORION_INSTALL_URL";
+/// The machine whose Remote Machines screen opened this orion over ssh;
+/// `orion ssh` sets it on the far side.
+pub const SSH_FROM: &str = "ORION_SSH_FROM";
 /// Editor command the file modals open in place of fresh.
 pub const EDITOR: &str = "ORION_EDITOR";
 /// Cadence in seconds of the TUI's check for a newer published release
@@ -182,6 +189,16 @@ pub const PANE_COLOR_OVERRIDES: &[&str] = &["NO_COLOR", "FORCE_COLOR"];
 /// Whether this process is a `make dev` DEV INSTANCE ([`DEV_INSTANCE`]).
 pub fn dev_instance() -> bool {
     non_empty(DEV_INSTANCE).is_some_and(|v| v != "0")
+}
+
+/// Whether orion may touch this machine's sleep ([`STAY_AWAKE`]): on a Mac,
+/// though a DEV INSTANCE, which shares it with the real orion, only asked to.
+pub fn stay_awake_allowed() -> bool {
+    cfg!(target_os = "macos")
+        && match non_empty(STAY_AWAKE).as_deref() {
+            Some(set) => set != "0",
+            None => !dev_instance(),
+        }
 }
 
 /// The value of `var`, treating unset and empty the same way — an empty

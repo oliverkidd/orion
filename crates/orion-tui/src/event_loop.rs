@@ -2,16 +2,14 @@
 
 use crate::agent_picker::{self, kind_label, KindPicker};
 use crate::app::{
-    clamp_selection, AgentLaunchDraft, App, AttachedTerm, ConfirmDialog, ConnState, ContextMenu,
-    DiffView, FileFinder, Focus, GrepView, HelpView, HitTarget, LinkRow, MenuAction, MenuFilter,
-    MenuItem, Overlay, Palette, PaletteTarget, PendingAction, PendingIntent, PointerShape,
-    PromptDialog, PromptKind, SessionRow, SettingsView, SubmenuKind, TermSelection,
-    WorktreeRollback,
+    AgentLaunchDraft, App, AttachedTerm, ConfirmDialog, ConnState, ContextMenu, DiffView,
+    FileFinder, Focus, GrepView, HelpView, HitTarget, LinkRow, MenuAction, MenuFilter, MenuItem,
+    Overlay, Palette, PaletteTarget, PendingAction, PendingIntent, PointerShape, PromptDialog,
+    PromptKind, SessionRow, SettingsView, SubmenuKind, TermSelection, WorktreeRollback,
 };
 use crate::app::{AlertKind, PrCommentAnswer};
 use crate::editor_term::{EditorEvent, EditorTerm};
 use crate::pull_request::Lookup;
-use crate::text_input::TextInput;
 use crate::tree_browser::TreeBrowser;
 use crate::{doc_select, ipc, keys, ui};
 use anyhow::Result;
@@ -43,7 +41,7 @@ mod release_watch;
 use focus_walk::{
     double_tapped, enter_terminal_pane, land_click_focus, walk_focus_back, walk_focus_forward,
 };
-pub use host_terminal::restore_terminal;
+pub use host_terminal::{leave_child_screen, restore_terminal};
 use host_terminal::{
     on_host_resize, reassert_modes, repaint, report_working_directory, setup_terminal,
     take_worker_panic, watch_held_key, MODE_REASSERT,
@@ -165,15 +163,13 @@ const SPLASH_FRAME: Duration = crate::splash::FRAME;
 /// needs-feedback rows.
 const SWEEP_FRAME: Duration = crate::app::SWEEP_FRAME;
 
-/// `Some(entry)` = quit via the hosts picker: the caller should exec
-/// `orion ssh` at it now that the terminal is restored.
 /// How the TUI ended, for the binary to act on once the terminal is
 /// restored.
 #[derive(Debug)]
 pub enum Exit {
     Quit,
-    /// The hosts picker chose a destination: exec `orion ssh` at it, the
-    /// local daemon and its sessions left up.
+    /// REMOTE MACHINES opened a destination: run `orion ssh` at it, the
+    /// local daemon and its sessions left up, then open this orion again.
     Ssh(crate::hosts::HostEntry),
     /// **Restart orion**: stop the daemon, then exec this binary afresh
     /// (`crate::restart`).
@@ -253,8 +249,14 @@ async fn main_loop(
     let mut directory_sent = None;
     let mut next_draw = tokio::time::Instant::now();
     // When the loop may paint again (FRAME PACING): back to back for a key
-    // and its answer, 60 fps under sustained output.
-    let mut pacer = pacing::FramePacer::new(next_draw);
+    // and its answer, 60 fps under sustained output (25 over ssh).
+    let mut pacer = pacing::FramePacer::new(
+        next_draw,
+        match app.is_remote {
+            true => pacing::REMOTE_FRAME_INTERVAL,
+            false => pacing::FRAME_INTERVAL,
+        },
+    );
     // THE GIT WATCHER's changes: a checkout's id, once per burst, read
     // again after a debounce (`git_watch`).
     let (watch_tx, mut watch_rx) = tokio::sync::mpsc::unbounded_channel::<WorktreeId>();
@@ -426,6 +428,7 @@ async fn main_loop(
     // REMOTE ACCESS: a Tailscale reading landed off the loop.
     let (remote_wake, mut remote_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     app.remote_wake = Some(remote_wake);
+    let mut next_remote_refresh = tokio::time::Instant::now();
     // The INPUT LATENCY PROBE (`ORION_PERF_LOG`); None outside a
     // measurement run.
     let mut perf = crate::perf::Perf::from_env();
@@ -483,6 +486,8 @@ async fn main_loop(
         let chores_wake = app.chores.next_wake().map(tokio::time::Instant::from_std);
         // When the GIT WATCHER's last burst of changes is read.
         let watch_wake = crate::git_watch::due(&app).map(tokio::time::Instant::from_std);
+        // How often what REMOTE ACCESS shows is read again, while it shows.
+        let remote_refresh = crate::machines::refresh_in(&app);
         // Whether this turn may move what THE RESOLVER and the CHORES see
         // (`resolve_owed`): every arm but those that only paint.
         let mut resolving = true;
@@ -720,7 +725,15 @@ async fn main_loop(
                 }
             }
             Some(()) = remote_rx.recv() => {
+                resolving = false;
                 app.dirty = true;
+            }
+            // Drawing asks for the readings that have aged (`machines`).
+            _ = tokio::time::sleep_until(next_remote_refresh), if remote_refresh.is_some() => {
+                resolving = false;
+                app.dirty = true;
+                next_remote_refresh =
+                    tokio::time::Instant::now() + remote_refresh.unwrap_or_default();
             }
             answer = accounts_rx.recv() => {
                 // Never None: `app.accounts_tx` keeps a sender alive.
@@ -3002,6 +3015,7 @@ pub(crate) fn close_editor(app: &mut App) {
     if let Some(program) = install {
         crate::install::closed(app, &program);
     }
+    crate::phone::editor_closed(app);
     if let Some(page) = &mut app.page {
         page.refresh();
     }
@@ -3394,8 +3408,8 @@ fn paste_into_overlay(app: &mut App, text: &str) -> bool {
             activate::diff_filter_changed(view);
         }
         // Only types while its add/edit input is open.
-        Overlay::Hosts(view) => match &mut view.input {
-            Some(input) => input.insert_str(text),
+        Overlay::Machines(view) => match &mut view.editing {
+            Some(editing) => editing.text.insert_str(text),
             None => return false,
         },
         // The name is one line; the text box keeps its newlines.
@@ -3701,11 +3715,11 @@ pub(crate) fn run_action(app: &mut App, action: crate::keymap::Action) -> Vec<Cl
 
 /// The overlays Esc closes outright rather than one stage at a time:
 /// lists and viewers, where nothing typed is lost with them. A list that
-/// has a form open on it — the hosts picker's new-host row — backs that
+/// has a form open on it — a REMOTE MACHINES address — backs that
 /// out first, through its own Esc.
 fn closes_on_esc(overlay: &Overlay) -> bool {
     match overlay {
-        Overlay::Hosts(view) => view.input.is_none(),
+        Overlay::Machines(view) => view.editing.is_none(),
         // The board's REPLY PANEL takes Esc back to the board, draft kept.
         Overlay::Palette(palette) if palette.board.reply.is_some() => false,
         // A pull request's review keeps Esc while it is writing.
@@ -4113,7 +4127,7 @@ fn dispatch_action(
         // tap jumps the boundary: l,l at Sessions crosses into the pane
         // and takes its input.
         Action::FocusLeft => walk_focus_back(app),
-        Action::Hosts => open_hosts_picker(app),
+        Action::Hosts => crate::machines::open(app),
         Action::AgentPresets => crate::preset_overlays::open_agent_presets(app),
         // Full-screen over a session with a project anywhere: the same box
         // the GRID's `p` opens, in the checkout under the grid's cursor —
@@ -5570,19 +5584,6 @@ fn show_diff_listing(
 /// Fuzzy file finder over every tracked + untracked file of the selected
 /// worktree (`f`). Same shell as `open_diff_view`: nothing opens with no
 /// worktree, and the footer says why when the path is gone or git fails.
-/// **SSH hosts** (the palette; no key by default): destinations remembered
-/// by `orion ssh`, newest first. Opens even when empty — the modal's hint
-/// is how the feature introduces itself.
-fn open_hosts_picker(app: &mut App) {
-    let mut hosts = crate::hosts::load();
-    let tailnet = crate::remote_access::tailnet_hosts(
-        crate::remote_access::current(app.remote_wake.as_ref()).as_ref(),
-        &hosts,
-    );
-    hosts.extend(tailnet);
-    app.overlay = Some(Overlay::Hosts(crate::app::HostsView::new(hosts)));
-}
-
 fn open_file_finder(app: &mut App) {
     let Some((path, branch)) = selected_checkout(app) else {
         return;
@@ -7836,58 +7837,7 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 app.overlay = None;
             }
         }
-        Overlay::Hosts(view) => {
-            // Typing a new destination (`a`): the input owns printable keys.
-            if let Some(input) = &mut view.input {
-                match key.code {
-                    _ if crate::nav::closes(&key) => view.input = None,
-                    KeyCode::Enter => {
-                        let entry = crate::hosts::parse_destination(input);
-                        view.input = None;
-                        // Nothing typed = cancel; otherwise connect exactly
-                        // like `orion ssh host [dir]` would.
-                        if let Some(entry) = entry {
-                            activate::host(app, entry);
-                        }
-                    }
-                    // Everything else is the line editor's: arrows,
-                    // ⌥←/⌥→ by word, the readline chords (text_input).
-                    _ => {
-                        input.handle_key(&key);
-                    }
-                }
-                return;
-            }
-            match key.code {
-                _ if crate::nav::closes(&key) => app.overlay = None,
-                KeyCode::Char('q') | KeyCode::Char('h') => app.overlay = None,
-                KeyCode::Char('j') | KeyCode::Down => {
-                    view.selected = clamp_selection(view.selected as i64 + (1), view.hosts.len());
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    view.selected = clamp_selection(view.selected as i64 + (-1), view.hosts.len());
-                }
-                // A destination the list doesn't have yet — typed here so an
-                // open orion never needs a shell for `orion ssh`.
-                _ if ui::hosts_keys::NEW.matches(&key) => view.input = Some(TextInput::new()),
-                // Enter hands off: quit the TUI, then the binary execs a
-                // fresh `orion ssh` at the entry (the daemon and its
-                // sessions stay up).
-                _ if ui::hosts_keys::CONNECT.matches(&key) => {
-                    if let Some(entry) = view.hosts.get(view.selected).cloned() {
-                        activate::host(app, entry);
-                    }
-                }
-                // Forget the entry — no confirm, the next `orion ssh` to it
-                // just re-adds it.
-                _ if ui::hosts_keys::REMOVE.matches(&key) && view.selected < view.hosts.len() => {
-                    let entry = view.hosts.remove(view.selected);
-                    view.selected = clamp_selection(view.selected as i64, view.hosts.len());
-                    crate::hosts::remove(&entry);
-                }
-                _ => {}
-            }
-        }
+        Overlay::Machines(_) => crate::machines::handle_key(app, key),
         Overlay::AgentPresets(_) => crate::preset_overlays::handle_list_key(app, key, out),
         Overlay::AgentPresetEditor(_) => crate::preset_overlays::handle_editor_key(app, key),
         Overlay::PullRequests(_) => crate::pr_modal::handle_key(app, key, out),
@@ -8806,12 +8756,6 @@ fn connection_cmd(app: &mut App, connection: crate::config::Connection, connect:
         // The Slack tokens' prompts, or forgetting them: each says its own.
         (Connection::Slack, true) => return crate::phone::connect(app),
         (Connection::Slack, false) => return crate::phone::disconnect(app),
-        // The next step missing; a modal it opens says its own.
-        (Connection::Remote, true) => match crate::remote_access::connect(app) {
-            Some(note) => note,
-            None => return,
-        },
-        (Connection::Remote, false) => crate::remote_access::disconnect(),
     };
     if let Some(view) = settings_mut(app) {
         view.info(note);
@@ -12415,33 +12359,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, out: &mut Vec<ClientRequest>) 
         crate::takeaways_view::handle_mouse(app, mouse, mouse_pos);
         return;
     }
-    // Hosts picker: the wheel moves the selection, a click on a row connects
-    // (the context-menu convention — rows are actions, not editable items);
-    // everything else inside the box is swallowed.
-    if let Some(Overlay::Hosts(view)) = &mut app.overlay {
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                view.selected = clamp_selection(view.selected as i64 + (-1), view.hosts.len());
-                app.dirty = true;
-            }
-            MouseEventKind::ScrollDown => {
-                view.selected = clamp_selection(view.selected as i64 + (1), view.hosts.len());
-                app.dirty = true;
-            }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let list = view.list_area;
-                let first = view.window_start(list.height as usize);
-                if let Some(index) =
-                    crate::list_hit::row_at(list, first, view.hosts.len(), mouse_pos)
-                {
-                    view.selected = index;
-                    let entry = view.hosts[index].clone();
-                    activate::host(app, entry);
-                }
-                app.dirty = true;
-            }
-            _ => {}
-        }
+    if matches!(&app.overlay, Some(Overlay::Machines(_))) {
+        crate::machines::handle_mouse(app, mouse, mouse_pos);
         return;
     }
     // FILE TABS: a tab label switches, the body takes the preview cursor,
@@ -13413,8 +13332,12 @@ pub(crate) fn handle_server_event(app: &mut App, event: ServerEvent, out: &mut V
         ServerEvent::Visits { visits } => {
             app.visits = visits;
         }
-        ServerEvent::AwayChanged { away, by_hand } => {
-            crate::phone::away_changed(app, away, by_hand);
+        ServerEvent::AwayChanged {
+            away,
+            by_hand,
+            awake,
+        } => {
+            crate::phone::away_changed(app, away, by_hand, awake);
         }
         ServerEvent::SlackStatus { status } => crate::phone::slack_changed(app, status),
         ServerEvent::FactoryAction {
@@ -14020,6 +13943,7 @@ mod tests {
     use super::*;
     use crate::app::FeedbackAlert;
     use crate::open_url::{take_opened, take_opened_as};
+    use crate::text_input::TextInput;
     use orion_core::{AgentId, LinkId, ServerEvent, SessionRef};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
@@ -37036,146 +36960,6 @@ mod tests {
         });
     }
 
-    // ---- ssh hosts picker ----
-
-    /// Route the host store at a temp file and pre-seed it with two
-    /// destinations, "old@one" first, then "new@two /srv/app" (so the list
-    /// reads newest-first: new@two, old@one).
-    fn with_seeded_hosts(f: impl FnOnce()) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ssh_hosts.json");
-        crate::hosts::with_hosts_path(path, || {
-            crate::hosts::record("old@one", None);
-            crate::hosts::record("new@two", Some("/srv/app"));
-            f();
-        });
-    }
-
-    #[test]
-    fn shift_h_opens_hosts_picker_newest_first() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            let Some(Overlay::Hosts(view)) = &app.overlay else {
-                panic!(
-                    "shift+h should open the hosts picker, got {:?}",
-                    app.overlay
-                );
-            };
-            assert_eq!(view.hosts.len(), 2);
-            assert_eq!(view.hosts[0].host, "new@two", "most recent first");
-            assert_eq!(view.hosts[0].path.as_deref(), Some("/srv/app"));
-            assert_eq!(view.hosts[1].host, "old@one");
-            assert_eq!(view.selected, 0);
-
-            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains("SSH Hosts"), "title rendered:\n{text}");
-            assert!(text.contains("new@two"), "hosts rendered:\n{text}");
-            assert!(text.contains("/srv/app"), "start dir rendered:\n{text}");
-            assert!(text.contains("just now"), "ago label rendered:\n{text}");
-
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(app.overlay.is_none(), "Esc closes the picker");
-            assert!(!app.should_quit);
-        });
-    }
-
-    #[test]
-    fn hosts_enter_quits_with_the_selected_destination() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(app.should_quit, "Enter hands off by quitting");
-            assert!(app.overlay.is_none());
-            let entry = app.pending_ssh.as_ref().expect("handoff target set");
-            assert_eq!(entry.host, "old@one");
-            assert_eq!(entry.path, None);
-        });
-    }
-
-    #[test]
-    fn hosts_d_removes_the_entry_and_persists() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            match &app.overlay {
-                Some(Overlay::Hosts(view)) => {
-                    assert_eq!(view.hosts.len(), 1, "row dropped in place");
-                    assert_eq!(view.hosts[0].host, "old@one");
-                    assert_eq!(view.selected, 0, "cursor clamped");
-                }
-                other => panic!("picker should stay open, got {other:?}"),
-            }
-            let left = crate::hosts::load();
-            assert_eq!(left.len(), 1, "removal reached the store");
-            assert_eq!(left[0].host, "old@one");
-        });
-    }
-
-    #[test]
-    fn hosts_click_on_a_row_connects_and_outside_closes() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            // Draw once so the modal writes back its hit-test rects.
-            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let list = match &app.overlay {
-                Some(Overlay::Hosts(view)) => view.list_area,
-                other => panic!("picker open, got {other:?}"),
-            };
-            // Click the second row: connect to it.
-            handle_mouse(
-                &mut app,
-                mev(
-                    MouseEventKind::Down(MouseButton::Left),
-                    list.x + 1,
-                    list.y + 1,
-                ),
-                &mut out,
-            );
-            assert!(app.should_quit, "click connects");
-            assert_eq!(app.pending_ssh.as_ref().unwrap().host, "old@one");
-
-            // Reopened, a click outside the modal closes it.
-            app.should_quit = false;
-            app.pending_ssh = None;
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            handle_mouse(
-                &mut app,
-                mev(MouseEventKind::Down(MouseButton::Left), 0, 0),
-                &mut out,
-            );
-            assert!(app.overlay.is_none(), "outside click closes");
-            assert!(!app.should_quit);
-        });
-    }
-
     // ---- a click outside any modal dismisses it ----
 
     /// Draw once so the modal writes back its hit-test rect, and return it.
@@ -38869,15 +38653,9 @@ mod tests {
                 None,
             ),
             (
-                "Hosts",
+                "Machines",
                 |app| {
-                    app.overlay = Some(Overlay::Hosts(crate::app::HostsView::new(vec![
-                        crate::hosts::HostEntry {
-                            host: "old@one".into(),
-                            path: None,
-                            last_used_ms: 1,
-                        },
-                    ])));
+                    app.overlay = Some(Overlay::Machines(Default::default()));
                 },
                 None,
             ),
@@ -39144,7 +38922,7 @@ mod tests {
             Overlay::CleanWorktrees(_) => "CleanWorktrees",
             Overlay::OpenRepo(_) => "OpenRepo",
             Overlay::CloneRepo(_) => "CloneRepo",
-            Overlay::Hosts(_) => "Hosts",
+            Overlay::Machines(_) => "Machines",
             Overlay::AgentPresets(_) => "AgentPresets",
             Overlay::AgentPresetEditor(_) => "AgentPresetEditor",
             Overlay::PullRequests(_) => "PullRequests",
@@ -39213,7 +38991,7 @@ mod tests {
     /// A left-click off the modal's box is the mouse's way out of all of
     /// them, and it lands exactly where Esc would. What a click *inside* the
     /// box does is each modal's own business — a row is an action in the
-    /// CONTEXT MENU, the HOSTS PICKER and the AGENT PRESETS list, inert in
+    /// CONTEXT MENU, REMOTE MACHINES and the AGENT PRESETS list, inert in
     /// the rest — so the per-modal tests above own that half.
     #[test]
     fn a_click_outside_closes_every_overlay() {
@@ -39377,96 +39155,6 @@ mod tests {
                 "outside click closes the whole menu, not one level: {:?}",
                 app.overlay
             );
-        });
-    }
-
-    #[test]
-    fn hosts_a_types_a_new_destination_and_enter_connects() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE, &mut out);
-            // While typing, list verbs are just characters — q must not
-            // close, d must not delete.
-            for c in "qd@db /var".chars() {
-                press(&mut app, KeyCode::Char(c), KeyModifiers::NONE, &mut out);
-            }
-            match &app.overlay {
-                Some(Overlay::Hosts(view)) => {
-                    assert_eq!(view.input.as_deref(), Some("qd@db /var"));
-                    assert_eq!(view.hosts.len(), 2, "d typed, not deleted");
-                }
-                other => panic!("picker should stay open, got {other:?}"),
-            }
-            // Draw shows the input row.
-            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains("+ qd@db /var"), "input row rendered:\n{text}");
-
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(app.should_quit, "Enter connects to the typed host");
-            let entry = app.pending_ssh.as_ref().expect("handoff target set");
-            assert_eq!(entry.host, "qd@db");
-            assert_eq!(entry.path.as_deref(), Some("/var"));
-        });
-    }
-
-    #[test]
-    fn hosts_input_esc_cancels_and_empty_enter_is_a_noop() {
-        with_seeded_hosts(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            match &app.overlay {
-                Some(Overlay::Hosts(view)) => {
-                    assert!(view.input.is_none(), "empty Enter cancels the input");
-                }
-                other => panic!("picker should stay open, got {other:?}"),
-            }
-            assert!(!app.should_quit);
-            press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            match &app.overlay {
-                Some(Overlay::Hosts(view)) => assert!(view.input.is_none()),
-                other => panic!("Esc only cancels the input, got {other:?}"),
-            }
-        });
-    }
-
-    #[test]
-    fn empty_hosts_picker_shows_the_hint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ssh_hosts.json");
-        crate::hosts::with_hosts_path(path, || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            out.extend(crate::event_loop::run_action(
-                &mut app,
-                crate::keymap::Action::Hosts,
-            ));
-            assert!(matches!(app.overlay, Some(Overlay::Hosts(_))));
-            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(
-                text.contains("no hosts yet"),
-                "empty state introduces the feature:\n{text}"
-            );
-            // Backspace on the empty list must not panic or write.
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(!app.should_quit, "Enter on an empty list is a no-op");
         });
     }
 

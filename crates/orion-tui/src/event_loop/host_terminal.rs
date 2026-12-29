@@ -100,6 +100,16 @@ pub(super) fn setup_terminal() -> Result<HostTerminal> {
     Ok(Terminal::new(CrosstermBackend::new(writer))?)
 }
 
+/// Undo what an orion on the far side of a dropped ssh left set: every mode
+/// it turns on goes off, whether or not it had got that far.
+pub fn leave_child_screen() {
+    KITTY_PUSHED.store(true, Ordering::Relaxed);
+    restore_terminal();
+    // Leaving the alternate screen puts the cursor back where it was before
+    // ssh, whose last words are below: to the bottom, clear of them.
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::MoveTo(0, 998));
+}
+
 pub fn restore_terminal() {
     use crossterm::{execute, terminal::*};
     // Pop while still on the alternate screen — kitty keeps a keyboard-flag

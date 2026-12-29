@@ -1,9 +1,9 @@
-//! Recently-used `orion ssh` destinations, backing the TUI's SSH hosts
-//! picker (the palette's **SSH hosts**; no key by default).
+//! Recently-used `orion ssh` destinations, backing the TUI's REMOTE
+//! MACHINES screen (`machines`).
 //!
 //! A plain JSON list in the data dir, most-recent first. `orion ssh`
-//! records every launch (typed invocations and picker handoffs both run
-//! through it), the picker deletes entries. A missing or malformed file
+//! records every launch (typed invocations and the screen's both run
+//! through it), the screen edits and deletes entries. A missing or malformed file
 //! reads as empty — the list is a convenience cache, never load-bearing.
 
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ pub struct HostEntry {
     /// Remote start directory, when one was given.
     #[serde(default)]
     pub path: Option<String>,
-    /// Unix millis of the last connection, for the picker's "2h ago" label.
+    /// Unix millis of the last connection, for the "2h ago" label.
     #[serde(default)]
     pub last_used_ms: i64,
 }
@@ -31,6 +31,16 @@ impl HostEntry {
             Some(p) => format!("{} {}", self.host, p),
             None => self.host.clone(),
         }
+    }
+
+    /// The machine alone, without who to log in as.
+    pub fn address(&self) -> &str {
+        self.host.rsplit_once('@').map_or(&self.host, |(_, a)| a)
+    }
+
+    /// Who to log in as, when it says.
+    pub fn user(&self) -> Option<&str> {
+        self.host.rsplit_once('@').map(|(user, _)| user)
     }
 }
 
@@ -50,6 +60,14 @@ pub fn record(host: &str, path: Option<&str>) {
 pub fn remove(entry: &HostEntry) {
     if let Err(err) = remove_at(&store_path(), entry) {
         tracing::warn!(?err, "failed to remove ssh host");
+    }
+}
+
+/// `was` becomes `entry`, in its place; one never remembered is added at
+/// the front.
+pub fn replace(was: &HostEntry, entry: &HostEntry) {
+    if let Err(err) = replace_at(&store_path(), was, entry) {
+        tracing::warn!(?err, "failed to change ssh host");
     }
 }
 
@@ -144,6 +162,19 @@ fn remove_at(store: &Path, entry: &HostEntry) -> std::io::Result<()> {
     save_to(store, &hosts)
 }
 
+fn replace_at(store: &Path, was: &HostEntry, entry: &HostEntry) -> std::io::Result<()> {
+    let mut hosts = load_from(store);
+    let at = hosts
+        .iter()
+        .position(|e| e.label() == was.label())
+        .unwrap_or(0);
+    // Itself, and a twin it was changed into.
+    hosts.retain(|e| e.label() != was.label() && e.label() != entry.label());
+    hosts.insert(at.min(hosts.len()), entry.clone());
+    hosts.truncate(MAX_HOSTS);
+    save_to(store, &hosts)
+}
+
 fn save_to(store: &Path, hosts: &[HostEntry]) -> std::io::Result<()> {
     let value = serde_json::to_value(hosts)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
@@ -231,6 +262,26 @@ mod tests {
         let left = load_from(&path);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].path, None, "the dir-less twin survives");
+    }
+
+    #[test]
+    fn a_changed_entry_keeps_its_place_and_a_new_one_goes_first() {
+        let (_dir, path) = store();
+        for (i, host) in ["c@three", "b@two", "a@one"].iter().enumerate() {
+            record_at(&path, host, None, i as i64).unwrap();
+        }
+        let entry = |label: &str| parse_destination(label).unwrap();
+        let labels = || -> Vec<String> { load_from(&path).iter().map(|e| e.label()).collect() };
+        replace_at(&path, &entry("b@two"), &entry("me@two /srv")).unwrap();
+        assert_eq!(labels(), ["a@one", "me@two /srv", "c@three"]);
+        replace_at(&path, &entry("tail-mac"), &entry("me@tail-mac")).unwrap();
+        assert_eq!(labels()[0], "me@tail-mac");
+        // Changed into one already there: one of them is left.
+        replace_at(&path, &entry("c@three"), &entry("a@one")).unwrap();
+        assert_eq!(labels(), ["me@tail-mac", "me@two /srv", "a@one"]);
+        assert_eq!(entry("me@two /srv").address(), "two");
+        assert_eq!(entry("me@two").user(), Some("me"));
+        assert_eq!(entry("two").user(), None);
     }
 
     #[test]

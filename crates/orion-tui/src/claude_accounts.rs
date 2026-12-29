@@ -656,6 +656,19 @@ pub struct AuthCommand {
     pub title: String,
 }
 
+impl AuthCommand {
+    /// `script`, run by `sh` in the home folder.
+    pub fn script(title: &str, script: String) -> Self {
+        Self {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            env: Vec::new(),
+            cwd: orion_core::env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+            title: title.into(),
+        }
+    }
+}
+
 /// `claude auth login` for `entry`, in its config dir: Claude Code's own
 /// browser sign-in, with `--email` filling the login page when one is
 /// given, and on a Mac that page opening in a private window

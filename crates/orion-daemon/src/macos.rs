@@ -1,7 +1,9 @@
 //! The macOS readings the DAEMON takes in-process, through IOKit and
 //! CoreFoundation directly — a handful of declarations rather than a
 //! binding crate — where it used to spawn `ioreg`: whether you are idle and
-//! whether the screen is locked (`away`), and what powers the Mac (`power`).
+//! whether the screen is locked (`away`), whether the lid is shut and the
+//! assertion that keeps the Mac from dozing off (`stay_awake`), and what
+//! powers the Mac (`power`).
 //! Every object the system hands back is owned here and released on drop.
 //! macOS only; `away` and `power` answer for other systems themselves.
 
@@ -31,6 +33,13 @@ extern "C" {
     fn IOObjectRelease(object: IoObject) -> i32;
     fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;
     fn IOPSGetProvidingPowerSourceType(snapshot: CFTypeRef) -> CFTypeRef;
+    fn IOPMAssertionCreateWithName(
+        kind: CFTypeRef,
+        level: u32,
+        name: CFTypeRef,
+        id: *mut u32,
+    ) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -74,6 +83,19 @@ impl Drop for Owned {
 struct Entry(IoObject);
 
 impl Entry {
+    /// The service named `name`.
+    fn service(name: &CStr) -> Option<Self> {
+        // SAFETY: `IOServiceMatching` returns a dictionary the next call
+        // consumes; a null one is never passed on.
+        unsafe {
+            let matching = IOServiceMatching(name.as_ptr());
+            if matching.is_null() {
+                return None;
+            }
+            Self::new(IOServiceGetMatchingService(MAIN_PORT_DEFAULT, matching))
+        }
+    }
+
     fn new(object: IoObject) -> Option<Self> {
         (object != 0).then_some(Self(object))
     }
@@ -113,16 +135,7 @@ fn boolean(cf: CFTypeRef) -> Option<bool> {
 /// Nanoseconds since the last key or mouse movement. `HIDIdleTime` is
 /// a number on every current release, raw bytes on some older ones.
 pub(crate) fn hid_idle() -> Option<Duration> {
-    // SAFETY: `IOServiceMatching` returns a dictionary the next call
-    // consumes; a null one is never passed on.
-    let service = unsafe {
-        let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
-        if matching.is_null() {
-            return None;
-        }
-        Entry::new(IOServiceGetMatchingService(MAIN_PORT_DEFAULT, matching))?
-    };
-    let value = service.property(c"HIDIdleTime")?;
+    let value = Entry::service(c"IOHIDSystem")?.property(c"HIDIdleTime")?;
     number_or_bytes(value.0).map(Duration::from_nanos)
 }
 
@@ -172,6 +185,42 @@ pub(crate) fn screen_locked() -> Option<bool> {
         }
     }
     (!flags.is_empty()).then(|| flags.contains(&true))
+}
+
+/// Whether the lid is shut; None on a Mac without one.
+pub(crate) fn lid_shut() -> Option<bool> {
+    boolean(
+        Entry::service(c"IOPMrootDomain")?
+            .property(c"AppleClamshellState")?
+            .0,
+    )
+}
+
+/// `kIOPMAssertionLevelOn`.
+const ASSERTION_ON: u32 = 255;
+
+/// A power assertion keeping the Mac from sleeping for want of use, held
+/// until dropped, or until the process ends. Shutting the lid still
+/// sleeps it.
+pub(crate) struct AwakeAssertion(u32);
+
+impl AwakeAssertion {
+    pub(crate) fn new() -> Option<Self> {
+        let kind = cf_string(c"PreventUserIdleSystemSleep")?;
+        let name = cf_string(c"orion: sessions stay reachable while you are away")?;
+        let mut id = 0;
+        // SAFETY: both strings are live, and `id` is written on success.
+        let made =
+            unsafe { IOPMAssertionCreateWithName(kind.0, ASSERTION_ON, name.0, &mut id) } == 0;
+        made.then_some(Self(id))
+    }
+}
+
+impl Drop for AwakeAssertion {
+    fn drop(&mut self) {
+        // SAFETY: an assertion this code made, released once.
+        unsafe { IOPMAssertionRelease(self.0) };
+    }
 }
 
 /// Whether the Mac runs on its battery now: the source providing power,

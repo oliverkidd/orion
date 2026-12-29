@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// Bump on any breaking change to these enums. The daemon refuses mismatched
 /// clients; the client then offers a kill-and-restart of the old daemon.
-pub const PROTOCOL_VERSION: u32 = 63;
+pub const PROTOCOL_VERSION: u32 = 64;
 
 /// What the reader of a frame its build can't decode is told to do. The
 /// frames are positional msgpack, so a peer built from different protocol
@@ -476,8 +476,14 @@ pub enum ClientRequest {
     /// Fire-and-forget: AWAY BY HAND (⌘⇧A) on or off. Off is also what a
     /// TUI sends on its first key after the flag went on — you are back.
     /// Every subscriber hears `AwayChanged`.
+    ///
+    /// On also keeps the Mac awake, lid shut included, and off lets it
+    /// sleep again, unless `keep_awake`: an orion over ssh says you are
+    /// back at the keys, not back at this Mac.
     SetAway {
         on: bool,
+        #[serde(default)]
+        keep_awake: bool,
     },
 
     /// Fire-and-forget: the Slack tokens in the Keychain changed (the
@@ -930,9 +936,13 @@ pub enum ServerEvent {
     /// AWAY changed (`orion_core::away`): you count as away, or are back.
     /// `by_hand` is the ⌘⇧A flag, which the next key in any TUI clears.
     /// Sent right after `Snapshot` too.
+    /// `awake` is whether that flag keeps the Mac awake, which outlasts it
+    /// when the key came from an orion over ssh.
     AwayChanged {
         away: bool,
         by_hand: bool,
+        #[serde(default)]
+        awake: crate::away::Awake,
     },
 
     /// Every session's recent work in checkouts that aren't its own

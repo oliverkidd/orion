@@ -34,6 +34,7 @@ pub mod slack;
 pub mod spare;
 pub mod stacks;
 pub mod status;
+pub mod stay_awake;
 pub mod store;
 pub mod transcript;
 
@@ -442,8 +443,11 @@ async fn serve() -> Result<()> {
 
     // PHONE BRIDGE: Slack's socket (`slack`), whether you are away
     // (`away`), and the DMs a waiting session sends while you are
-    // (`phone`). With no Slack tokens saved, nothing polls.
+    // (`phone`). With no Slack tokens saved, only the away
+    // reading does, for STAY AWAKE.
     tokio::spawn(slack::run(daemon.clone()));
+    // A Mac an earlier daemon was keeping awake is this one's to let sleep.
+    daemon.resume_awake();
     tokio::spawn(away::watch(daemon.clone(), away::pace()));
     tokio::spawn(phone::watch(daemon.clone()));
     // A restart swept red rows to disconnected and resumed them before the

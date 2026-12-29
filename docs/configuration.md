@@ -130,9 +130,9 @@ save. A key inside an entry this build doesn't know is kept.
 ### Connections
 
 What orion reaches outside itself through, a section each (**Connections** in the command palette
-opens Settings here): **AWAY AND PHONE**, **SLACK**, **REMOTE ACCESS**,
+opens Settings here): **AWAY AND PHONE**, **SLACK**,
 **MICROSOFT 365** and **GITHUB AND LINEAR**. `←→` changes a row, `Enter` edits it, `Tab` goes on
-to the next tab and `Esc` closes. SLACK, REMOTE ACCESS and MICROSOFT 365 each have a status row: `c` (or `Enter`)
+to the next tab and `Esc` closes. SLACK and MICROSOFT 365 each have a status row: `c` (or `Enter`)
 connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A section whose rows haven't arrived yet reads
 `not connected`, and its keys below are read as they are written.
 
@@ -143,7 +143,7 @@ connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A
 |---|---|---|
 | Away when the screen locks | `on` | The screen locking counts as away. |
 | Away after no keys or mouse | `10m` | `never`, `5m`, `10m`, `15m`, `30m` or `60m` with no keys or mouse. |
-| Away by hand | `⌘⇧A` | Says which key does it; `Enter` here does it too. Your next key, in any orion, clears it. |
+| Away by hand | `⌘⇧A` | Says which key does it; `Enter` here does it too. It also keeps this Mac [awake](how-it-works.md#stay-awake), lid shut too. Your next key, in any orion, clears it. |
 | Send to your phone while away | `questions, plans, crashes` | `←→` steps through every mix of the three, down to `nothing`. |
 | Quiet hours | `22:00 to 07:00` | Nothing goes to your phone between them; a question or plan still waiting as they end goes then. `Enter` types them (`22:00 to 07:00`, `22:00-07:00`); empty is `off`. |
 
@@ -156,17 +156,6 @@ it has no settings.
 The software factory's Slack cards follow the same rule: a card to you goes to Slack only while you
 are away and outside quiet hours. At the desk it shows in orion instead, and goes to Slack, once, if
 it is still open when you go away.
-
-**REMOTE ACCESS · from your other laptops, over Tailscale** — one **Status** row: `on · <this Mac's
-tailnet name>`, or what is missing. `c` on it does the next step, one a press: installs Tailscale
-(`brew install --cask tailscale-app`, in the install modal; its download page without Homebrew),
-signs you in (`tailscale up` in a terminal modal, the app started first; the browser finishes it),
-then opens System Settings at Sharing for **Remote Login**, which macOS leaves to you. With all
-three it says how to connect; `o` disconnects (`tailscale down`). Do the same on your other laptop
-(Remote Login isn't needed there), signed in to the same tailnet, and its **SSH hosts** picker lists
-this Mac: `orion ssh <its name>` works from anywhere, enterprise wifi included, since both ends
-connect out. Keep this Mac awake while you're away. Tailscale isn't part of orion's install: it
-needs your admin password and a sign-in, so it waits until you ask for it here.
 
 **SLACK** — the **Workspace** row says which workspace orion is signed in to, `connecting…`, what
 is wrong, or `not connected`. `c` on it asks for the three tokens of the Orion Slack app in turn —
@@ -579,8 +568,32 @@ any other editor, opened as `<command> +<line> <file>`.
 `orion ssh <host> [dir]` opens orion on another machine over `ssh -t`, installing it there first
 when it is missing. What you drive is the remote's own orion: its daemon, sessions and settings.
 Nothing of this machine's travels with it. Each destination is remembered in `ssh_hosts.json`
-(newest first, up to 20); **SSH hosts** in the palette lists them: `Enter` connects, `a` adds one,
-`d` forgets one. Connecting quits this TUI and runs `orion ssh`; the local daemon keeps running.
+(newest first, up to 20).
+
+### Remote Machines
+
+**Remote Machines** (`⌘⇧M`) sets this Mac up to be reached and opens the others. On the left are this
+Mac, then the machines you have opened and the Macs and Linux boxes on your tailnet, online first.
+
+**This Mac** is a checklist, and `Enter` does the next step: installs Tailscale (`brew install --cask
+tailscale-app`, in the install modal; its download page without Homebrew), signs you in (`tailscale
+up` in a terminal modal, the app started first; the browser finishes it), then opens System Settings
+at Sharing for **Remote Login**, which macOS leaves to you. `o` disconnects (`tailscale down`). Do the
+same on your other laptop, signed in to the same Tailscale account; Remote Login isn't needed there.
+Tailscale isn't part of orion's install: it needs your admin password and a sign-in, so it waits until
+you ask for it here.
+
+**Another machine's** page says whether it is online and how good the way there is: `direct`, or
+`relayed` through Tailscale's servers when the network you are on blocks a direct one, which makes
+typing lag. `Enter` opens orion there, `⌘E` (`e`) changes who to log in as and the folder it starts
+in, `⌘⌫` (`d`) forgets it, and `a` adds one by address, `user@host [dir]`.
+
+This terminal then shows the other machine's orion, with a bar along the top saying which machine it
+is and how the connection is doing. `⌘⇧M` there comes back to this orion, and so does quitting; the
+other machine's sessions carry on, as yours here did meanwhile. A connection that fails says why, one
+that drops says it ended, and both wait for `Enter` before coming back. Over ssh orion redraws at most 25 times a second, not
+60, so output doesn't queue up ahead of what you type. `orion ssh` typed in a shell ends in that shell
+instead, without the bar.
 
 To back up or move settings, copy `config.json` (it applies at once) and `agent_presets.json`.
 
@@ -704,7 +717,8 @@ Everything orion writes under its data dir:
 | `ORION_MICROSOFT_POLL_SECS` | how often to read your Microsoft 365 calendar while meeting takeaways is on, and how old a read the footer's next meeting takes before reading again as you come back to the window (default 1800; `0` off) |
 | `ORION_MEETING_TAKEAWAYS_POLL_SECS` | `0` turns off meeting takeaways' looks for a finished Teams meeting's transcript, which are made 2, 10 and 30 minutes after it ends |
 | `ORION_MICROSOFT_GRAPH_URL`, `ORION_MICROSOFT_TOKEN` | a Microsoft Graph base URL and access token used instead of `https://graph.microsoft.com/v1.0` and your sign-in (tests: a fake Graph) |
-| `ORION_AWAY_POLL_MS` | how often the DAEMON reads whether you are away, from the screen lock and the time since your last key, while Slack is connected (default 5000; `0` off, so only `⌘⇧A` makes you away) |
+| `ORION_AWAY_POLL_MS` | how often the DAEMON reads whether you are away, from the screen lock and the time since your last key (default 5000; `0` off, so only `⌘⇧A` makes you away) |
+| `ORION_STAY_AWAKE` | `0`: orion never touches this Mac's sleep while you are away (tests); `1`: a `make dev` instance does too, which otherwise leaves it alone |
 | `ORION_PHONE_ANSWER_CHECK_MS` | how long after a phone answer goes into a dialog the DAEMON looks again: a session still waiting on the same thing didn't take it, and its Slack message gets its buttons back (default 20000) |
 | `ORION_SLACK_API_URL`, `ORION_SLACK_TOKENS` | a Slack Web API base URL used instead of `https://slack.com/api`, and the three tokens as `<app>,<bot>,<user>` used instead of the Keychain's (tests: a fake Slack) |
 | `ORION_NO_CHECKIN` | set: the Slack DM works without the check-in agent — a plain DM re-sends what waits and words in a message's thread answer its session (tests) |

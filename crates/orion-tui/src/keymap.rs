@@ -900,11 +900,11 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         action: Action::Hosts,
         id: "hosts",
-        label: "SSH hosts",
-        hint: "Connect to a saved ssh host (restarts orion over ssh)",
+        label: "Remote Machines",
+        hint: "Your other machines: open orion on one of them, and set this Mac up to be reached from them. In an orion opened that way, the way back",
         group: "GENERAL",
         scope: Scope::Global,
-        defaults: &[],
+        defaults: &["cmd+shift+m"],
     },
     ActionSpec {
         action: Action::Settings,
@@ -919,7 +919,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         action: Action::AwayToggle,
         id: "away_toggle",
         label: "Away by hand",
-        hint: "Say you are away until your next key: a session that starts waiting or crashes goes to your phone as a Slack DM (Settings › Connections)",
+        hint: "Say you are away until your next key: this Mac stays awake, lid shut too (disable sleep), and a session that starts waiting or crashes goes to your phone as a Slack DM (Settings › Connections)",
         group: "GENERAL",
         scope: Scope::Global,
         defaults: &["cmd+shift+a"],

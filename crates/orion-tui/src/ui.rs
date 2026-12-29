@@ -149,7 +149,6 @@ const HELP_W: u16 = 92;
 const HELP_KEY_W: usize = 14;
 /// Wide enough for the tab strip and the longest row with its value and hint.
 const SETTINGS_W: u16 = 90;
-const HOSTS_W: u16 = 64;
 /// Layout floor for a split modal's right pane. Deliberately below
 /// `MIN_DIFF_PANE_W`: the file list is clamped to keep that minimum first,
 /// so on a tiny screen this lets the layout squeeze the diff/preview pane
@@ -252,9 +251,16 @@ fn draw_screen(f: &mut Frame, app: &mut App) {
     app.host_cursor = None;
     app.welcome_on_screen = false;
 
+    // An orion opened from another machine says so along the top.
+    let mut screen = f.area();
+    if app.ssh_from.is_some() && screen.height > FOOTER_ROWS + 4 {
+        let [row, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(screen);
+        screen = rest;
+        crate::machines::draw_bar(f, app, row);
+    }
     // The RULE REVIEW's BANNER takes the top row while rules wait on a
     // sign-off; everything else draws under it.
-    let mut screen = f.area();
     if crate::rule_review::banner_up(app) && screen.height > FOOTER_ROWS + 4 {
         let row = Rect {
             height: 1,
@@ -1928,12 +1934,6 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                                 SettingKind::Connection(Connection::Slack) => {
                                     crate::phone::status_label(&app.slack_status)
                                 }
-                                SettingKind::Connection(Connection::Remote) => {
-                                    crate::remote_access::label(
-                                        crate::remote_access::current(app.remote_wake.as_ref())
-                                            .as_ref(),
-                                    )
-                                }
                                 kind => cfg.value_label(kind),
                             };
                             (spec.label.to_string(), value, None)
@@ -2382,100 +2382,7 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             }
         }
         Overlay::Grep(view) => grep_view::draw(f, app, &view, th),
-        Overlay::Hosts(view) => {
-            let total = view.hosts.len();
-            let selected = view.selected.min(total.saturating_sub(1));
-            let adding = view.input.is_some();
-            let list_rows = (total + adding as usize).max(1);
-            let height = (list_rows as u16)
-                .saturating_add(2)
-                .clamp(5, f.area().height.max(5));
-            let area = centered_rect(f.area(), HOSTS_W, height);
-            f.render_widget(Clear, area);
-            let hints = if adding {
-                vec![
-                    hosts_keys::CONNECT
-                        .hint_as("connect (restarts orion over ssh)")
-                        .kept(),
-                    hosts_keys::CANCEL.hint(),
-                ]
-            } else {
-                vec![
-                    hosts_keys::CONNECT.hint().kept(),
-                    hosts_keys::NEW.hint(),
-                    hosts_keys::REMOVE.hint(),
-                    crate::hints::ESC_CLOSE.hint(),
-                ]
-            };
-            let block =
-                crate::hints::modal_block(modal_block(" SSH Hosts ", th), &hints, area.width, th);
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-
-            if total == 0 && !adding {
-                empty_list_row(
-                    f,
-                    inner,
-                    &format!(
-                        "no hosts yet — {} connects to a new one",
-                        hosts_keys::NEW.label()
-                    ),
-                    th,
-                );
-            }
-            // Follow-window keeps the cursor visible; while adding, pin the
-            // window to the tail so the input row is always on screen.
-            let start = if adding {
-                list_rows.saturating_sub(inner.height as usize)
-            } else {
-                view.window_start(inner.height as usize)
-            };
-            let now = orion_core::clock::now_ms();
-            for (i, entry) in view.hosts.iter().enumerate().skip(start) {
-                let Some(row_area) = row_rect(inner, i - start) else {
-                    break;
-                };
-                let budget = (inner.width as usize).saturating_sub(2);
-                // "host  dir" left, a dim "2h ago" pinned right.
-                let ago = if entry.last_used_ms > 0 {
-                    crate::hosts::ago_label(now - entry.last_used_ms)
-                } else {
-                    String::new()
-                };
-                let ago_w = ago.chars().count();
-                let text_budget = budget.saturating_sub(if ago_w > 0 { ago_w + 2 } else { 0 });
-                let host_txt = truncate(&entry.host, text_budget);
-                let mut used = host_txt.chars().count();
-                let mut spans = vec![Span::raw(host_txt)];
-                if let Some(p) = &entry.path {
-                    if used + 2 < text_budget {
-                        let dir = truncate(&format!("  {p}"), text_budget - used);
-                        used += dir.chars().count();
-                        spans.push(Span::styled(dir, Style::default().fg(th.dim)));
-                    }
-                }
-                if ago_w > 0 && used + ago_w < budget {
-                    spans.push(Span::raw(" ".repeat(budget - used - ago_w)));
-                    spans.push(Span::styled(ago, Style::default().fg(th.dim)));
-                }
-                render_row(f, row_area, spans, i == selected && !adding, true, th);
-            }
-            if let Some(input) = &view.input {
-                if let Some(row_area) = row_rect(inner, total.saturating_sub(start)) {
-                    let mut spans = vec![Span::styled("+ ", Style::default().fg(th.accent))];
-                    spans.extend(input_spans(input, after_lead(row_area, 2), th.accent, th));
-                    f.render_widget(Paragraph::new(Line::from(spans)), row_area);
-                }
-            }
-
-            // Write-back (draw works on a clone): rects for mouse
-            // hit-testing, plus the clamped cursor.
-            if let Some(Overlay::Hosts(v)) = &mut app.overlay {
-                v.area = area;
-                v.list_area = inner;
-                v.selected = selected;
-            }
-        }
+        Overlay::Machines(view) => crate::machines::draw(f, app, &view, th),
         Overlay::AgentPresets(view) => crate::preset_overlays::draw_list(f, app, &view, th),
         Overlay::AgentPresetEditor(editor) => {
             crate::preset_overlays::draw_editor(f, app, &editor, th)
@@ -3063,16 +2970,6 @@ pub(crate) mod finder_keys {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }
-}
-
-/// The SSH HOSTS list's keys, as its key arm matches them.
-pub(crate) mod hosts_keys {
-    use crate::hints::Key;
-
-    pub const CONNECT: Key = Key::new(&["enter"], "connect");
-    pub const NEW: Key = Key::new(&["a", "n"], "new host");
-    pub const REMOVE: Key = Key::new(&["d", "x", "backspace", "delete"], "remove");
-    pub const CANCEL: Key = crate::nav::CLOSE.doing("cancel");
 }
 
 /// The SETTINGS OVERLAY's keys: one table its key handler

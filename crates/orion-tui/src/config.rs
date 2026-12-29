@@ -488,8 +488,6 @@ const PHONE_CHOICES: &[&[PhoneKind]] = &[
 pub enum Connection {
     Slack,
     Microsoft,
-    /// REMOTE ACCESS over Tailscale (`remote_access`).
-    Remote,
 }
 
 /// What a connection that is not set up says.
@@ -821,12 +819,6 @@ pub const CONNECTIONS_SETTINGS: &[SettingSpec] = &[
         label: "Banner and sound",
         hint: "Which Slack messages ring and show a banner as they arrive",
         group: "SLACK",
-    },
-    SettingSpec {
-        kind: SettingKind::Connection(Connection::Remote),
-        label: "Status",
-        hint: "c sets it up a step at a time: installs Tailscale, signs you in, then opens Remote Login in System Settings; o disconnects. Then, from your other laptop on the same tailnet: orion ssh <this Mac>",
-        group: "REMOTE ACCESS · from your other laptops, over Tailscale",
     },
     SettingSpec {
         kind: SettingKind::Connection(Connection::Microsoft),
@@ -5840,11 +5832,11 @@ mod tests {
         );
     }
 
-    /// Connections is five sections in the design's order: AWAY AND PHONE
-    /// and SLACK with their rows and values (5.2), REMOTE ACCESS's and MICROSOFT 365's status
+    /// Connections is four sections in the design's order: AWAY AND PHONE
+    /// and SLACK with their rows and values (5.2), MICROSOFT 365's status
     /// row, and GITHUB AND LINEAR's two switches, on.
     #[test]
-    fn connections_is_five_sections_in_order() {
+    fn connections_is_four_sections_in_order() {
         let tab = SETTINGS_TABS
             .iter()
             .position(|t| t.title == "Connections")
@@ -5861,7 +5853,6 @@ mod tests {
             [
                 "AWAY AND PHONE · Slack DM from Orion",
                 "SLACK",
-                "REMOTE ACCESS · from your other laptops, over Tailscale",
                 "MICROSOFT 365",
                 "GITHUB AND LINEAR · through gh and project keys"
             ]

@@ -163,7 +163,7 @@ fn overlay_name(app: &App) -> &'static str {
         Some(Overlay::CleanWorktrees(_)) => "CleanWorktrees",
         Some(Overlay::OpenRepo(_)) => "OpenRepo",
         Some(Overlay::CloneRepo(_)) => "CloneRepo",
-        Some(Overlay::Hosts(_)) => "Hosts",
+        Some(Overlay::Machines(_)) => "Machines",
         Some(Overlay::AgentPresets(_)) => "AgentPresets",
         Some(Overlay::AgentPresetEditor(_)) => "AgentPresetEditor",
         Some(Overlay::PullRequests(_)) => "PullRequests",

@@ -368,8 +368,8 @@ pub(crate) enum Command {
     ///
     /// Connects with ssh and runs orion there, installing it on the remote
     /// first when it is missing, so what you drive is the remote's own daemon,
-    /// sessions and settings. Destinations are remembered for the TUI's host
-    /// picker (**SSH hosts** in its command palette, `⌘⇧P`).
+    /// sessions and settings. Destinations are remembered for the TUI's
+    /// **Remote Machines** screen (`⌘⇧M`).
     #[command(after_help = SSH_EXAMPLES)]
     Ssh {
         /// ssh destination, passed verbatim (e.g. user@server).

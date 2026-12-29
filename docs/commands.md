@@ -168,8 +168,8 @@ See [Installing editors and agent CLIs](configuration.md#installing-editors-and-
 
 ```sh
 orion ssh <host> [dir]   # open orion on a remote machine over ssh (installs it there if
-                          # missing); destinations are remembered for the TUI's HOSTS PICKER
-                          # (**SSH hosts** in the command palette — it has no key of its own).
+                          # missing); destinations are remembered for the REMOTE MACHINES
+                          # screen (`⌘⇧M`), which opens them and comes back here after.
                           # Needs the OpenSSH client (`ssh`) on PATH here. The remote runs on
                           # its own settings
 orion upgrade            # install the latest release (--force on a dev build). Swapping the
@@ -189,11 +189,12 @@ Everything orion keeps (sessions, transcripts, worktrees) lives on the machine t
 signing in to the same Claude account elsewhere brings none of it. To work on it from another
 laptop, reach that machine:
 
-- **Remote access**: Settings → Connections › **REMOTE ACCESS**, `c` on each laptop until it says
-  `on` — it installs Tailscale, signs you in and, on the Mac orion runs on, opens Remote Login
-  ([Configuration](configuration.md#connections)). The other laptop's **SSH hosts** then lists that
-  Mac, and `orion ssh <its tailnet name>` works from anywhere, enterprise wifi included, since both
-  ends connect out. Keep that Mac awake (`caffeinate -s`, or Amphetamine) while you're away.
+- **Remote Machines** (`⌘⇧M`): on the Mac orion runs on, `Enter` on **This Mac** does the next step
+  until it says `reachable` — it installs Tailscale, signs you in and opens Remote Login
+  ([Configuration](configuration.md#remote-machines)). On the other laptop, open the same screen and
+  sign in to the same Tailscale account: that Mac is in its list, and `Enter` opens its orion here.
+  `⌘⇧M` there comes back. It works from anywhere, enterprise wifi included, since both ends connect
+  out. Press `⌘⇧A` on that Mac before you leave it, so it stays awake with its lid shut.
 - **Slack**: with Slack connected, DM Orion's bot from any device and the
   [check-in agent](sessions.md#the-check-in-agent) sees and steers every session.
 

@@ -2359,44 +2359,6 @@ impl GrepView {
     }
 }
 
-/// Recent-hosts modal (`h`): destinations remembered by `orion ssh`.
-/// Enter (or a click) quits the TUI and execs a fresh `orion ssh` at the
-/// selected entry; `a` types a new destination, `d` forgets one. The rows
-/// are a snapshot loaded when the modal opens — nothing else writes the
-/// list while the TUI is up.
-#[derive(Debug, Clone)]
-pub struct HostsView {
-    pub hosts: Vec<crate::hosts::HostEntry>,
-    /// Cursor into `hosts`.
-    pub selected: usize,
-    /// Active "connect to a new destination" input (`a`), if any — typed as
-    /// `user@host [dir]`, Enter connects like a `orion ssh` invocation.
-    pub input: Option<TextInput>,
-    /// Whole modal rect, written back during draw so clicks outside close.
-    pub area: Rect,
-    /// Screen rect of the host rows, written back during draw so clicks can
-    /// hit-test rows.
-    pub list_area: Rect,
-}
-
-impl HostsView {
-    pub fn new(hosts: Vec<crate::hosts::HostEntry>) -> Self {
-        Self {
-            hosts,
-            selected: 0,
-            input: None,
-            area: Rect::default(),
-            list_area: Rect::default(),
-        }
-    }
-
-    /// First visible row of the list's stateless follow-window for a list of
-    /// `height` rows.
-    pub fn window_start(&self, height: usize) -> usize {
-        window_start(self.selected, height)
-    }
-}
-
 /// How loudly the line under the settings body is speaking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeLevel {
@@ -2494,7 +2456,8 @@ pub enum Overlay {
     OpenRepo(crate::open_repo::OpenRepoView),
     /// CLONE FROM GITHUB (`crate::clone_repo`).
     CloneRepo(crate::clone_repo::CloneView),
-    Hosts(HostsView),
+    /// The REMOTE MACHINES screen (`machines`).
+    Machines(crate::machines::MachinesView),
     /// The AGENT PRESETS PICKER: `⌘U` in the box or over a pane, the
     /// palette's **Agent presets**, a pull request's.
     AgentPresets(crate::preset_overlays::AgentPresetsView),
@@ -4085,9 +4048,9 @@ pub struct App {
     pub host_cursor: Option<Position>,
     pub dirty: bool,
     pub should_quit: bool,
-    /// Set with `should_quit` when the hosts picker chose a destination:
-    /// after teardown the binary execs `orion ssh` at it, replacing this
-    /// process with a fresh connection.
+    /// Set with `should_quit` when REMOTE MACHINES opened a destination:
+    /// after teardown the binary runs `orion ssh` at it, and reopens orion
+    /// here when that ends.
     pub pending_ssh: Option<crate::hosts::HostEntry>,
     /// Set with `should_quit` by **Restart orion**: after teardown the
     /// binary stops the daemon and execs itself afresh (`crate::restart`).
@@ -4154,6 +4117,14 @@ pub struct App {
     pub away: bool,
     /// AWAY BY HAND (⌘⇧A) is on: the next key sends `SetAway { on: false }`.
     pub away_by_hand: bool,
+    /// Whether that keeps this Mac awake, as the daemon last said.
+    pub awake: orion_core::away::Awake,
+    /// ⌘⇧A was pressed here and the daemon hasn't yet said what came of
+    /// keeping the Mac awake: it is said when it does.
+    pub awake_asked: bool,
+    /// ⌘⇧A is waiting on the terminal modal asking to allow it: away goes
+    /// on as that closes.
+    pub away_after_editor: bool,
     /// How the daemon's Slack connection stands (`ServerEvent::SlackStatus`).
     pub slack_status: orion_core::SlackStatus,
     /// Requests queued by a handler that has no request list to hand —
@@ -4501,6 +4472,10 @@ pub struct App {
     /// Running inside an ssh session (SSH_CONNECTION/SSH_TTY) — the footer
     /// colors the hostname as a remote warning.
     pub is_remote: bool,
+    /// The machine whose REMOTE MACHINES opened this orion over ssh
+    /// (`ORION_SSH_FROM`): a bar along the top says so, and the screen's
+    /// key goes back there.
+    pub ssh_from: Option<String>,
     /// Active color theme. From config (`theme`); the event loop refreshes
     /// it when the setting changes.
     pub theme: crate::theme::Theme,
@@ -4523,8 +4498,8 @@ pub struct App {
     /// (`claude_accounts::request_refresh`). None in a unit test, which
     /// reads inline.
     pub accounts_tx: Option<tokio::sync::mpsc::UnboundedSender<(crate::fetch::Ticket<()>, bool)>>,
-    /// Told when a REMOTE ACCESS reading lands off the loop, so its row
-    /// redraws (`remote_access::current`). None in a unit test.
+    /// Told when a REMOTE ACCESS reading lands off the loop, so what
+    /// shows it redraws (`remote_access::current`, `link`). None in a unit test.
     pub remote_wake: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     /// The accounts read running off the loop, at most one: a forced read
     /// asked while one runs is owed, and starts once it lands.
@@ -4889,6 +4864,9 @@ impl App {
             visits: Vec::new(),
             away: false,
             away_by_hand: false,
+            awake: Default::default(),
+            awake_asked: false,
+            away_after_editor: false,
             slack_status: Default::default(),
             outbox: Vec::new(),
             factory_cards: crate::factory::cards::load(),
@@ -4965,6 +4943,7 @@ impl App {
             body_area: Rect::default(),
             hostname: orion_core::host::hostname(),
             is_remote: orion_core::host::is_remote_session(),
+            ssh_from: orion_core::host::ssh_from(),
             theme: crate::theme::Theme::default(),
             editor: None,
             page: None,

@@ -207,7 +207,7 @@ pub fn ghostty_plan(brew: Option<&Path>) -> Plan {
     brew_plan(GHOSTTY, "ghostty", true, GHOSTTY_LINK, brew)
 }
 
-/// Tailscale, for REMOTE ACCESS (`remote_access`): its app's cask, which
+/// Tailscale, for REMOTE MACHINES (`remote_access`): its app's cask, which
 /// puts `tailscale` on PATH too, else its download page.
 pub fn tailscale_plan(brew: Option<&Path>) -> Plan {
     brew_plan(

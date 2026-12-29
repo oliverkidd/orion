@@ -5,9 +5,38 @@
 //!
 //! You are away when the screen is locked, after `idle_minutes` with no
 //! keys or mouse, or by hand (⌘⇧A). Being in a meeting is never away.
+//!
+//! By hand also keeps the Mac awake with its lid shut (the daemon's
+//! `stay_awake`); what the TUI and the daemon both need for that is here.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+
+pub const SUDO: &str = "/usr/bin/sudo";
+pub const PMSET: &str = "/usr/bin/pmset";
+/// The rule that lets orion run `pmset disablesleep` with no password: a
+/// file of its own, there once the first ⌘⇧A was allowed.
+pub const SLEEP_RULE: &str = "/etc/sudoers.d/orion-sleep";
+
+/// What [`SLEEP_RULE`]'s one line grants, after the user's name: these two
+/// commands, to the letter, and no other.
+pub const SLEEP_GRANT: &str =
+    "ALL=(root) NOPASSWD: /usr/bin/pmset disablesleep 1, /usr/bin/pmset disablesleep 0";
+
+/// Whether AWAY BY HAND keeps this Mac awake, lid shut included.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Awake {
+    /// It sleeps as usual.
+    #[default]
+    Off,
+    /// It stays awake.
+    On,
+    /// Asked to stay awake, and it would not: no permission.
+    Refused,
+    /// Asked to sleep as usual again, and it would not; tried again.
+    Stuck,
+}
 
 /// What may go to your phone while you are away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -85,11 +114,15 @@ impl AwaySettings {
     /// at least `idle_minutes`) or the hand flag.
     pub fn is_away(&self, signals: Signals, by_hand: bool) -> bool {
         let locked = self.screen_lock && signals.locked == Some(true);
-        let idle = self.idle_minutes > 0
+        locked || self.is_idle(signals) || by_hand
+    }
+
+    /// No keys or mouse for at least `idle_minutes`.
+    pub fn is_idle(&self, signals: Signals) -> bool {
+        self.idle_minutes > 0
             && signals
                 .idle
-                .is_some_and(|idle| idle >= Duration::from_secs(u64::from(self.idle_minutes) * 60));
-        locked || idle || by_hand
+                .is_some_and(|idle| idle >= Duration::from_secs(u64::from(self.idle_minutes) * 60))
     }
 
     /// Whether `minute` (of the local day, 0–1439) falls in the quiet

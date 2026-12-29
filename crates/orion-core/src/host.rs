@@ -21,6 +21,16 @@ pub fn is_remote_session() -> bool {
     )
 }
 
+/// The machine this orion was opened from by its Remote Machines screen,
+/// when it was ([`crate::env::SSH_FROM`]). Only in the ssh session itself:
+/// the variable alone could be left over from one.
+pub fn ssh_from() -> Option<String> {
+    let name = crate::env::non_empty(crate::env::SSH_FROM).filter(|_| is_remote_session())?;
+    // The far side's words, drawn on this screen.
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    (!name.is_empty()).then_some(name)
+}
+
 fn short_name(full: &str) -> &str {
     full.split('.').next().unwrap_or(full)
 }

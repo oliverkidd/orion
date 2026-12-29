@@ -42,6 +42,7 @@ const CMD_SHIFT_N: &[u8] = b"\x1b[110;10u";
 const CMD_E: &[u8] = b"\x1b[101;9u";
 const CMD_F: &[u8] = b"\x1b[102;9u";
 const CMD_SHIFT_R: &[u8] = b"\x1b[114;10u";
+const CMD_SHIFT_M: &[u8] = b"\x1b[109;10u";
 /// `⌘;`: codepoint 59, modifiers 1 + 8 (super).
 const CMD_SEMICOLON: &[u8] = b"\x1b[59;9u";
 const SHIFT_TAB: &[u8] = b"\x1b[Z";
@@ -132,6 +133,7 @@ impl TuiHarness {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_orion"));
         cmd.env(orion_core::env::RUNTIME_DIR, &runtime_dir);
         cmd.env(orion_core::env::DATA_DIR, &data_dir);
+        cmd.env(orion_core::env::STAY_AWAKE, "0"); // never this machine's own sleep
         cmd.env(orion_core::env::AGENT_CMD, "/bin/sh"); // stand-in for claude
         cmd.env(orion_core::env::WORKTREE_SYNC_MS, "100"); // fast external-change pickup
         cmd.env(orion_core::env::UPDATE_CHECK_SECS, "0"); // the footer must not depend on GitHub
@@ -1534,4 +1536,116 @@ fn tui_blue_sky_builder_makes_its_folder_a_project_and_starts_there() {
     tui.send(ESC);
     tui.wait_for_gone("Enter starts the Blue sky builder");
     tui.wait_for_text("Blue sky builder");
+}
+
+/// The far end of a stubbed `ssh`: a second orion with a home, daemon and
+/// data dir of its own.
+struct FarMachine(PathBuf);
+
+impl FarMachine {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = PathBuf::from(format!("/tmp/oriontui-far-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        seed_onboarded_config(&root.join("data"), "");
+        let bin = root.join("home/.local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_orion"), bin.join("orion")).unwrap();
+        std::fs::create_dir(root.join("stubs")).unwrap();
+        let ssh = root.join("stubs/ssh");
+        // Called `ssh -t -- <host> <command>`. `shut` refuses, and `gone`
+        // drops with the far orion's screen still up, as a lost connection does.
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$3" = gone ]; then
+  printf '\033[?1049h\033[?1003hfar screen'
+  exit 255
+fi
+if [ "$3" = shut ]; then
+  echo "ssh: connect to host shut port 22: Connection refused" >&2
+  exit 255
+fi
+export HOME={root}/home SSH_CONNECTION="10.0.0.1 50000 10.0.0.2 22"
+export ORION_RUNTIME_DIR={root}/rt ORION_DATA_DIR={root}/data
+exec sh -c "$4"
+"#,
+            root = root.display()
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self(root)
+    }
+
+    /// PATH with its `ssh` first.
+    fn path(&self) -> String {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!("{}:{path}", self.0.join("stubs").display())
+    }
+}
+
+impl Drop for FarMachine {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(env!("CARGO_BIN_EXE_orion"))
+            .arg("kill")
+            .env(orion_core::env::RUNTIME_DIR, self.0.join("rt"))
+            .env(orion_core::env::DATA_DIR, self.0.join("data"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// REMOTE MACHINES there and back: a connection that drops says so and
+/// Enter reopens this orion; one that holds shows the far orion under its
+/// bar, and the same key comes back.
+#[test]
+fn tui_remote_machines_goes_there_and_comes_back() {
+    let far = FarMachine::new();
+    let mut tui = TuiHarness::spawn_with_env(&[("PATH", far.path())]);
+    let open = |tui: &mut TuiHarness| {
+        tui.wait_for("orion's own screen", |s| s.alternate_screen());
+        tui.wait_for_gone("back to");
+        tui.send(CMD_SHIFT_M);
+        tui.wait_for_text("YOUR OTHER MACHINES");
+    };
+    open(&mut tui);
+    tui.type_str("a");
+    tui.type_str("shut");
+    tui.send(ENTER);
+    tui.wait_for_text("the connection to shut ended. Press Enter");
+    assert!(
+        tui.screen_text().contains("Connection refused"),
+        "ssh's own why"
+    );
+    tui.send(ENTER);
+
+    open(&mut tui);
+    tui.type_str("a");
+    tui.type_str("gone");
+    tui.send(ENTER);
+    tui.wait_for_text("the connection to gone ended. Press Enter");
+    {
+        let parser = tui.parser.lock().unwrap();
+        let screen = parser.screen();
+        assert!(!screen.alternate_screen(), "the far screen is put away");
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+    }
+    tui.send(ENTER);
+
+    open(&mut tui);
+    tui.wait_for_text("● gone");
+    tui.type_str("a");
+    tui.type_str("me@far");
+    tui.send(ENTER);
+    tui.wait_for_text("⌘⇧M back to ");
+    assert!(tui
+        .screen_text()
+        .lines()
+        .next()
+        .unwrap()
+        .contains("back to"));
+    tui.send(CMD_SHIFT_M);
+    open(&mut tui);
+    tui.wait_for_text("● far");
 }
