@@ -1,5 +1,5 @@
 //! FILE TABS — the modal `orion open <file>…` raises from inside a session:
-//! a tab strip (the SETTINGS OVERLAY's) with one tab per file, the focused
+//! a tab strip (SETTINGS') with one tab per file, the focused
 //! tab's file previewed underneath (the TREE BROWSER's highlighted preview),
 //! and Enter turning that pane into the EDITOR. It is the one modal where
 //! the HARDWIRED UNLOCK backs out a level instead of closing outright: out

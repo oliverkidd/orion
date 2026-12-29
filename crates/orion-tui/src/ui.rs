@@ -124,9 +124,6 @@ pub(crate) fn task_hints(kind: &crate::app::PromptKind) -> Vec<crate::hints::Hin
         PromptKind::FollowUp { .. } => ("send", "cancel"),
         PromptKind::PrComment { .. } => ("post", "cancel"),
         PromptKind::FactoryText { .. } => ("send", "cancel"),
-        // A setting over lines (the Linear task template) saves, and Esc
-        // goes back to the overlay.
-        PromptKind::SettingText { .. } => ("save", "back"),
         _ => ("launch", "cancel"),
     };
     let mut hints = vec![SUBMIT.hint_as(submit).kept(), NEWLINE.hint()];
@@ -147,8 +144,6 @@ const CONFIRM_MIN_W: u16 = 52;
 const HELP_W: u16 = 92;
 /// The help overlay's key column: chords past it are dropped whole.
 const HELP_KEY_W: usize = 14;
-/// Wide enough for the tab strip and the longest row with its value and hint.
-const SETTINGS_W: u16 = 90;
 /// Layout floor for a split modal's right pane. Deliberately below
 /// `MIN_DIFF_PANE_W`: the file list is clamped to keep that minimum first,
 /// so on a tiny screen this lets the layout squeeze the diff/preview pane
@@ -700,12 +695,6 @@ pub(crate) fn confirm_hints(action: &crate::app::PendingAction) -> Vec<crate::hi
     use crate::app::PendingAction;
     use confirm_keys::{CANCEL, YES};
     match action {
-        PendingAction::RemoveClaudeAccount { .. } => {
-            vec![YES.hint_as("remove"), CANCEL.show(2).hint()]
-        }
-        PendingAction::SignOutClaude { .. } => {
-            vec![YES.hint_as("sign out"), CANCEL.show(2).hint()]
-        }
         PendingAction::MoveFactory { .. } => {
             vec![YES.hint_as("move it"), CANCEL.show(2).hint_as("not now")]
         }
@@ -774,8 +763,6 @@ pub(crate) fn menu_hints(menu: &crate::app::ContextMenu) -> Vec<crate::hints::Hi
         "Esc",
         if from_box {
             "back to the box"
-        } else if menu.link_browser_of().is_some() {
-            "back"
         } else if asks {
             "cancel"
         } else {
@@ -1639,7 +1626,7 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                         (Act(&[Home]), "home: orion's animation"),
                         (Act(&[ToggleLauncherPane]), "fold / unfold the pane"),
                         (Act(&[ToggleFullScreen]), "full-screen / normal size"),
-                        (Act(&[Settings]), "settings; Keys tab lists keys"),
+                        (Act(&[Settings]), "settings; Shortcuts lists keys"),
                         (Act(&[Quit]), "quit"),
                     ],
                 ),
@@ -1649,7 +1636,7 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             // (`Keymap::shown_chords`).
             // An action bound to more chords than the key column holds —
             // the unlock's Esc ^Q ^] ^⇧H — loses whole chords off the end
-            // and gains an ellipsis, never a cut mid-chord; the Keys tab
+            // and gains an ellipsis, never a cut mid-chord; the Shortcuts page
             // lists every one.
             let keys_of = |k: &HelpKeys| -> String {
                 match k {
@@ -1760,302 +1747,7 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                 h.area = area;
             }
         }
-        Overlay::Settings(view) => {
-            // A tab strip over a scrolling list. Splitting the settings by
-            // tab is what keeps the modal short enough for a stock 24-row
-            // terminal now that the Keys tab alone is forty rows.
-            let cfg = crate::config::Config::load();
-            let tab = view.tab;
-            // Settings → Presets reads its file once a frame, here.
-            let presets =
-                (tab == crate::config::presets_tab()).then(crate::presets_tab::Screen::load);
-            let rows = match &presets {
-                Some(screen) => screen.settings_rows(),
-                None => app.settings_rows(tab),
-            };
-            // Rows the modal spends on anything but settings: the tab
-            // strip and its rule above the body, and a blank and the
-            // EXPLANATION's two rows below it. The keys are on the bottom
-            // border, the config file's path on the top one.
-            const CHROME: u16 = 2 + 3;
-            // Settings → Projects lays its two panels out itself.
-            let projects = tab == crate::config::project_tab();
-            let body_rows = match projects {
-                true => crate::projects_tab::rows_wanted(app),
-                false => rows.len(),
-            };
-            let want = body_rows as u16 + CHROME + 2;
-            let height = want.min(f.area().height.saturating_sub(2)).max(CHROME + 3);
-            let area = centered_rect(f.area(), SETTINGS_W, height);
-            f.render_widget(Clear, area);
-            let path = crate::paths_util::tilde(
-                &orion_core::paths::config_path(),
-                orion_core::env::home_dir().as_deref(),
-            );
-            let path_room = usize::from(area.width).saturating_sub(16);
-            let path = if path.chars().count() > path_room {
-                let tail: String = path
-                    .chars()
-                    .skip(path.chars().count() + 1 - path_room)
-                    .collect();
-                format!("…{tail}")
-            } else {
-                path
-            };
-            let block = modal_block(" Settings ", th).title(
-                Line::from(Span::styled(
-                    format!(" {path} "),
-                    Style::default().fg(th.dim),
-                ))
-                .right_aligned(),
-            );
-            let block = crate::hints::modal_block(
-                block,
-                &settings_hints(&view, presets.as_ref()),
-                area.width,
-                th,
-            );
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-
-            let dim = Style::default().fg(th.dim);
-
-            // ---- tab strip ----
-            let (strip, hits) = tab_strip(
-                inner.x,
-                inner.width,
-                crate::config::SETTINGS_TABS.iter().map(|t| t.title),
-                tab,
-                view.on_tabs,
-                th,
-            );
-            let mut lines: Vec<Line> = vec![Line::from(strip), strip_rule(inner.width, th)];
-
-            // ---- body ----
-            let body_h = inner.height.saturating_sub(CHROME).max(1) as usize;
-            // Same stateless follow-window the panels use, in row space:
-            // the selected row stays on screen without any scroll state.
-            let sel_row = rows
-                .iter()
-                .position(|r| r.index() == Some(view.selected))
-                .unwrap_or(0);
-            let first_row = (sel_row + 1).saturating_sub(body_h);
-            let label_w = crate::config::tab_settings(tab)
-                .iter()
-                .map(|spec| spec.label.chars().count() + 1)
-                .fold(28, usize::max);
-            // An email with a nickname after it runs longer than a
-            // setting's name.
-            let label_w = if tab == crate::config::accounts_tab() {
-                cfg.account_rows()
-                    .iter()
-                    .filter_map(|row| match row {
-                        crate::config::AccountRow::Account(id) => Some(id),
-                        crate::config::AccountRow::Add => None,
-                    })
-                    .map(|id| {
-                        cfg.effective_harness_by_id(id)
-                            .display_label()
-                            .chars()
-                            .count()
-                    })
-                    .map(|w| (w + 1 + launcher_view::CHIP_COLUMN_W).min(ACCOUNT_LABEL_MAX))
-                    .fold(label_w, usize::max)
-            } else {
-                label_w
-            };
-            // Settings → Automations draws its own rows too.
-            let automations = tab == crate::config::automations_tab();
-            let shown = if projects { &[][..] } else { &rows[..] };
-            for row in shown.iter().skip(first_row).take(body_h) {
-                match row {
-                    _ if automations => {
-                        let selected = (!view.on_tabs).then_some(view.selected);
-                        lines.push(crate::automations::settings_tab::line(
-                            app,
-                            row,
-                            selected,
-                            inner.width,
-                            th,
-                        ));
-                    }
-                    // Settings → Presets draws its own rows.
-                    crate::config::SettingsRow::Setting(i) if presets.is_some() => {
-                        let selected = *i == view.selected && !view.on_tabs;
-                        if let Some(screen) = &presets {
-                            lines.push(screen.line(*i, selected, inner.width, &app.keymap, th));
-                        }
-                    }
-                    crate::config::SettingsRow::Blank => lines.push(Line::from("")),
-                    crate::config::SettingsRow::Header(title) => {
-                        lines.push(Line::from(Span::styled(
-                            format!(" {title}"),
-                            Style::default().fg(th.muted).add_modifier(Modifier::BOLD),
-                        )));
-                    }
-                    crate::config::SettingsRow::Note(text) => {
-                        lines.push(Line::from(Span::styled(
-                            truncate(&format!("   {text}"), inner.width as usize),
-                            Style::default().fg(th.warn),
-                        )));
-                    }
-                    crate::config::SettingsRow::Setting(i) => {
-                        // The Accounts tab resolves its harness rows through
-                        // the registry; every other values tab reads its
-                        // static spec.
-                        let (label, value, tag) = if tab == crate::config::accounts_tab() {
-                            match (crate::config::ACCOUNTS_HEAD.get(*i), cfg.account_row(*i)) {
-                                (Some(spec), _) => {
-                                    (spec.label.to_string(), cfg.value_label(spec.kind), None)
-                                }
-                                // A CLAUDE ACCOUNT goes by its email and
-                                // nickname, after the ACCOUNT CHIP its rows
-                                // wear; a long one is cut to the label
-                                // column.
-                                (None, Some(row)) => {
-                                    let (label, tag) = match &row {
-                                        crate::config::AccountRow::Account(id) => (
-                                            cfg.effective_harness_by_id(id)
-                                                .display_label()
-                                                .to_string(),
-                                            crate::claude_accounts::tag_of(id),
-                                        ),
-                                        crate::config::AccountRow::Add => {
-                                            ("Add account".into(), None)
-                                        }
-                                    };
-                                    let fits = label_w
-                                        - 1
-                                        - tag.as_ref().map_or(0, |_| launcher_view::CHIP_COLUMN_W);
-                                    (truncate(&label, fits), cfg.account_value(&row), tag)
-                                }
-                                (None, None) => {
-                                    let (id, field) = cfg.agent_row(*i).expect(
-                                        "settings_rows indexes the Accounts tab's harness rows",
-                                    );
-                                    (field.label().to_string(), cfg.agent_value(&id, field), None)
-                                }
-                            }
-                        } else {
-                            let spec = crate::config::setting_at(tab, *i)
-                                .expect("settings_rows indexes this tab's settings");
-                            use crate::config::{Connection, SettingKind};
-                            let value = match spec.kind {
-                                SettingKind::Connection(Connection::Microsoft) => {
-                                    crate::microsoft::status(app, &cfg.microsoft)
-                                }
-                                SettingKind::Connection(Connection::Slack) => {
-                                    crate::phone::status_label(&app.slack_status)
-                                }
-                                kind => cfg.value_label(kind),
-                            };
-                            (spec.label.to_string(), value, None)
-                        };
-                        let selected = *i == view.selected && !view.on_tabs;
-                        let mut label_style = Style::default();
-                        let mut value_style = Style::default().fg(th.accent);
-                        if selected {
-                            label_style = label_style.bg(th.sel_bg).add_modifier(Modifier::BOLD);
-                            value_style = value_style.bg(th.sel_bg).add_modifier(Modifier::BOLD);
-                        }
-                        // A typed command can outrun the column: clip it
-                        // with an ellipsis rather than at the frame.
-                        let room = (inner.width as usize).saturating_sub(3 + label_w + 2);
-                        let mut spans = vec![Span::styled("   ", label_style)];
-                        let mut label_room = label_w;
-                        if let Some(tag) = &tag {
-                            spans.push(chip(tag, None, th));
-                            spans.push(Span::styled(" ", label_style));
-                            label_room -= launcher_view::CHIP_COLUMN_W;
-                        }
-                        spans.extend([
-                            Span::styled(format!("{label:<label_room$}"), label_style),
-                            Span::styled(format!("[{}]", truncate(&value, room)), value_style),
-                        ]);
-                        lines.push(Line::from(spans));
-                    }
-                    crate::config::SettingsRow::Hotkey(i) => {
-                        let spec = crate::keymap::spec_at(*i)
-                            .expect("settings_rows indexes the action table");
-                        let selected = *i == view.selected && !view.on_tabs;
-                        let value = app.keymap.display_at(*i);
-                        let mut label_style = Style::default();
-                        let mut value_style = crate::hints::key_style(th);
-                        if selected {
-                            label_style = label_style.bg(th.sel_bg).add_modifier(Modifier::BOLD);
-                            value_style = value_style.bg(th.sel_bg).add_modifier(Modifier::BOLD);
-                        }
-                        // No brackets here, unlike the value tabs: `^]` is
-                        // a chord and `[^q ^]]` is unreadable.
-                        lines.push(Line::from(vec![
-                            Span::styled(format!("   {:<28}", spec.label), label_style),
-                            Span::styled(format!("{value:<18}"), value_style),
-                        ]));
-                    }
-                }
-            }
-            for _ in lines.len()..(body_h + 2) {
-                lines.push(Line::from(""));
-            }
-
-            // ---- the EXPLANATION: a notice, or what the row does ----
-            let (explanation, explain_style) = match &view.notice {
-                // `i` asked whether to run an installer: the question
-                // stands in the explanation's place until it is answered.
-                _ if view.install.is_some() => (
-                    view.install
-                        .as_ref()
-                        .map(|plan| plan.question())
-                        .unwrap_or_default(),
-                    Style::default().fg(th.accent),
-                ),
-                Some((text, level)) => (
-                    text.clone(),
-                    match level {
-                        crate::app::NoticeLevel::Warn => Style::default().fg(th.warn),
-                        crate::app::NoticeLevel::Info => Style::default().fg(th.muted),
-                    },
-                ),
-                None => (
-                    crate::hints::expand(
-                        &match &presets {
-                            Some(screen) => screen.explain(view.selected),
-                            None if projects && !view.in_project => {
-                                crate::projects_tab::EXPLAIN.into()
-                            }
-                            None => crate::config::hint_at(tab, view.selected),
-                        },
-                        &app.keymap,
-                    ),
-                    dim,
-                ),
-            };
-            f.render_widget(Paragraph::new(lines), inner);
-            let explain = Rect {
-                y: inner.y + inner.height.saturating_sub(2),
-                height: inner.height.min(2),
-                ..inner
-            };
-            crate::hints::draw_explain_as(f, explain, &explanation, explain_style);
-            let body = Rect {
-                x: inner.x,
-                y: inner.y + 2,
-                width: inner.width,
-                height: body_h as u16,
-            }
-            .intersection(inner);
-            let project_hits = match projects {
-                true => crate::projects_tab::draw(f, app, &view, &cfg, body, th),
-                false => Vec::new(),
-            };
-            if let Some(Overlay::Settings(v)) = &mut app.overlay {
-                v.area = area;
-                v.tab_hits = hits;
-                v.first_row = first_row;
-                v.body_area = body;
-                v.project_hits = project_hits;
-            }
-        }
+        Overlay::Settings(view) => crate::settings::draw(f, app, &view, th),
         Overlay::Diff(view) => diff_view::draw(f, app, &view, th),
         // Nothing typed: the NEEDS YOU BOARD, over the whole body.
         Overlay::Palette(mut palette) if palette.on_board() => {
@@ -2775,7 +2467,7 @@ fn key_hint(app: &App, action: crate::keymap::Action) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-/// The tab strip the SETTINGS OVERLAY and the FILE TABS share: labels laid
+/// The tab strip SETTINGS and the FILE TABS share: labels laid
 /// out left to right from `x`, the active one lit — and reversed while the
 /// cursor is parked on the strip, so ←/→ visibly belong to it — returning
 /// the spans and each label's screen x-range for click hit-testing. A
@@ -2983,169 +2675,6 @@ pub(crate) mod finder_keys {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }
-}
-
-/// The SETTINGS OVERLAY's keys: one table its key handler
-/// (`event_loop::handle_settings_key`) matches and [`settings_hints`]
-/// spells.
-pub(crate) mod settings_keys {
-    use crate::hints::Key;
-
-    pub const CLOSE: Key = crate::nav::CLOSE.also(&["q", "s"]);
-    pub const NEXT_TAB: Key = Key::new(&["tab", "]"], "next tab");
-    pub const PREV_TAB: Key = Key::new(&["shift+tab", "["], "previous tab");
-    /// Enter on a row: toggle it, cycle it, type it.
-    pub const CHOOSE: Key = Key::new(&["enter", "space"], "toggle");
-    /// A value row's value, either way.
-    pub const CYCLE: Key = Key::new(&["left", "right", "h", "l"], "cycle").show(2);
-    pub const RESET_ALL: Key = Key::new(&["shift+r"], "reset all");
-    /// A CLAUDE ACCOUNTS row.
-    pub const NICKNAME: Key = Key::new(&["r"], "nickname");
-    /// The browser its links open in.
-    pub const BROWSER: Key = Key::new(&["b"], "browser");
-    pub const REMOVE: Key = Key::new(&["backspace", "delete"], "remove");
-    /// A CLAUDE ACCOUNTS row's ACCOUNT CHIP: its next tint, and the letter
-    /// or glyph it shows.
-    pub const CHIP_TINT: Key = Key::new(&["c"], "colour");
-    pub const CHIP_MARK: Key = Key::new(&["g"], "letter");
-    /// A row whose program isn't on PATH — an agent's CLI, git, gh — and
-    /// the Enter that runs its installer once asked.
-    pub const INSTALL: Key = Key::new(&["i"], "install");
-    pub const RUN: Key = Key::new(&["enter"], "run it here");
-    /// A CONNECTIONS TAB status row.
-    pub const CONNECT: Key = Key::new(&["c"], "connect");
-    pub const DISCONNECT: Key = Key::new(&["o"], "disconnect");
-    /// A project's **What it is**: written again.
-    pub const REWRITE: Key = Key::new(&["ctrl+r"], "write it again");
-
-    #[cfg(test)]
-    #[test]
-    fn every_settings_key_parses() {
-        for key in [
-            CLOSE, NEXT_TAB, PREV_TAB, CHOOSE, CYCLE, RESET_ALL, NICKNAME, BROWSER, REMOVE,
-            CHIP_TINT, CHIP_MARK, INSTALL, RUN, CONNECT, DISCONNECT, REWRITE,
-        ] {
-            assert!(key.parses(), "{:?}", key.chords);
-        }
-    }
-}
-
-/// The widest an account's name makes the Accounts tab's label column.
-const ACCOUNT_LABEL_MAX: usize = 42;
-
-/// The keys on the SETTINGS OVERLAY's bottom border, for the row under
-/// its cursor — on the Presets tab, `presets`' row.
-pub(crate) fn settings_hints(
-    view: &crate::app::SettingsView,
-    presets: Option<&crate::presets_tab::Screen>,
-) -> Vec<crate::hints::Hint> {
-    use crate::hints::Hint;
-    use settings_keys::*;
-    if let Some(plan) = &view.install {
-        let mut hints = Vec::new();
-        if plan.runnable() {
-            hints.push(RUN.hint().kept());
-        }
-        hints.push(Hint::new("Esc", "back"));
-        return hints;
-    }
-    let tail = [RESET_ALL.hint(), CLOSE.hint()];
-    let in_projects_body = !view.on_tabs && view.tab == crate::config::project_tab();
-    if in_projects_body && !view.in_project {
-        return crate::projects_tab::list_hints();
-    }
-    let kind = crate::config::setting_at(view.tab, view.selected).map(|s| s.kind);
-    let mut hints = if view.on_tabs {
-        let digits = crate::keymap::KeyChord::parse("1")
-            .zip(crate::keymap::KeyChord::parse("9"))
-            .map(|(a, b)| format!("{a}-{b}"))
-            .unwrap_or_default();
-        vec![CYCLE.hint_as("tab"), Hint::new(digits, "jump")]
-    } else if view.is_hotkeys() {
-        Vec::new()
-    } else if kind == Some(crate::config::SettingKind::About) {
-        vec![CHOOSE.hint_as("edit").kept(), REWRITE.hint()]
-    } else if kind.is_some_and(|k| k.is_text()) {
-        vec![CHOOSE.hint_as("type a value (empty = default)").kept()]
-    } else if let Some(screen) = presets {
-        // Nothing on the tab is installed: its keys and the way out.
-        let mut hints = screen.hints(view.selected);
-        hints.push(NEXT_TAB.hint());
-        hints.extend(tail);
-        return hints;
-    } else if view.tab == crate::config::automations_tab() {
-        let mut hints = crate::automations::settings_tab::hints(view.selected);
-        hints.push(NEXT_TAB.hint());
-        hints.extend(tail);
-        return hints;
-    } else if matches!(kind, Some(crate::config::SettingKind::Connection(_))) {
-        vec![CONNECT.hint().kept(), DISCONNECT.hint()]
-    } else if kind
-        == Some(crate::config::SettingKind::Away(
-            crate::config::AwayField::ByHand,
-        ))
-    {
-        vec![CHOOSE.hint_as("away until your next key").kept()]
-    } else if kind.is_some_and(|k| k.is_status()) {
-        vec![CHOOSE.hint_as("test the connection").kept()]
-    } else {
-        let cfg = (view.tab == crate::config::accounts_tab()).then(crate::config::Config::load);
-        match cfg
-            .as_ref()
-            .and_then(|cfg| cfg.account_row(view.selected).map(|row| (cfg, row)))
-        {
-            Some((_, crate::config::AccountRow::Add)) => {
-                return vec![CHOOSE.hint_as("add an account").kept(), CLOSE.hint()];
-            }
-            Some((cfg, crate::config::AccountRow::Account(id))) => {
-                let mut hints = vec![
-                    CHOOSE.hint_as("sign in").kept(),
-                    NICKNAME.hint(),
-                    BROWSER.hint(),
-                    // Only an account orion added is orion's to remove.
-                    if cfg.is_extra_account(&id) {
-                        REMOVE.hint()
-                    } else {
-                        REMOVE.hint_as("sign out")
-                    },
-                ];
-                // Its chip, once there is one to change.
-                if crate::claude_accounts::tag_of(&id).is_some() {
-                    hints.extend([CHIP_TINT.hint(), CHIP_MARK.hint()]);
-                }
-                if installable(view) {
-                    hints.push(INSTALL.hint());
-                }
-                hints.push(CYCLE.hint_as("on/off"));
-                hints.push(CLOSE.hint());
-                return hints;
-            }
-            None => vec![CHOOSE.hint().kept(), CYCLE.hint()],
-        }
-    };
-    if !view.on_tabs && installable(view) {
-        hints.push(INSTALL.hint());
-    }
-    if in_projects_body {
-        hints.extend(crate::projects_tab::panel_hints());
-        return hints;
-    }
-    hints.push(NEXT_TAB.hint());
-    hints.extend(tail);
-    hints
-}
-
-/// The SETTINGS OVERLAY's row under the cursor names a program that isn't
-/// on PATH and that orion knows how to install (`install`).
-fn installable(view: &crate::app::SettingsView) -> bool {
-    !view.is_hotkeys()
-        && crate::install::settings_row_plan(
-            &crate::config::Config::load(),
-            view.tab,
-            view.selected,
-            &crate::install::Tools::here(),
-        )
-        .is_some()
 }
 
 pub(crate) fn centered_rect(frame: Rect, width: u16, height: u16) -> Rect {

@@ -1,6 +1,6 @@
 //! Color theme: every color the UI draws, keyed by role rather than
-//! hardcoded at the call site. The active theme is picked by name in the
-//! settings overlay (`theme` in config.json) and lives on `App`, refreshed
+//! hardcoded at the call site. The active theme is picked by name in
+//! Settings (`theme` in config.json) and lives on `App`, refreshed
 //! by the event loop when the setting changes.
 //!
 //! A preset is an accent, a focus tint and a syntax color. Everything a
@@ -37,7 +37,11 @@ pub const ACCOUNT_TINTS: [Color; 6] = [
     Color::Indexed(150), // sage
 ];
 
-/// Names the settings overlay cycles through; `by_name` accepts them
+/// What [`ACCOUNT_TINTS`] are called, in their order.
+pub const ACCOUNT_TINT_NAMES: [&str; ACCOUNT_TINTS.len()] =
+    ["blue", "pink", "tan", "sea green", "pale cyan", "sage"];
+
+/// The names Settings lists; `by_name` accepts them
 /// case-insensitively and falls back to the first entry.
 pub const THEMES: &[&str] = &[
     "default", "ocean", "forest", "rose", "amber", "lavender", "coral", "slate", "sand", "mono",

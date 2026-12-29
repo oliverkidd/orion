@@ -3,7 +3,7 @@
 //! (`ServerEvent::SlackMessage`, the user token's `message.im`,
 //! `message.mpim`, `message.channels` and `message.groups`).
 //!
-//! A message is for you, by Settings › Connections › SLACK, when it is a
+//! A message is for you, by Settings › Connections › Slack, when it is a
 //! direct message, mentions you (`<@your id>`), replies in a thread you
 //! have posted in (tracked from the same stream), sits in a channel
 //! listed under **Channels, every message** (by name, from
@@ -758,7 +758,7 @@ fn form_escape(value: &str) -> String {
 /// What the app keeps for the section between frames.
 #[derive(Debug, Default)]
 pub struct Slack {
-    /// Settings › Connections › SLACK, as last read.
+    /// Settings › Connections › Slack, as last read.
     pub settings: SlackSettings,
     /// What the store held at start, and every message since pushed out
     /// of `events`, taken in: `events` folded over it is the store's.

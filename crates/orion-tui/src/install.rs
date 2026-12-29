@@ -4,10 +4,10 @@
 //! ghostty`), the vendor's documented command for an agent (`curl -fsSL
 //! https://claude.ai/install.sh | bash`).
 //!
-//! Setup's Claude page (the Claude CLI), the SETTINGS
-//! OVERLAY's CLAUDE ACCOUNTS and harness rows, and the footer's word that
-//! fresh is missing share it: `i` on a program that isn't on PATH shows its [`Plan`] — the line it
-//! would run — and Enter runs that line in the editor modal's PTY, the
+//! Setup's Claude page (the Claude CLI), Settings' **Install** rows, and
+//! the footer's word that fresh is missing share it: a program that isn't
+//! on PATH shows its [`Plan`] — the line it would run — and Enter runs that
+//! line in the editor modal's PTY, the
 //! machinery a Claude sign-in uses (`claude_accounts::run`), so the
 //! installer's own output, and any question it asks, are on screen. The
 //! modal stays up when the installer exits, its title saying whether the
@@ -54,7 +54,7 @@ impl Plan {
         self.command.is_some()
     }
 
-    /// The question a row asks before it runs: what Enter will do, or —
+    /// What a row says before it runs: what Enter will do, or —
     /// with nothing to run — where to go instead.
     pub fn question(&self) -> String {
         if self.runnable() {
@@ -401,40 +401,6 @@ impl Tools {
     }
 }
 
-/// The plan behind a SETTINGS OVERLAY row whose program isn't on PATH —
-/// a CLAUDE ACCOUNT's or a harness's CLI on its Enabled row — or, on an
-/// account whose CLI is there, whose links' browser isn't on this Mac. None on any other row, or
-/// when the program is there.
-pub fn settings_row_plan(
-    cfg: &crate::config::Config,
-    tab: usize,
-    index: usize,
-    tools: &Tools,
-) -> Option<Plan> {
-    use crate::config::{AccountRow, HarnessField, SettingKind};
-    if tab == crate::config::accounts_tab() {
-        let id = match (cfg.account_row(index), cfg.agent_row(index)) {
-            (Some(AccountRow::Account(id)), _) => id,
-            (None, Some((id, HarnessField::Enabled))) => id,
-            _ => return None,
-        };
-        let program = cfg.effective_harness_by_id(&id).program;
-        if !crate::config::program_installed(&program) {
-            return tools.agent_plan(&program);
-        }
-        cfg.account_row(index)?;
-        return tools.browser_plan(&cfg.link_browser(&id)?.app);
-    }
-    let spec = crate::config::setting_at(tab, index)?;
-    match spec.kind {
-        SettingKind::OutsideEditor => {
-            let word = cfg.outside_editor.trim();
-            (!installed(word)).then(|| tools.app_plan(word)).flatten()
-        }
-        _ => None,
-    }
-}
-
 /// Run `plan` in the editor modal, over whatever overlay is up. False,
 /// with the footer saying why, when nothing was spawned — a plan with
 /// nothing to run, or a PTY that would not open. Under test nothing ever
@@ -504,7 +470,7 @@ pub fn outcome(program: &str, installed: bool) -> String {
         format!("✓ {program} is installed")
     } else if is_app(program) {
         // An app, not a CLI: missing means the install itself failed.
-        format!("✗ {program} didn't install — the installer's output said why; i tries again")
+        format!("✗ {program} didn't install — the installer's output said why; Enter tries again")
     } else {
         format!(
             "✗ {program} still isn't on orion's PATH — if its installer added it to your shell \
@@ -551,7 +517,7 @@ fn outcome_flash(program: &str, installed: bool, then: &str) -> crate::flash::Fl
 
 /// The install modal closed: say how it went in the footer, in place of
 /// the `installing…` [`run`] put there, and where the user is looking —
-/// the onboarding page, the settings overlay.
+/// the onboarding page, Settings.
 pub fn closed(app: &mut App, program: &str) {
     let installed = installed(program);
     let note = outcome(program, installed);

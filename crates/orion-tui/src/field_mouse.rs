@@ -30,6 +30,8 @@ enum Field {
     AutofixNote,
     /// The PR REVIEW's summary: the bar takes the keys.
     PrReviewSummary,
+    /// Settings' own filter: the menu takes the keys.
+    SettingsFilter,
 }
 
 /// Every text field the modal that is up holds, with which it is.
@@ -55,6 +57,13 @@ fn fields(overlay: &mut Overlay) -> Vec<(Field, &mut TextInput)> {
             .iter_mut()
             .map(|e| (Field::Only, &mut e.text))
             .collect(),
+        Overlay::Settings(v) => {
+            let field = match v.filtering() {
+                true => Field::SettingsFilter,
+                false => Field::Only,
+            };
+            v.field().into_iter().map(|input| (field, input)).collect()
+        }
         // A SYSTEM PRESET's name is orion's: drawn, never a field.
         Overlay::AgentPresetEditor(e) => {
             let mut fields = vec![(Field::Preset(PresetField::Text), &mut e.text)];
@@ -96,7 +105,7 @@ fn fields(overlay: &mut Overlay) -> Vec<(Field, &mut TextInput)> {
             .map(|p| (Field::Only, &mut p.filter))
             .collect(),
         // The overview and its labels pick have no field; its lines are
-        // written in Settings › Automations' prompts.
+        // written in Settings › Factory.
         Overlay::Automations(_) => Vec::new(),
         // An open item field has every key, the filter's too.
         Overlay::Todos(v) => match &mut v.input {
@@ -109,7 +118,6 @@ fn fields(overlay: &mut Overlay) -> Vec<(Field, &mut TextInput)> {
         | Overlay::RuleReview(_)
         | Overlay::Confirm(_)
         | Overlay::Help(_)
-        | Overlay::Settings(_)
         | Overlay::FileTabs(_)
         | Overlay::Usage(_)
         | Overlay::Conflicts(_)
@@ -126,6 +134,7 @@ fn fields(overlay: &mut Overlay) -> Vec<(Field, &mut TextInput)> {
 fn focus(app: &mut App, field: Field) {
     match (&mut app.overlay, field) {
         (Some(Overlay::Prompt(p)), Field::Prompt) => p.hover = None,
+        (Some(Overlay::Settings(_)), Field::SettingsFilter) => crate::settings::to_menu(app),
         (Some(Overlay::AgentPresetEditor(e)), Field::Preset(to)) => {
             if e.field != to {
                 e.filter.clear();
@@ -296,7 +305,7 @@ mod tests {
     #[test]
     fn a_click_in_an_idle_box_takes_the_caret_there_and_a_drag_selects() {
         let mut app = App::new();
-        let mut form = AgentPresetEditor::new(0);
+        let mut form = AgentPresetEditor::blank();
         form.text.set_text("hello world");
         app.overlay = Some(Overlay::AgentPresetEditor(form));
         let terminal = frame(&mut app);

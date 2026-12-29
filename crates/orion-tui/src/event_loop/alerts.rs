@@ -5,7 +5,7 @@
 //! CLI dies mid-turn, and when a turn nobody watched has finished.
 //! `event_loop.rs` decides *when* — the status edges ([`edge_alert`]), the
 //! DONE SOUND's settling and folding (`App::done_sounds`), the per-frame
-//! drain of `App::pending_feedback`, the settings overlay's
+//! drain of `App::pending_feedback`, Settings'
 //! `App::pending_sound_preview`, the focus and ssh gates — this module
 //! only does the reaching, and fails soft: an `afplay` that won't start
 //! falls back to the bell, a notifier that is missing or exits non-zero is

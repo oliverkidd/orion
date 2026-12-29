@@ -3,7 +3,7 @@
 //! Every key the grid reacts to is an [`Action`] here, with a default
 //! chord list. A hand-edited `keybindings` object in the config JSON
 //! (`keybindings: { "<action id>": "j, down" }`) overrides them, the
-//! Keys tab of the settings overlay lists them, and the event loop
+//! Shortcuts page of Settings lists them, and the event loop
 //! dispatches through [`Keymap::lookup`] instead of matching raw
 //! `KeyCode`s.
 //!
@@ -152,7 +152,7 @@ pub enum Action {
     FactoryCard,
     /// `Shift+P`: the QUICK PROMPT on the card under the cursor's settings
     /// — the same harness, model, effort and worktree — so the task is all
-    /// there is to type. `p` opens the box on the Accounts tab defaults; the
+    /// there is to type. `p` opens the box on the defaults in Settings; the
     /// shifted key opens it on the card.
     DuplicateSession,
     /// `Shift+C`: **Continue on** another Claude account — the Claude
@@ -198,11 +198,11 @@ pub enum Action {
     /// session that starts waiting goes to your phone (Settings ›
     /// Connections).
     AwayToggle,
-    /// The settings overlay on the Accounts tab's CLAUDE ACCOUNTS: who each
-    /// Claude Code login is, signing one in or out, adding another.
+    /// Settings on the CLAUDE ACCOUNTS: who each Claude Code login is,
+    /// signing one in or out, adding another.
     ClaudeAccounts,
-    /// The settings overlay on its Connections tab: away and the phone,
-    /// Slack, Microsoft 365, GitHub and Linear.
+    /// Settings on the connections: away and the phone, Slack, Microsoft
+    /// 365, GitHub and Linear.
     Connections,
     /// `⇧U`: ACCOUNT USAGE — how much is left on each Claude and Cursor
     /// account, window by window.
@@ -262,7 +262,7 @@ pub struct ActionSpec {
     pub id: &'static str,
     pub label: &'static str,
     pub hint: &'static str,
-    /// Section header in the Keys tab.
+    /// Section header in the Shortcuts page.
     pub group: &'static str,
     pub scope: Scope,
     pub defaults: &'static [&'static str],
@@ -745,7 +745,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         action: Action::CycleEffort,
         id: "cycle_effort",
         label: "Cycle effort",
-        hint: "Step the new-agent box's effort / reasoning variant (default, low, high, …), shown in its header; with no box up, the Accounts tab default",
+        hint: "Step the new-agent box's effort / reasoning variant (default, low, high, …), shown in its header; with no box up, the default in Settings",
         group: "SESSIONS",
         scope: Scope::Global,
         // `⌘Y` first: macOS keeps ⌘⇧/ for every app's Help menu, so in
@@ -795,7 +795,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         action: Action::ContinueOn,
         id: "continue_on",
         label: "Continue on another account",
-        hint: "Carry the Claude session under the cursor onto another Claude account (Settings → Accounts → Claude accounts), conversation and all, and resume it there; for a session stopped at a usage limit",
+        hint: "Carry the Claude session under the cursor onto another Claude account (Settings → Accounts), conversation and all, and resume it there; for a session stopped at a usage limit",
         group: "SESSIONS",
         scope: Scope::Global,
         defaults: &["shift+c"],
@@ -910,7 +910,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         action: Action::Settings,
         id: "settings",
         label: "Settings",
-        hint: "Open this settings overlay",
+        hint: "Open Settings",
         group: "GENERAL",
         scope: Scope::Global,
         defaults: &["s", "cmd+,"],
@@ -928,7 +928,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         action: Action::ClaudeAccounts,
         id: "claude_accounts",
         label: "Claude accounts",
-        hint: "Settings → Accounts → Claude accounts: who each Claude Code login is signed in as, sign one in or out, add another",
+        hint: "Settings → Accounts: who each Claude Code login is signed in as, sign one in or out, add another",
         group: "GENERAL",
         scope: Scope::Global,
         defaults: &[],
@@ -1521,7 +1521,7 @@ impl Keymap {
     /// The chords Help and the footer print for an action: its ⌘ ones,
     /// or every chord when it has none ([`shown`]). A bare-letter
     /// fallback beside a ⌘ chord (`s` for `⌘,`) stays bound, and only
-    /// Settings → Keys lists it.
+    /// Settings → Shortcuts lists it.
     pub fn shown_chords(&self, action: Action) -> Vec<KeyChord> {
         shown(self.chords(action))
     }

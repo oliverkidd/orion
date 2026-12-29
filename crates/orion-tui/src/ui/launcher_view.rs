@@ -1691,10 +1691,6 @@ pub(crate) fn account_mark(
 /// either side (one before a two-cell glyph).
 pub(crate) const CHIP_W: usize = 3;
 
-/// Columns the ACCOUNT CHIP takes on a row: the chip and the air after
-/// it, before the name.
-pub(crate) const CHIP_COLUMN_W: usize = CHIP_W + 1;
-
 /// An ACCOUNT CHIP: the account's mark — its letter, or the glyph set
 /// for it — black and bold, [`CHIP_W`] cells filled with the account's
 /// tint; with `quiet` instead on an archived row, and in the `mono`

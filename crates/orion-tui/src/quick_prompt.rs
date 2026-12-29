@@ -431,7 +431,7 @@ pub fn harness_name(kind: AgentKind, custom: Option<&str>) -> String {
 
 impl QuickLaunch {
     /// The launch the `quick_prompt_kind` SETTING describes: that harness
-    /// plus its own MODEL / EFFORT defaults from the AGENTS TAB, no preset.
+    /// plus its own MODEL / EFFORT defaults from Settings, no preset.
     /// A Cursor effort is re-fitted to the configured family, as every
     /// other launch surface does — the daemon joins the two into one
     /// `--model` id.
@@ -1153,7 +1153,7 @@ mod tests {
         );
     }
 
-    /// A harness switched off on the AGENTS TAB after it was chosen would
+    /// A harness switched off in Settings after it was chosen would
     /// otherwise launch a kind the NEW AGENT PICKER no longer offers.
     #[test]
     fn a_disabled_harness_steps_on_to_an_enabled_one() {
@@ -1169,7 +1169,7 @@ mod tests {
     }
 
     /// A `Tab` pick names only the harness; the rest still comes from that
-    /// kind's AGENTS TAB defaults, and a drilled-into submenu wins.
+    /// kind's defaults in Settings, and a drilled-into submenu wins.
     #[test]
     fn a_picked_harness_fills_the_rest_from_its_own_defaults() {
         let mut cfg = Config::default();
@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(
             launch.effort.as_deref(),
             Some("high"),
-            "an unpinned effort falls back to the AGENTS TAB default"
+            "an unpinned effort falls back to the default in Settings"
         );
         assert_eq!(
             launch.compose("Fix auth"),

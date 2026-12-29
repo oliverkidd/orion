@@ -622,7 +622,7 @@ pub fn same_account_groups(entries: &[HarnessDescriptor]) -> Vec<(String, Vec<St
 }
 
 /// The same-account warning, worded for where the accounts are listed —
-/// the settings overlay, the wizard — and short enough a line for both:
+/// Settings, the wizard — and short enough a line for both:
 /// which dirs share an email, what that costs, and how to fix it.
 pub fn same_account_warning(email: &str, dirs: &[String]) -> Vec<String> {
     let fix = [
@@ -1083,7 +1083,7 @@ pub fn add(email: &str) -> Result<Added, String> {
     let mut cfg = Config::load();
     if let Some((id, signed_in)) = account_for(&cfg, email) {
         if !cfg.effective_harness_by_id(&id).enabled {
-            cfg.cycle_agent_row(&id, crate::config::HarnessField::Enabled, 0);
+            cfg.toggle_harness(&id);
             cfg.save().map_err(couldnt_save)?;
         }
         let state = if signed_in { "signed in" } else { "added" };
@@ -1221,7 +1221,7 @@ pub fn current_name(cfg: &Config, id: &str) -> String {
 /// its email alone. Only the nickname moves: the id its sessions point
 /// back at, and the dir its login lives in, stay as they are. Every
 /// account keeps it in one place, its `harnesses.<id>.label`, beside its
-/// model and effort. The answer is the line the settings overlay shows.
+/// model and effort. The answer is the line Settings shows.
 pub fn rename(id: &str, name: &str) -> Result<String, String> {
     let name = name.trim();
     let mut cfg = Config::load();
@@ -1241,40 +1241,37 @@ pub fn rename(id: &str, name: &str) -> Result<String, String> {
     })
 }
 
-/// `c` on an account's row: its ACCOUNT CHIP takes the next tint, written
-/// as its `account_tags.<id>.tint` and shown at once. The answer is the
-/// line the settings overlay shows.
-pub fn cycle_tint(id: &str) -> Result<String, String> {
-    let tag = tag_of(id).ok_or_else(no_chip)?;
-    let tints = crate::theme::ACCOUNT_TINTS.len();
-    let next = (tag.tint % tints + 1) % tints;
-    edit_chip(id, |custom| custom.tint = Some(next))?;
-    store::tags(|tags| tags.get_mut(id).map(|tag| tag.tint = next));
-    Ok(format!("{id}'s chip takes tint {} of {tints}", next + 1))
+/// Account `id`'s ACCOUNT CHIP takes tint `tint` of `theme::ACCOUNT_TINTS`,
+/// written as its `account_tags.<id>.tint` and shown at once.
+pub fn set_tint(id: &str, tint: usize) -> Result<(), String> {
+    tag_of(id).ok_or_else(no_chip)?;
+    edit_chip(id, |custom| custom.tint = Some(tint))?;
+    store::tags(|tags| tags.get_mut(id).map(|tag| tag.tint = tint));
+    Ok(())
 }
 
-/// `g`'s character typed: account `id`'s ACCOUNT CHIP shows it in place of
+/// The badge's letter typed: account `id`'s ACCOUNT CHIP shows it in place of
 /// its letter, written as its `account_tags.<id>.icon` — empty puts the
-/// letter orion picks back. The answer is the line the settings overlay
+/// letter orion picks back. The answer is the line Settings
 /// shows.
 pub fn set_chip_mark(id: &str, typed: &str) -> Result<String, String> {
     tag_of(id).ok_or_else(no_chip)?;
     let icon = match typed.trim() {
         "" => None,
-        typed => Some(fit_mark(typed).ok_or("that character can't sit in a chip")?),
+        typed => Some(fit_mark(typed).ok_or("that character doesn't fit in the badge")?),
     };
     let note = match &icon {
-        Some(mark) => format!("{id}'s chip shows {mark}"),
-        None => format!("{id}'s chip shows its own letter again"),
+        Some(mark) => format!("The badge shows {mark}"),
+        None => "The badge shows its own letter again".into(),
     };
     edit_chip(id, |custom| custom.icon = icon)?;
     Ok(note)
 }
 
-/// What [`cycle_tint`] and [`set_chip_mark`] say with only one account:
+/// What [`set_tint`] and [`set_chip_mark`] say with only one account:
 /// there is no chip to change.
 fn no_chip() -> String {
-    "a chip shows once there are two Claude accounts".into()
+    "a badge shows once there are two Claude accounts".into()
 }
 
 /// Change account `id`'s `account_tags` entry and save it, an entry left
@@ -1292,7 +1289,7 @@ fn edit_chip(
     cfg.save().map_err(couldnt_save)
 }
 
-/// The character account `id`'s chip was given (`g`), for its prompt.
+/// The character account `id`'s chip was given, for its row.
 pub fn chip_icon(cfg: &Config, id: &str) -> String {
     cfg.account_tags
         .get(id)
@@ -1342,7 +1339,7 @@ pub fn share_setup(from: &Path, to: &Path) -> std::io::Result<Vec<&'static str>>
 /// What [`remove`] did, and what is left to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
-    /// The line the settings overlay shows.
+    /// The line Settings shows.
     pub note: String,
     /// The `claude auth logout` that signs it out
     /// ([`sign_out_removed`]). None when nobody was signed in, or another
@@ -2065,8 +2062,8 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         });
     }
 
-    /// `⌘N` can start on any account: the Accounts tab's **New agents on** row
-    /// steps through them right after `claude`, names one by its email,
+    /// `⌘N` can start on any account: **New agents on** in Settings
+    /// lists them right after `claude`, names one by its email,
     /// and one switched off steps aside to Claude.
     #[test]
     fn the_quick_prompt_can_start_on_another_account() {
@@ -2090,9 +2087,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 Config::load().value_label(crate::config::SettingKind::QuickPromptKind),
                 "a@b.co (Personal)"
             );
-            let (tab, row) =
-                crate::config::locate(crate::config::SettingKind::QuickPromptKind).unwrap();
-            cfg.cycle(tab, row, 1);
+            cfg.choose(crate::config::SettingKind::QuickPromptKind, "claude-2");
             assert_eq!(cfg.quick_prompt_kind, "claude-2");
             assert_eq!(
                 cfg.quick_prompt_harness(),
@@ -2139,13 +2134,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 (row.default_model(), row.default_effort()),
                 (Some("opus"), Some("high"))
             );
-            let (_, model) = cfg
-                .agent_rows()
-                .iter()
-                .position(|(id, f)| id == "claude-2" && *f == crate::config::HarnessField::Model)
-                .map(|i| (0, cfg.agent_rows_from() + i))
-                .unwrap();
-            cfg.cycle(crate::config::accounts_tab(), model, 1);
+            cfg.choose_agent("claude-2", crate::config::HarnessField::Model, "sonnet");
             let row = cfg.effective_harness_by_id("claude-2");
             assert_ne!(row.default_model(), Some("opus"), "its own now");
             assert_eq!(
@@ -2155,29 +2144,22 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             );
             assert!(cfg.harnesses["claude-2"].model_default.is_some());
             // Its switch is its entry's.
-            let (_, enabled) = cfg
-                .agent_rows()
-                .iter()
-                .position(|(id, f)| id == "claude-2" && *f == crate::config::HarnessField::Enabled)
-                .map(|i| (0, cfg.agent_rows_from() + i))
-                .unwrap();
-            cfg.cycle(crate::config::accounts_tab(), enabled, 0);
+            cfg.toggle_harness("claude-2");
             assert!(!cfg.claude_accounts[0].enabled);
             assert!(cfg.harnesses["claude-2"].enabled.is_none());
         });
     }
 
-    /// The Accounts tab lists every account under its own section, each
-    /// harness section of an added account headed with its dir, and the
-    /// same-account warning under the accounts it is about.
+    /// Every account in order, then the way to add one, and one warning
+    /// for two signed in as the same email.
     #[test]
-    fn the_agents_tab_lists_the_accounts_and_warns_once() {
+    fn the_accounts_are_listed_and_a_shared_login_warned_of_once() {
+        use crate::config::AccountRow;
         let m = Machine::new("{}");
         two_accounts(&m, "a@b.co", "a@b.co");
         m.run(|| {
             refresh_now();
             let cfg = Config::load();
-            use crate::config::{AccountRow, SettingsRow};
             assert_eq!(
                 cfg.account_rows(),
                 [
@@ -2186,29 +2168,12 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                     AccountRow::Add
                 ]
             );
-            assert_eq!(cfg.section_title("claude"), "a@b.co");
-            assert_eq!(cfg.section_title("claude-2"), "a@b.co · ~/.claude-2");
-            assert_eq!(
-                cfg.account_value(&AccountRow::Account("claude-2".into())),
-                "on · ~/.claude-2 · same as ~/.claude"
-            );
-            assert_eq!(cfg.account_value(&AccountRow::Add), "by its email");
-            let rows = crate::config::settings_rows(crate::config::accounts_tab(), 0);
-            let add = crate::config::ACCOUNTS_HEAD.len() + 2;
-            let at = rows
-                .iter()
-                .position(|row| *row == SettingsRow::Setting(add))
-                .unwrap();
+            let notes = cfg.account_notes();
             assert!(
-                matches!(&rows[at + 1], SettingsRow::Note(note)
-                    if note.starts_with("⚠ ~/.claude and ~/.claude-2 are signed in as one account")),
-                "{rows:?}"
+                notes[0].starts_with("⚠ ~/.claude and ~/.claude-2 are signed in as one account"),
+                "{notes:?}"
             );
-            let notes = rows
-                .iter()
-                .filter(|row| matches!(row, SettingsRow::Note(_)))
-                .count();
-            assert_eq!(notes, 4, "one warning, four lines");
+            assert_eq!(notes.len(), 4, "one warning, four lines");
         });
     }
 
@@ -2268,10 +2233,6 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 short_name(AgentKind::Claude, None).as_deref(),
                 Some("a@b.co"),
                 "unnamed: its email, as ever"
-            );
-            assert_eq!(
-                cfg.section_title("claude-work"),
-                "Work (not signed in) · ~/.claude-work"
             );
         });
         m.sign(".claude-work/.claude.json", Some("w@corp.co"));
@@ -2378,9 +2339,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
     }
 
     fn persist_off(id: &str) {
-        crate::config::persist(|cfg| {
-            cfg.cycle_agent_row(id, crate::config::HarnessField::Enabled, 0)
-        });
+        crate::config::persist(|cfg| cfg.toggle_harness(id));
     }
 
     /// The id an email makes can be spoken for — by an account since signed

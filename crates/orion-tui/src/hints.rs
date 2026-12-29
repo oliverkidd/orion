@@ -21,7 +21,7 @@
 //! And every key label is drawn in one style, [`key_style`] — the theme's
 //! muted gray, a step over what the key does — whatever it sits in: the footer, a modal's border, the
 //! new-agent box's header, the COMMAND PALETTE's key column, Help, the
-//! HOTKEYS TAB, onboarding, the KEY COMBO DISPLAY. What the key does stays
+//! SHORTCUTS PAGE, onboarding, the KEY COMBO DISPLAY. What the key does stays
 //! dim.
 
 use crate::keymap::{Action, KeyChord, Keymap};
@@ -661,7 +661,7 @@ mod tests {
             crate::preset_overlays::keys::ALL,
         );
         for system in [None, Some(crate::agent_presets::SystemPreset::LinearTicket)] {
-            let mut editor = crate::preset_overlays::AgentPresetEditor::new(0);
+            let mut editor = crate::preset_overlays::AgentPresetEditor::blank();
             editor.system = system;
             assert_hints_from(
                 &crate::preset_overlays::editor_hints(&editor),
@@ -733,11 +733,7 @@ mod tests {
             .iter()
             .map(|spec| spec.hint.to_string())
             .collect();
-        for tab in 0..crate::config::tab_count() {
-            for index in 0..crate::config::tab_len(tab, 1) {
-                texts.push(crate::config::hint_at(tab, index));
-            }
-        }
+        texts.extend(crate::settings::explanations());
         for text in texts {
             let chord = text.char_indices().any(|(i, c)| {
                 c == '⌘' && text[i + c.len_utf8()..].starts_with(|n: char| !n.is_whitespace())

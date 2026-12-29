@@ -2,7 +2,7 @@
 //! PICKER (`n` on the grid, which opens the QUICK PROMPT on the pick; from
 //! a menu's "New agent" row it launches outright) and the QUICK PROMPT's
 //! `Tab`. Each is one `ContextMenu` with a row per harness still enabled
-//! on the AGENTS TAB (a disabled one is absent, not greyed), every row a
+//! in Settings (a disabled one is absent, not greyed), every row a
 //! `MenuAction::NewAgentOfKind` carrying the surface's launch context, so
 //! `→` drills into the same MODEL / EFFORT submenus everywhere.
 
@@ -13,9 +13,9 @@ use crate::quick_prompt::QuickReturn;
 use orion_core::{Agent, AgentKind, WorktreeId};
 
 /// Shown instead of a picker when a hand-edited config has switched every
-/// harness off (the AGENTS TAB refuses to turn off the last one).
+/// harness off (Settings refuses to turn off the last one).
 pub(crate) const NO_HARNESS_FLASH: &str =
-    "every harness is disabled — enable one in Settings › Agents";
+    "every harness is disabled — enable one in Settings › Accounts";
 
 /// The NEW AGENT PICKER's title, and the label of **New agent — choose
 /// harness**, the action that opens it: the same new agent `⌘N` starts,
@@ -403,11 +403,10 @@ mod tests {
         });
     }
 
-    /// The Accounts tab's per-entry Enabled row is the toggle now: flip
-    /// it, save, and the picker drops the entry until it flips back.
+    /// An added agent switched off in Settings is not on the picker until
+    /// it is on again.
     #[test]
-    fn accounts_tab_toggles_custom_entries_off_the_picker() {
-        use crate::config::{locate_agent, HarnessField};
+    fn switching_a_custom_entry_off_takes_it_off_the_picker() {
         let json = r#"{"harnesses": {
             "agy": {"label": "Agy", "program": "agy"}
         }}"#;
@@ -421,8 +420,7 @@ mod tests {
             assert!(labels(menu).contains(&"Agy"));
 
             let mut cfg = Config::load();
-            let (tab, row) = locate_agent("agy", HarnessField::Enabled).unwrap();
-            cfg.cycle(tab, row, 0);
+            cfg.toggle_harness("agy");
             cfg.save().unwrap();
 
             open_kind_picker(&mut app, KindPicker::new_session(worktree));
@@ -432,8 +430,7 @@ mod tests {
             assert!(!labels(menu).contains(&"Agy"), "{:?}", labels(menu));
 
             let mut cfg = Config::load();
-            let (tab, row) = locate_agent("agy", HarnessField::Enabled).unwrap();
-            cfg.cycle(tab, row, 0);
+            cfg.toggle_harness("agy");
             cfg.save().unwrap();
             assert!(
                 Config::load()
@@ -445,7 +442,7 @@ mod tests {
     }
 
     /// The surfaces differ only in title, context and starting row;
-    /// a harness switched off on the AGENTS TAB is missing from all of them.
+    /// a harness switched off in Settings is missing from all of them.
     #[test]
     fn every_surface_opens_the_same_rows_minus_disabled_harnesses() {
         pinned(r#"{"codex_enabled": false}"#, || {

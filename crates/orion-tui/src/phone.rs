@@ -1,17 +1,17 @@
 //! The TUI's side of the PHONE BRIDGE (the daemon's `phone`, `away` and
 //! `slack`): AWAY BY HAND (⌘⇧A, cleared by the next key) and the
 //! permission it needs to keep the Mac awake, how the Slack
-//! connection stands for Settings › Connections, and `c` / `o` there —
+//! connection stands for Settings › Connections, and connecting it there —
 //! the three tokens pasted into the Keychain, or forgotten.
 
 use orion_core::away::{Awake, SLEEP_GRANT, SLEEP_RULE};
 use orion_core::{ClientRequest, SlackStatus};
 
-use crate::app::{App, Overlay, PromptKind};
+use crate::app::{App, PromptKind};
 
 use orion_core::secrets::{SLACK_ACCOUNTS, SLACK_SERVICE};
 
-/// The three tokens, in the order `c` asks for them (`SLACK_ACCOUNTS`'s):
+/// The three tokens, in the order connecting asks for them (`SLACK_ACCOUNTS`'s):
 /// what each starts with, and where to find it.
 pub const TOKENS: [(&str, &str); 3] = [
     (
@@ -190,7 +190,7 @@ pub fn status_label(status: &SlackStatus) -> String {
     }
 }
 
-/// `c` on the SLACK status row: the first of the three token prompts.
+/// Connect Slack: the first of the three token prompts.
 pub fn connect(app: &mut App) {
     crate::event_loop::open_prompt(
         app,
@@ -216,7 +216,7 @@ pub fn prompt_text(step: usize) -> (String, String) {
 pub fn submit_token(app: &mut App, step: usize, mut tokens: Vec<String>, value: &str) {
     let value = value.trim();
     if value.is_empty() {
-        crate::event_loop::reopen_settings(app);
+        crate::settings::reopen(app);
         return;
     }
     let (prefix, _) = TOKENS[step];
@@ -242,32 +242,26 @@ pub fn submit_token(app: &mut App, step: usize, mut tokens: Vec<String>, value: 
         .iter()
         .zip(&tokens)
         .try_for_each(|(account, token)| orion_core::secrets::set(SLACK_SERVICE, account, token));
-    crate::event_loop::reopen_settings(app);
+    crate::settings::reopen(app);
     match saved {
         Ok(()) => {
             app.outbox.push(ClientRequest::SlackReconnect);
-            settings_note(app, "Slack: connecting…");
+            crate::settings::say(app, Ok("Slack: connecting…"));
         }
-        Err(why) => settings_note(app, format!("the tokens were not saved: {why}")),
+        Err(why) => crate::settings::warn(app, format!("the tokens were not saved: {why}")),
     }
 }
 
-/// `o` on the SLACK status row: the tokens forgotten, the bridge down.
+/// Disconnect Slack: the tokens forgotten, the bridge down.
 pub fn disconnect(app: &mut App) {
     for account in SLACK_ACCOUNTS {
         orion_core::secrets::delete(SLACK_SERVICE, account);
     }
     app.outbox.push(ClientRequest::SlackReconnect);
-    settings_note(
+    crate::settings::say(
         app,
-        "Slack disconnected; its tokens are gone from the Keychain",
+        Ok("Slack disconnected; its tokens are gone from the Keychain"),
     );
-}
-
-fn settings_note(app: &mut App, text: impl Into<String>) {
-    if let Some(Overlay::Settings(view)) = &mut app.overlay {
-        view.info(text);
-    }
 }
 
 #[cfg(test)]

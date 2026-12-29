@@ -5,7 +5,7 @@ use crate::app::{
     AgentLaunchDraft, App, AttachedTerm, ConfirmDialog, ConnState, ContextMenu, DiffView,
     FileFinder, Focus, GrepView, HelpView, HitTarget, LinkRow, MenuAction, MenuFilter, MenuItem,
     Overlay, Palette, PaletteTarget, PendingAction, PendingIntent, PointerShape, PromptDialog,
-    PromptKind, SessionRow, SettingsView, SubmenuKind, TermSelection, WorktreeRollback,
+    PromptKind, SessionRow, SubmenuKind, TermSelection, WorktreeRollback,
 };
 use crate::app::{AlertKind, PrCommentAnswer};
 use crate::editor_term::{EditorEvent, EditorTerm};
@@ -18,8 +18,7 @@ use crossterm::event::{
 };
 use futures::StreamExt;
 use orion_core::{
-    AgentId, AgentKind, ClientRequest, EntityId, ProjectId, ServerEvent, SessionRef, TerminalId,
-    WorktreeId,
+    AgentId, ClientRequest, EntityId, ProjectId, ServerEvent, SessionRef, TerminalId, WorktreeId,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -32,7 +31,6 @@ mod dictation_input;
 mod focus_walk;
 mod host_terminal;
 mod launcher;
-mod link_browser;
 mod menus;
 mod optimistic;
 mod pacing;
@@ -983,7 +981,7 @@ async fn main_loop(
             let _ = backend.flush();
         }
 
-        // The settings overlay stepped a sound row: play the new choice.
+        // Settings stepped a sound row: play the new choice.
         if let Some(sound) = app.pending_sound_preview.take() {
             alerts::play_sound(terminal.backend_mut(), sound);
         }
@@ -3342,7 +3340,7 @@ pub(crate) fn paste_unsent(
 /// Route a bracketed paste into whatever text field the open overlay has
 /// live. Returns false when nothing is typing, so the paste falls through to
 /// the terminal pane.
-fn paste_into_overlay(app: &mut App, text: &str) -> bool {
+pub(crate) fn paste_into_overlay(app: &mut App, text: &str) -> bool {
     // A modal's `/` FILTER ROW while it has the caret — resolved against
     // the rows, so the cursor lands on the best match as a typed letter's
     // would.
@@ -3408,6 +3406,7 @@ fn paste_into_overlay(app: &mut App, text: &str) -> bool {
             view.focus = crate::app::DiffFocus::Files;
             activate::diff_filter_changed(view);
         }
+        Overlay::Settings(_) => return crate::settings::paste(app, text),
         // Only types while its add/edit input is open.
         Overlay::Machines(view) => match &mut view.editing {
             Some(editing) => editing.text.insert_str(text),
@@ -4105,10 +4104,10 @@ fn dispatch_action(
         Action::Upgrade => open_upgrade(app),
         Action::Home => toggle_home(app),
         Action::Help => app.overlay = Some(Overlay::Help(HelpView::default())),
-        Action::Settings => open_settings(app),
+        Action::Settings => crate::settings::open(app),
         Action::AwayToggle => crate::phone::toggle_away(app),
-        Action::ClaudeAccounts => open_claude_accounts(app, None),
-        Action::Connections => open_connections(app),
+        Action::ClaudeAccounts => crate::settings::open_accounts(app, None),
+        Action::Connections => crate::settings::open_connections(app),
         Action::Usage => crate::usage::open(app),
         Action::StopAllStacks => crate::stacks::stop_all(app, out),
         Action::CleanUnusedWorktrees => crate::clean_worktrees::start(app),
@@ -4526,8 +4525,8 @@ pub(crate) fn cycle_mode(app: &mut App) {
 /// Cycle effort (`⌘Y` / `^Y`): the next effort on the model the box is
 /// set to — `default`, then the harness's list, round again — shown at
 /// once in the box's header. Over one of the box's pickers it hands the
-/// box back stepped, the box never closing under the key. The Accounts tab
-/// default follows where the harness's default model offers the same
+/// box back stepped, the box never closing under the key. The
+/// default in Settings follows where the harness's default model offers the same
 /// effort, so the next box starts where this one was left; with no box
 /// up, the key steps that default alone.
 fn cycle_effort(app: &mut App) {
@@ -4583,7 +4582,7 @@ fn cycle_box_effort(app: &mut App, back: crate::quick_prompt::QuickReturn) {
     }
 }
 
-/// [`cycle_effort`] with no box up: the Accounts tab default of the harness
+/// [`cycle_effort`] with no box up: the default, in Settings, of the harness
 /// `⌘N` launches.
 fn cycle_default_effort(app: &mut App) {
     let mut cfg = crate::config::Config::load();
@@ -4596,7 +4595,12 @@ fn cycle_default_effort(app: &mut App) {
         return;
     }
     let id = orion_core::harness::registry_id(kind, custom.as_deref()).to_string();
-    cfg.cycle_agent_row(&id, crate::config::HarnessField::Effort, 1);
+    let effort = crate::config::HarnessField::Effort;
+    let choices = cfg.agent_choices(&id, effort);
+    let now = cfg.effective_harness_by_id(&id).effort.default;
+    let at = choices.iter().position(|c| c.word == now).unwrap_or(0);
+    let next = choices[(at + 1) % choices.len()].word.clone();
+    cfg.choose_agent(&id, effort, &next);
     let next = cfg.agent_value(&id, crate::config::HarnessField::Effort);
     let _ = cfg.try_save();
     // No box is up to show the default it stepped: the footer is the only
@@ -4704,37 +4708,6 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
                 current,
             )
         }
-        PromptKind::SettingText { kind, project } => {
-            // Pre-filled with the stored value, not its display label: an
-            // empty row reads `auto` on the overlay but edits as "". A
-            // PROJECT TAB row's is the project's own, and the title names
-            // the project so a command typed here reads as that project's.
-            let cfg = crate::config::Config::load();
-            let label = crate::config::spec_for(*kind)
-                .map(|s| s.label)
-                .unwrap_or("Setting");
-            let title = match project.as_deref().and_then(|path| {
-                app.tree
-                    .projects
-                    .iter()
-                    .find(|p| p.repo_path == path)
-                    .map(|p| p.name.clone())
-            }) {
-                Some(name) => format!("{label} · {name}"),
-                None => label.to_string(),
-            };
-            let hint = match kind {
-                crate::config::SettingKind::BaseBranch => {
-                    "branch this project's new worktrees start from (empty = auto: origin's dev, else its default branch)"
-                }
-                _ => "value (empty = default)",
-            };
-            let value = match project {
-                Some(path) => cfg.project_text_value(path, *kind),
-                None => cfg.text_value(*kind),
-            };
-            (title.into(), hint.into(), value)
-        }
         PromptKind::EditLink { id } => {
             let current = app
                 .tree
@@ -4745,45 +4718,6 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
                 .unwrap_or_default();
             ("Edit link".into(), "URL".into(), current)
         }
-        PromptKind::ClaudeSignIn { id } => (
-            format!(
-                "Sign in · {}",
-                crate::config::Config::load()
-                    .effective_harness_by_id(id)
-                    .display_label()
-            )
-            .into(),
-            EMAIL_LABEL.into(),
-            crate::claude_accounts::email_to_sign_in(&crate::config::Config::load(), id),
-        ),
-        PromptKind::AddClaudeAccount => (
-            "Add a Claude account".into(),
-            EMAIL_LABEL.into(),
-            String::new(),
-        ),
-        PromptKind::RenameClaudeAccount { id } => {
-            let cfg = crate::config::Config::load();
-            (
-                format!(
-                    "Nickname · {}",
-                    cfg.effective_harness_by_id(id).display_label()
-                )
-                .into(),
-                "short name for cards and rows (empty = its email)".into(),
-                crate::claude_accounts::current_name(&cfg, id),
-            )
-        }
-        PromptKind::AccountChipMark { id } => {
-            let cfg = crate::config::Config::load();
-            let letter = crate::claude_accounts::tag_of(id).map_or_else(String::new, |tag| {
-                format!(" (empty = its letter, now {})", tag.mark)
-            });
-            (
-                format!("Chip · {}", cfg.effective_harness_by_id(id).display_label()).into(),
-                format!("the letter or glyph its chip shows, one character{letter}").into(),
-                crate::claude_accounts::chip_icon(&cfg, id),
-            )
-        }
         PromptKind::SlackToken { step, .. } => {
             let (title, label) = crate::phone::prompt_text(*step);
             (title.into(), label.into(), String::new())
@@ -4791,23 +4725,6 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
         PromptKind::MicrosoftAppId { client_id } => {
             let (title, label) = crate::microsoft::app_id_prompt_text(client_id.as_deref());
             (title.into(), label.into(), String::new())
-        }
-        PromptKind::AutomationText { which, row } => {
-            let (title, label, text) =
-                crate::automations::settings_tab::prompt_text(app, *which, *row);
-            (title.into(), label.into(), text)
-        }
-        PromptKind::LinkBrowser { id } => {
-            let cfg = crate::config::Config::load();
-            (
-                format!(
-                    "Open links in · {}",
-                    cfg.effective_harness_by_id(id).display_label()
-                )
-                .into(),
-                "browser, then profile: Safari Work (empty = default)".into(),
-                crate::open_url::typed(cfg.link_browser(id)),
-            )
         }
     };
     let highlight = matches!(kind, PromptKind::AddProject)
@@ -5811,7 +5728,9 @@ fn land_view_answer(app: &mut App, answer: crate::view_jobs::Answer) {
         }
         Answer::ClipboardImage(pasted) => land_clipboard_image(app, pasted),
         Answer::Flash(message) => app.flash = Some(crate::flash::Flash::failed(message)),
-        Answer::SafariProfiles { id, listed } => link_browser::land(app, &id, listed),
+        Answer::SafariProfiles { id, listed } => {
+            crate::settings::land_safari_profiles(app, &id, listed)
+        }
         Answer::Conflicts(answer) => crate::conflicts::land(app, answer),
         Answer::FixerContext { agent, used, said } => {
             crate::automations::pr_fixer::router::land_context(app, agent, used, said)
@@ -7466,7 +7385,7 @@ fn open_new_agent_picker(app: &mut App, worktree: WorktreeId) {
     if app.is_placeholder_worktree(&worktree) {
         return;
     }
-    // Only the AGENT KINDS still enabled in the SETTINGS OVERLAY's Agents
+    // Only the AGENT KINDS still enabled in Settings' agents
     // tab are offered; a disabled harness is absent, not greyed.
     agent_picker::open_kind_picker(app, KindPicker::new_session(worktree));
 }
@@ -7517,7 +7436,7 @@ fn build_submenu(item: &MenuItem) -> Option<ContextMenu> {
         return None;
     };
     let cfg = crate::config::Config::load();
-    // The ✓ marks what Enter would take: the AGENTS TAB default, or — in a
+    // The ✓ marks what Enter would take: the default in Settings, or — in a
     // QUICK PROMPT picker still on the box's own harness — what that box is
     // already set to launch with.
     let from_box = quick
@@ -7778,7 +7697,7 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
         }
     }
     if matches!(&app.overlay, Some(Overlay::Settings(_))) {
-        handle_settings_key(app, key);
+        crate::settings::handle_key(app, key);
         return;
     }
     if matches!(&app.overlay, Some(Overlay::FileTabs(_))) {
@@ -7858,7 +7777,8 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 let (kind, custom) = menu
                     .hovered_agent_kind()
                     .expect("the guard checked the hovered row");
-                open_harness_settings(app, kind, custom);
+                let id = orion_core::harness::registry_id(kind, custom.as_deref()).to_string();
+                crate::settings::open_agent(app, &id);
             }
             // Type-ahead in the MODEL / EFFORT submenus: letters narrow the
             // rows (so ↑/↓ move there, not j/k), Backspace widens, and Esc
@@ -7909,24 +7829,12 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
         },
         Overlay::Prompt(prompt) => match key.code {
             _ if crate::nav::closes(&key) => {
-                // A typed setting's prompt stood in for the overlay: Esc
-                // keeps the old value and puts the overlay back on its row.
+                // A connection's prompt stood in for Settings: Esc connects
+                // nothing and goes back there.
                 let back_to_settings = matches!(
                     prompt.kind,
-                    PromptKind::SettingText { .. }
-                        | PromptKind::ClaudeSignIn { .. }
-                        | PromptKind::AddClaudeAccount
-                        | PromptKind::RenameClaudeAccount { .. }
-                        | PromptKind::AccountChipMark { .. }
-                        | PromptKind::LinkBrowser { .. }
-                        | PromptKind::SlackToken { .. }
-                        | PromptKind::MicrosoftAppId { .. }
+                    PromptKind::SlackToken { .. } | PromptKind::MicrosoftAppId { .. }
                 );
-                // Settings → Automations' line, back on its row.
-                if let PromptKind::AutomationText { which, row } = prompt.kind {
-                    crate::automations::settings_tab::back_on(app, which, row);
-                    return;
-                }
                 // The comment box stood in for the PULL REQUESTS MODAL: Esc
                 // puts the modal back on its row, the comment unposted.
                 let back_to_prs = match &prompt.kind {
@@ -7948,7 +7856,7 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                     app.quick_draft.park(draft);
                 }
                 if back_to_settings {
-                    reopen_settings(app);
+                    crate::settings::reopen(app);
                 } else if let Some(view) = back_to_prs {
                     crate::pr_modal::reopen(app, *view);
                 } else if let Some(under) = back_to_modal {
@@ -8072,7 +7980,7 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
                 let to_settings = confirm.action.from_settings();
                 app.overlay = None;
                 if to_settings {
-                    reopen_settings(app);
+                    crate::settings::reopen(app);
                 }
             }
             _ if ui::confirm_keys::YES.matches(&key) => {
@@ -8455,368 +8363,8 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
     }
 }
 
-/// Settings overlay keys.
-///
-/// The tab strip is a focusable row above the list — ↑ from the top row
-/// steps onto it, where ←/→ walk the tabs and ↓ drops back in. That's what
-/// keeps arrows working for tabs *and* for cycling a setting's value:
-/// which one a press means is decided by where the cursor is, not by a
-/// mode the user has to remember. Tab / ⇧Tab / `[` / `]` / 1-9 switch tabs
-/// from anywhere — but Tab / ⇧Tab on the Projects tab, which walk its two
-/// panels ([`crate::projects_tab::key_cmd`]).
-fn handle_settings_key(app: &mut App, key: KeyEvent) {
-    let Some(view) = settings(app) else {
-        return;
-    };
-    if let Some(plan) = view.install.clone() {
-        // `i` asked whether to run an installer: Enter runs it, anything
-        // else leaves it unrun.
-        if let Some(view) = settings_mut(app) {
-            view.install = None;
-        }
-        if crate::ui::settings_keys::RUN.matches(&key) && plan.runnable() {
-            crate::install::run(app, &plan);
-        }
-        return;
-    }
-
-    let (tab, selected, on_tabs) = (view.tab, view.selected, view.on_tabs);
-    let last = app.settings_len(tab).saturating_sub(1);
-    let tabs = crate::config::tab_count();
-    let hotkeys = view.is_hotkeys();
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    // A CLAUDE ACCOUNTS row's own verbs: `r` gives it a nickname, `b` picks
-    // its links' browser, `⌫` removes it, `c` and `g` change its ACCOUNT
-    // CHIP.
-    let account_row = || {
-        (!on_tabs && tab == crate::config::accounts_tab())
-            .then(|| crate::config::Config::load().account_row(selected))
-            .flatten()
-    };
-    let account = || matches!(account_row(), Some(crate::config::AccountRow::Account(_)));
-    // The list row's kind, for the verbs only some rows have.
-    let row_kind = (!on_tabs)
-        .then(|| crate::config::setting_at(tab, selected).map(|spec| spec.kind))
-        .flatten();
-    // A CONNECTIONS TAB status row's own verbs: `c` connects, `o`
-    // disconnects.
-    if let Some(crate::config::SettingKind::Connection(c)) = row_kind {
-        use crate::ui::settings_keys as keys;
-        for (key_of, connect) in [(keys::CONNECT, true), (keys::DISCONNECT, false)] {
-            if key_of.matches(&key) {
-                return run_settings_cmd(app, SettingsCmd::Connection(c, connect));
-            }
-        }
-    }
-
-    // Settings → Projects is two panels: the keys that walk them first.
-    if !on_tabs && tab == crate::config::project_tab() {
-        use crate::projects_tab::{key_cmd, Cmd};
-        let projects = app.tree.projects.len();
-        if let Some(cmd) = key_cmd(view.in_project, selected, projects, &key) {
-            let cmd = match cmd {
-                Cmd::Side(in_project) => SettingsCmd::ProjectSide(in_project),
-                Cmd::Move(i) => SettingsCmd::Move(i),
-                Cmd::Tab(way) => {
-                    SettingsCmd::Tab((tab as i32 + way).rem_euclid(tabs as i32) as usize)
-                }
-                Cmd::Strip => SettingsCmd::FocusTabs,
-                Cmd::Nothing => return,
-            };
-            return run_settings_cmd(app, cmd);
-        }
-    }
-
-    use crate::ui::settings_keys as keys;
-    let cmd = match key.code {
-        _ if keys::CLOSE.matches(&key) => SettingsCmd::Close,
-        _ if keys::PREV_TAB.matches(&key) => SettingsCmd::Tab((tab + tabs - 1) % tabs),
-        KeyCode::Tab if shift => SettingsCmd::Tab((tab + tabs - 1) % tabs),
-        _ if keys::NEXT_TAB.matches(&key) => SettingsCmd::Tab((tab + 1) % tabs),
-        // 1-9 jump straight to a tab, the fastest route once you know the
-        // strip; out-of-range digits are ignored rather than clamped.
-        KeyCode::Char(c @ '1'..='9') => {
-            let want = c as usize - '1' as usize;
-            if want < tabs {
-                SettingsCmd::Tab(want)
-            } else {
-                return;
-            }
-        }
-        // Shift+R: back to the defaults, behind a confirmation. It isn't
-        // about a row, so it works from the strip and the list alike.
-        _ if keys::RESET_ALL.matches(&key) => SettingsCmd::ResetAll,
-        // ---- the tab strip has focus ----
-        KeyCode::Left | KeyCode::Char('h') if on_tabs => SettingsCmd::Tab((tab + tabs - 1) % tabs),
-        KeyCode::Right | KeyCode::Char('l') if on_tabs => SettingsCmd::Tab((tab + 1) % tabs),
-        KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter if on_tabs => SettingsCmd::EnterList,
-        KeyCode::Up | KeyCode::Char('k') if on_tabs => return,
-        // ---- the list has focus ----
-        KeyCode::Char('j') | KeyCode::Down => SettingsCmd::Move((selected + 1).min(last)),
-        // ↑ off the top row steps onto the tab strip.
-        KeyCode::Char('k') | KeyCode::Up if selected == 0 => SettingsCmd::FocusTabs,
-        KeyCode::Char('k') | KeyCode::Up => SettingsCmd::Move(selected - 1),
-        // Settings → Automations: Enter, the arrows, Space and `⌘U` are
-        // the tab's own, and nothing else is.
-        _ if !on_tabs && tab == crate::config::automations_tab() => {
-            match crate::automations::settings_tab::key_cmd(selected, &key) {
-                Some(cmd) => SettingsCmd::Automation(cmd),
-                None => return,
-            }
-        }
-        _ if keys::CHOOSE.matches(&key) => activate::settings_row_cmd(hotkeys, selected),
-        // Settings → Presets: the keys its selected row has a use for,
-        // and nothing else — not the value rows' cycle or install.
-        _ if !on_tabs && tab == crate::config::presets_tab() => {
-            match crate::presets_tab::Screen::load().key_cmd(selected, &key) {
-                Some(cmd) => SettingsCmd::Preset(cmd),
-                None => return,
-            }
-        }
-        // A project's **What it is**: written again.
-        _ if keys::REWRITE.matches(&key) && row_kind == Some(crate::config::SettingKind::About) => {
-            SettingsCmd::RewriteAbout(selected)
-        }
-        _ if keys::INSTALL.matches(&key) && !hotkeys => SettingsCmd::Install(selected),
-        _ if keys::NICKNAME.matches(&key) && account() => SettingsCmd::RenameAccount(selected),
-        _ if keys::BROWSER.matches(&key) && account() => SettingsCmd::LinkBrowser(selected),
-        _ if keys::REMOVE.matches(&key) && account() => SettingsCmd::RemoveAccount(selected),
-        _ if keys::CHIP_TINT.matches(&key) && account() => SettingsCmd::ChipTint(selected),
-        _ if keys::CHIP_MARK.matches(&key) && account() => SettingsCmd::ChipMark(selected),
-        // Nothing to cycle on a hotkey row — say so instead of no-op'ing.
-        KeyCode::Char('h') | KeyCode::Left | KeyCode::Char('l') | KeyCode::Right if hotkeys => {
-            SettingsCmd::Nudge
-        }
-        KeyCode::Char('l') | KeyCode::Right => SettingsCmd::Apply(selected, 1),
-        KeyCode::Char('h') | KeyCode::Left => SettingsCmd::Apply(selected, -1),
-        _ => return,
-    };
-    run_settings_cmd(app, cmd);
-}
-
-/// Run one SETTINGS OVERLAY command: the one place the overlay's state
-/// changes, whoever asked. Keys map to commands in `handle_settings_key`
-/// and the mouse in `handle_mouse`; neither touches the view itself, so a
-/// click on a tab *is* that tab's key, and a second click on a row *is*
-/// Enter on it (`activate::settings_row_cmd`).
-fn run_settings_cmd(app: &mut App, cmd: SettingsCmd) {
-    let Some(view) = settings(app) else {
-        return;
-    };
-    let tab = view.tab;
-    match cmd {
-        SettingsCmd::Close => close_settings(app),
-        SettingsCmd::Tab(next) => {
-            app.settings_tab = next;
-            app.settings_in_project = false;
-            let row = app.settings_row(next);
-            if let Some(view) = settings_mut(app) {
-                view.in_project = false;
-                view.tab = next;
-                view.selected = row;
-                view.notice = None;
-            }
-        }
-        SettingsCmd::FocusTabs => {
-            app.remember_settings_focus(true);
-            if let Some(view) = settings_mut(app) {
-                view.on_tabs = true;
-                view.notice = None;
-            }
-        }
-        SettingsCmd::EnterList => {
-            app.remember_settings_focus(false);
-            if let Some(view) = settings_mut(app) {
-                view.on_tabs = false;
-            }
-        }
-        SettingsCmd::ProjectSide(in_project) => {
-            app.settings_in_project = in_project;
-            if let Some(view) = settings_mut(app) {
-                view.in_project = in_project;
-                view.notice = None;
-            }
-        }
-        SettingsCmd::Move(i) => {
-            app.remember_settings_row(tab, i);
-            if let Some(view) = settings_mut(app) {
-                view.selected = i;
-                view.notice = None;
-            }
-        }
-        SettingsCmd::Apply(i, delta) => apply_setting_at(app, tab, i, delta),
-        SettingsCmd::Install(i) => ask_install(app, tab, i),
-        SettingsCmd::RenameAccount(i) => {
-            if let Some(id) = account_at(i) {
-                app.remember_settings_row(tab, i);
-                open_prompt(app, PromptKind::RenameClaudeAccount { id });
-            }
-        }
-        SettingsCmd::LinkBrowser(i) => {
-            if let Some(id) = account_at(i) {
-                app.remember_settings_row(tab, i);
-                link_browser::open(app, &id);
-            }
-        }
-        SettingsCmd::RemoveAccount(i) => confirm_remove_account(app, i),
-        SettingsCmd::ChipTint(i) => {
-            if let Some(id) = account_at(i) {
-                let result = crate::claude_accounts::cycle_tint(&id);
-                crate::claude_accounts::request_refresh(app, true);
-                settings_note(app, result);
-            }
-        }
-        SettingsCmd::ChipMark(i) => {
-            if let Some(id) = account_at(i) {
-                app.remember_settings_row(tab, i);
-                open_prompt(app, PromptKind::AccountChipMark { id });
-            }
-        }
-        SettingsCmd::Preset(cmd) => crate::presets_tab::run(app, cmd),
-        SettingsCmd::Automation(cmd) => {
-            app.remember_settings_row(tab, view.selected);
-            crate::automations::settings_tab::run(app, cmd)
-        }
-        SettingsCmd::Connection(connection, connect) => connection_cmd(app, connection, connect),
-        SettingsCmd::RewriteAbout(i) => {
-            if let Some(repo) = app.settings_project(tab, i).map(|p| p.repo_path.clone()) {
-                let note = crate::projects::rewrite(app, &repo);
-                if let Some(view) = settings_mut(app) {
-                    view.info(note);
-                }
-            }
-        }
-        SettingsCmd::Nudge => {
-            if let Some(view) = settings_mut(app) {
-                view.info(HOTKEYS_ARE_HAND_EDITED);
-            }
-        }
-        SettingsCmd::ResetAll => {
-            // The confirm replaces the overlay; both of its exits put the
-            // settings back on screen (see `reset_settings` and the Esc
-            // arm of the Confirm handler).
-            app.overlay = Some(Overlay::Confirm(ConfirmDialog {
-                title: "Reset settings".into(),
-                message: "Every setting goes back to its default: theme, editor, agent \
-                          defaults,\ntimeouts, the grid's layout, every project's settings, \
-                          and all hotkey\nbindings. Your config.json is rewritten and \
-                          config.local.json removed;\nthis can't be undone."
-                    .into(),
-                action: PendingAction::ResetSettings,
-                area: ratatui::layout::Rect::default(),
-            }));
-        }
-    }
-}
-
-/// `c` (or Enter) on a CONNECTIONS TAB status row connects it, `o`
-/// disconnects it; the overlay says how that went.
-fn connection_cmd(app: &mut App, connection: crate::config::Connection, connect: bool) {
-    use crate::config::Connection;
-    let note = match (connection, connect) {
-        // No app to sign in through yet: its two IDs' prompts first.
-        (Connection::Microsoft, true) => {
-            let ms = crate::config::Config::load().microsoft;
-            if !crate::microsoft::has_app(&ms) {
-                return crate::microsoft::ask_app_id(app);
-            }
-            crate::microsoft::connect(app, &ms)
-        }
-        (Connection::Microsoft, false) => {
-            crate::microsoft::disconnect(app, &crate::config::Config::load().microsoft)
-        }
-        // The Slack tokens' prompts, or forgetting them: each says its own.
-        (Connection::Slack, true) => return crate::phone::connect(app),
-        (Connection::Slack, false) => return crate::phone::disconnect(app),
-    };
-    if let Some(view) = settings_mut(app) {
-        view.info(note);
-    }
-}
-
-/// The CLAUDE ACCOUNT on the Accounts tab's row `index`, by its id.
-fn account_at(index: usize) -> Option<String> {
-    match crate::config::Config::load().account_row(index)? {
-        crate::config::AccountRow::Account(id) => Some(id),
-        crate::config::AccountRow::Add => None,
-    }
-}
-
-/// `i` on a settings row: the installer for the program it names — an
-/// agent's CLI, git, gh, an app — asked about before it runs
-/// (`install`). A row with nothing missing says so.
-fn ask_install(app: &mut App, tab: usize, index: usize) {
-    let cfg = crate::config::Config::load();
-    let plan = crate::install::settings_row_plan(&cfg, tab, index, &crate::install::Tools::here());
-    if let Some(view) = settings_mut(app) {
-        match plan {
-            Some(plan) => {
-                view.notice = None;
-                view.install = Some(plan);
-            }
-            None => view.info("nothing to install on this row"),
-        }
-    }
-}
-
-/// The open settings overlay, for handlers that already know it's up.
-fn settings(app: &App) -> Option<&SettingsView> {
-    match &app.overlay {
-        Some(Overlay::Settings(view)) => Some(view),
-        _ => None,
-    }
-}
-
-/// `settings`, mutably.
-fn settings_mut(app: &mut App) -> Option<&mut SettingsView> {
-    match &mut app.overlay {
-        Some(Overlay::Settings(view)) => Some(view),
-        _ => None,
-    }
-}
-
-enum SettingsCmd {
-    Close,
-    Tab(usize),
-    FocusTabs,
-    EnterList,
-    /// Settings → Projects: the keys to the selected project's settings
-    /// (true), or back to the list.
-    ProjectSide(bool),
-    Move(usize),
-    Apply(usize, i32),
-    /// `i` on a row whose program isn't on PATH.
-    Install(usize),
-    /// `r` on a CLAUDE ACCOUNTS row.
-    RenameAccount(usize),
-    /// `b` on a CLAUDE ACCOUNTS row.
-    LinkBrowser(usize),
-    /// `⌫` on a CLAUDE ACCOUNTS row.
-    RemoveAccount(usize),
-    /// `c` on a CLAUDE ACCOUNTS row: its chip's next tint.
-    ChipTint(usize),
-    /// `g` on a CLAUDE ACCOUNTS row: its chip's letter or glyph.
-    ChipMark(usize),
-    /// A key on a Settings → Presets row.
-    Preset(crate::presets_tab::Cmd),
-    /// A key on a Settings → Automations row.
-    Automation(crate::automations::settings_tab::Cmd),
-    /// `c` (true) or `o` (false) on a CONNECTIONS TAB status row.
-    Connection(crate::config::Connection, bool),
-    /// `^R` on a project's **What it is**.
-    RewriteAbout(usize),
-    /// A HOTKEYS row: nothing to change here, so say where it changes.
-    Nudge,
-    ResetAll,
-}
-
-/// What a HOTKEYS row says to a key that would change it: the tab is a
-/// reference, and a binding changes in the file.
-const HOTKEYS_ARE_HAND_EDITED: &str =
-    "keys change in config.json: \"keybindings\": {\"<action id>\": \"<chord>\"}";
-
 /// Write the config file, flashing the failure. False when it didn't land.
-fn save_config(app: &mut App, cfg: &crate::config::Config) -> bool {
+pub(crate) fn save_config(app: &mut App, cfg: &crate::config::Config) -> bool {
     match cfg.save() {
         Ok(()) => true,
         Err(err) => {
@@ -8828,151 +8376,10 @@ fn save_config(app: &mut App, cfg: &crate::config::Config) -> bool {
     }
 }
 
-fn apply_setting_at(app: &mut App, tab: usize, index: usize, delta: i32) {
-    // A CLAUDE ACCOUNTS row: Enter signs the account in, asking first for
-    // the email that fills Claude's login page; ←/→ are its switch, which
-    // the cycle below flips like any harness's. **Add account** asks for
-    // the new one's email.
-    if tab == crate::config::accounts_tab() {
-        use crate::config::AccountRow;
-        let cfg = crate::config::Config::load();
-        match (cfg.account_row(index), delta) {
-            (Some(AccountRow::Account(id)), 0) => {
-                return open_prompt(app, PromptKind::ClaudeSignIn { id });
-            }
-            (Some(AccountRow::Add), 0) => return open_prompt(app, PromptKind::AddClaudeAccount),
-            (Some(AccountRow::Add), _) => {
-                if let Some(view) = settings_mut(app) {
-                    view.info("Enter: add an account by its email");
-                }
-                return;
-            }
-            _ => {}
-        }
-    }
-    // A Settings → Automations row: the tab's own Enter (a second click)
-    // or step.
-    if tab == crate::config::automations_tab() {
-        use crate::automations::settings_tab::{run, Cmd};
-        app.remember_settings_row(tab, index);
-        let cmd = match delta.signum() as i8 {
-            0 => Cmd::Open(index),
-            step => Cmd::Step(index, step),
-        };
-        return run(app, cmd);
-    }
-    // A Settings → Presets row: Enter (or a second click) edits its
-    // preset, or makes one on **+ New preset**; there is nothing to cycle.
-    if tab == crate::config::presets_tab() {
-        if delta == 0 {
-            crate::presets_tab::run(app, crate::presets_tab::Cmd::Open(index));
-        }
-        return;
-    }
-    if let Some(spec) = crate::config::setting_at(tab, index) {
-        // A PROJECTS TAB row edits the entry of the project it
-        // belongs to. With no project to edit — an empty tree — say so
-        // rather than open a prompt with nowhere to write.
-        let project = if spec.kind.is_project() {
-            let Some(path) = app
-                .settings_project(tab, index)
-                .map(|p| p.repo_path.clone())
-            else {
-                if let Some(view) = settings_mut(app) {
-                    view.warn(crate::config::NO_PROJECTS);
-                }
-                return;
-            };
-            Some(path)
-        } else {
-            None
-        };
-        // A project's Linear key: Enter asks Linear whose it is; there is
-        // nothing to cycle.
-        if spec.kind.is_status() {
-            match (delta, project) {
-                // A CONNECTIONS TAB status row: Enter connects, as `c` does.
-                _ if matches!(spec.kind, crate::config::SettingKind::Connection(_)) => {
-                    if let crate::config::SettingKind::Connection(c) = spec.kind {
-                        connection_cmd(app, c, true);
-                    }
-                }
-                (0, Some(dir)) => crate::linear::test_connection(app, dir),
-                _ => {
-                    if let Some(view) = settings_mut(app) {
-                        view.info("Enter: test the connection");
-                    }
-                }
-            }
-            return;
-        }
-        // **Away by hand**: Enter is ⌘⇧A; there is nothing to cycle.
-        if spec.kind == crate::config::SettingKind::Away(crate::config::AwayField::ByHand) {
-            match delta {
-                0 => crate::phone::toggle_away(app),
-                _ => {
-                    if let Some(view) = settings_mut(app) {
-                        view.info("Enter: away until your next key");
-                    }
-                }
-            }
-            return;
-        }
-        if spec.kind.is_text() {
-            // Enter (and a second click) on a typed row opens its prompt in
-            // the overlay's place; Enter and Esc there both bring the
-            // overlay back (`submit_prompt`, the Esc arm). ←/→ have nothing
-            // to step through — say so instead of no-op'ing.
-            if delta == 0 {
-                open_prompt(
-                    app,
-                    PromptKind::SettingText {
-                        kind: spec.kind,
-                        project,
-                    },
-                );
-            } else if let Some(view) = settings_mut(app) {
-                view.info("Enter: type a value   (empty puts the default back)");
-            }
-            return;
-        }
-        // A cycled PROJECTS TAB row steps that project's entry alone.
-        if let Some(path) = project {
-            let mut cfg = crate::config::Config::load();
-            if cfg.cycle_project(&path, spec.kind, delta) {
-                save_config(app, &cfg);
-            }
-            return;
-        }
-    }
-    let mut cfg = crate::config::Config::load();
-    cfg.cycle(tab, index, delta);
-    if orion_core::harness::usable(&cfg.harness_registry()).is_empty() {
-        // Refuse the last harness here, where the user is looking, rather
-        // than leave `n` with nothing to offer later. Custom registry
-        // entries count: with one offered, the built-ins may all go off.
-        if let Some(view) = settings_mut(app) {
-            view.warn("keep at least one harness enabled");
-        }
-        return;
-    }
-    if !save_config(app, &cfg) {
-        return;
-    }
-    apply_config(app, &cfg);
-    // Stepping a sound row plays the sound it landed on, so the choice is
-    // made by ear; `off` stays silent.
-    app.pending_sound_preview = match crate::config::setting_at(tab, index).map(|spec| spec.kind) {
-        Some(crate::config::SettingKind::DoneSound) => cfg.done_sound(),
-        Some(crate::config::SettingKind::FeedbackSound) => cfg.feedback_sound(),
-        _ => None,
-    };
-}
-
 /// Adopt every config value the running app mirrors. Shared by startup and
-/// the settings overlay so a new setting can't reach one and miss the
+/// Settings so a new setting can't reach one and miss the
 /// other — the overlay is a live editor, not a restart-to-apply screen.
-fn apply_config(app: &mut App, cfg: &crate::config::Config) {
+pub(crate) fn apply_config(app: &mut App, cfg: &crate::config::Config) {
     app.theme = cfg.theme();
     app.animations = cfg.animations;
     app.diff_tree = cfg.diff_tree_view;
@@ -9040,291 +8447,6 @@ fn press_spotify(app: &mut App, button: crate::spotify::Button) {
             app.dirty = true;
         }
     }
-}
-
-/// `R` in the settings overlay, confirmed: rewrite config.json from the
-/// defaults (removing config.local.json), adopt them live (values and
-/// hotkeys both), and put the overlay back where it was so the reset
-/// values are the next thing on screen.
-fn reset_settings(app: &mut App) {
-    let result = crate::config::Config::reset_to_defaults();
-    reopen_settings(app);
-    match result {
-        Ok(cfg) => {
-            apply_config(app, &cfg);
-            app.keymap = cfg.keymap();
-            if let Some(view) = settings_mut(app) {
-                view.info("every setting is back to its default");
-            }
-        }
-        Err(err) => {
-            app.flash = Some(crate::flash::Flash::failed(format!(
-                "couldn't reset settings: {err}"
-            )))
-        }
-    }
-}
-
-/// Open the settings overlay from the panels. The remembered tab / row /
-/// strip-vs-list is restored only while it's fresh: closed more than
-/// [`crate::app::SETTINGS_MEMORY_TTL`] ago, it's forgotten and the overlay
-/// comes up like a first open — first tab, top row, cursor on the strip.
-///
-/// Whenever nothing is remembered, the Projects tab's cursor is on the
-/// project in hand.
-fn open_settings(app: &mut App) {
-    if app.settings_memory_expired() {
-        app.forget_settings_focus();
-    }
-    if app.settings_closed_at.is_none() {
-        if let Some(id) = app.selected_project().map(|p| p.id.clone()) {
-            park_on_project(app, &id);
-        }
-    }
-    reopen_settings(app);
-}
-
-/// The Projects tab's cursor on project `id`'s first setting.
-fn park_on_project(app: &mut App, id: &orion_core::ProjectId) {
-    if let Some(at) = app.tree.projects.iter().position(|p| &p.id == id) {
-        let row = crate::config::project_row(at, 0);
-        app.remember_settings_row(crate::config::project_tab(), row);
-    }
-}
-
-/// The settings overlay on project `id`'s own settings. **Project
-/// settings** in a project tab's menu.
-fn open_project_settings(app: &mut App, id: &orion_core::ProjectId) {
-    park_on_project(app, id);
-    app.settings_tab = crate::config::project_tab();
-    app.settings_on_tabs = false;
-    app.settings_in_project = true;
-    reopen_settings(app);
-}
-
-/// The settings overlay on the Connections tab, its first row under the
-/// cursor. **Connections** in the COMMAND PALETTE.
-pub(crate) fn open_connections(app: &mut App) {
-    let tab = crate::config::connections_tab();
-    app.settings_tab = tab;
-    app.remember_settings_row(tab, 0);
-    app.settings_on_tabs = false;
-    reopen_settings(app);
-}
-
-/// The settings overlay on the Accounts tab's CLAUDE ACCOUNTS section, the
-/// cursor on account `id`'s row — the default account's when None or
-/// gone. **Claude accounts** in the COMMAND PALETTE, and where an add or a
-/// removal lands.
-pub(crate) fn open_claude_accounts(app: &mut App, id: Option<&str>) {
-    use crate::config::AccountRow;
-    let (tab, first) = crate::config::locate_accounts();
-    let row = id
-        .and_then(|id| {
-            crate::config::Config::load()
-                .account_rows()
-                .iter()
-                .position(|row| matches!(row, AccountRow::Account(have) if have == id))
-        })
-        .map_or(first, |at| first + at);
-    app.settings_tab = tab;
-    app.remember_settings_row(tab, row);
-    app.settings_on_tabs = false;
-    reopen_settings(app);
-}
-
-/// `⌫` on a CLAUDE ACCOUNTS row: sign an added account out and take it out
-/// of config.json, behind a confirm that says which sessions it strands.
-/// The default account is not orion's to remove, so there it is only
-/// signed out.
-fn confirm_remove_account(app: &mut App, index: usize) {
-    let cfg = crate::config::Config::load();
-    let Some(crate::config::AccountRow::Account(id)) = cfg.account_row(index) else {
-        return;
-    };
-    let entry = cfg.effective_harness_by_id(&id);
-    let dir = crate::claude_accounts::dir_of(&entry)
-        .map_or_else(|| id.clone(), |d| crate::claude_accounts::tilde(&d));
-    let email = crate::claude_accounts::email_of(&entry);
-    let shown = entry.display_label();
-    let (title, message, action) = if !cfg.is_extra_account(&id) {
-        if email.is_none() {
-            if let Some(view) = settings_mut(app) {
-                view.warn("the default account stays — ←/→ switches it off".to_string());
-            }
-            return;
-        }
-        let message = format!(
-            "Sign {shown} out of Claude Code?\nIt is the default account, so it stays on the \
-             list. {dir} keeps its settings\nand history; its sessions can't reach Claude until \
-             it is signed in again."
-        );
-        ("Sign out", message, PendingAction::SignOutClaude { id })
-    } else {
-        let sessions = stranded_by_removing(app, &cfg, &id, email.as_deref());
-        // Its email is what an add finds the dir by.
-        let back = match (&email, crate::claude_accounts::email_to_sign_in(&cfg, &id)) {
-            (Some(email), _) => format!(": add {email} again\nto pick up where it left off."),
-            (None, noted) if !noted.is_empty() => {
-                format!(": add {noted} again\nto pick up where it left off.")
-            }
-            _ => ".\nSign it in first if you may want it back: an account comes back by its \
-                  email."
-                .to_string(),
-        };
-        let ask = match email {
-            Some(_) => format!("Sign {shown} out and remove it from orion?"),
-            None => format!("Remove {shown} from orion?"),
-        };
-        let message = format!("{ask}\n{sessions}\n{dir} keeps its settings and history{back}");
-        (
-            "Remove account",
-            message,
-            PendingAction::RemoveClaudeAccount { id },
-        )
-    };
-    app.remember_settings_row(crate::config::accounts_tab(), index);
-    app.overlay = Some(Overlay::Confirm(ConfirmDialog {
-        title: title.into(),
-        message,
-        action,
-        area: ratatui::layout::Rect::default(),
-    }));
-}
-
-/// The sessions removing account `id`, signed in as `email`, strands, and
-/// where they can go instead.
-fn stranded_by_removing(
-    app: &App,
-    cfg: &crate::config::Config,
-    id: &str,
-    email: Option<&str>,
-) -> String {
-    let names: Vec<String> = crate::claude_accounts::sessions_on(&app.tree.agents, id)
-        .iter()
-        .map(|a| a.name.clone())
-        .collect();
-    if names.is_empty() {
-        return "No session runs on it.".into();
-    }
-    let same = cfg.harness_registry().into_iter().find(|other| {
-        other.id != id
-            && crate::claude_accounts::email_of(other)
-                .zip(email)
-                .is_some_and(|(theirs, ours)| theirs.eq_ignore_ascii_case(ours))
-    });
-    let how = crate::hints::act(
-        &app.keymap,
-        crate::keymap::Action::ContinueOn,
-        "continue on",
-    )
-    .map_or_else(
-        || "Continue on (right-click a session)".to_string(),
-        |h| format!("Continue on ({})", h.key),
-    );
-    crate::claude_accounts::stranded_note(&names, &how, same.as_ref().map(|s| s.display_label()))
-}
-
-/// **Add account**, its email typed: add it, land on its row and sign it
-/// in over that — or land on the account the email already has.
-fn add_claude_account(app: &mut App, email: &str) {
-    let added = match crate::claude_accounts::add(email) {
-        Ok(added) => added,
-        Err(why) => {
-            reopen_settings(app);
-            return settings_note(app, Err(why));
-        }
-    };
-    back_on_the_account(app, &added.id, Ok(added.note));
-    if added.sign_in {
-        crate::claude_accounts::sign_in(app, &added.id, Some(email));
-    }
-}
-
-/// Take account `id` out, land back on the section, and sign it out.
-fn remove_claude_account(app: &mut App, id: &str) {
-    let removed = crate::claude_accounts::remove(id);
-    open_claude_accounts(app, None);
-    crate::claude_accounts::request_refresh(app, true);
-    let note = removed.map(|removed| {
-        if let Some(command) = removed.sign_out {
-            crate::claude_accounts::sign_out_removed(app, command);
-        }
-        removed.note
-    });
-    settings_note(app, note);
-}
-
-/// The answer of an account verb in the overlay's notice: what happened,
-/// or why nothing did.
-fn settings_note(app: &mut App, result: Result<String, String>) {
-    if let Some(view) = settings_mut(app) {
-        match result {
-            Ok(note) => view.info(note),
-            Err(why) => view.warn(why),
-        }
-    }
-}
-
-/// `r`'s nickname typed: give account `id` it — its id and dir stay — and
-/// land back on its row, the cards renamed at the next read.
-fn rename_claude_account(app: &mut App, id: &str, name: &str) {
-    let result = crate::claude_accounts::rename(id, name);
-    back_on_the_account(app, id, result);
-}
-
-/// The overlay back on account `id`'s row after a change to it, the
-/// accounts read again so the grid shows it, and `result` said.
-fn back_on_the_account(app: &mut App, id: &str, result: Result<String, String>) {
-    open_claude_accounts(app, Some(id));
-    crate::claude_accounts::request_refresh(app, true);
-    settings_note(app, result);
-}
-
-/// Swap a session picker for the settings overlay parked on that
-/// harness's Accounts section, cursor on its Enabled row. The remembered
-/// tab and row update too, so an Esc-then-`s` lands back where `?` left.
-fn open_harness_settings(app: &mut App, kind: AgentKind, custom: Option<String>) {
-    use crate::config::{accounts_tab, locate_agent, HarnessField};
-    let id = orion_core::harness::registry_id(kind, custom.as_deref());
-    let tab = accounts_tab();
-    app.settings_tab = tab;
-    if let Some((_, row)) = locate_agent(id, HarnessField::Enabled) {
-        if let Some(slot) = app.settings_selected.get_mut(tab) {
-            *slot = row;
-        }
-    }
-    app.settings_on_tabs = false;
-    app.overlay = Some(Overlay::Settings(SettingsView::new(
-        tab,
-        app.settings_row(tab),
-        false,
-    )));
-}
-
-/// Put the settings overlay back up on its remembered tab and row, no
-/// questions asked. `open_settings` is the from-the-panels entry that
-/// checks the memory's age first; this one is for mid-visit round trips
-/// (the reset confirmation) where the position can't have gone stale.
-pub(crate) fn reopen_settings(app: &mut App) {
-    let tab = app.settings_tab;
-    app.overlay = Some(Overlay::Settings(SettingsView::new(
-        tab,
-        app.settings_row(tab),
-        app.settings_on_tabs,
-    )));
-    let in_project = app.settings_in_project;
-    if let Some(view) = settings_mut(app) {
-        view.in_project = in_project;
-    }
-}
-
-/// Take the settings overlay down and start the clock on its remembered
-/// position (see `open_settings`). Both ways out — Esc/`q`/`s` and a click
-/// outside the modal — go through here.
-pub(crate) fn close_settings(app: &mut App) {
-    app.overlay = None;
-    app.note_settings_closed();
 }
 
 /// Show or hide the drafts in the PROJECT OPEN PRS GROUP and `/` (Settings
@@ -9404,8 +8526,7 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
     // An empty worktree name falls back to the random branch the prompt
     // offered, an empty project name undoes the rename — the row goes back
     // to the folder's own name, which is the only way back from a rename —
-    // an empty typed setting is that row's default (`auto`), which is the
-    // only way back to it, an AGENT PRESET's task is optional — a QUICK
+    // an AGENT PRESET's task is optional — a QUICK
     // PROMPT it is on launches on its text alone — and
     // a QUICK PROMPT sent empty starts the CLI with no first prompt, the
     // way `n` does. For every other prompt an empty field is a cancel.
@@ -9413,15 +8534,8 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
         &prompt.kind,
         PromptKind::NewWorktree { .. }
             | PromptKind::RenameProject { .. }
-            | PromptKind::SettingText { .. }
-            | PromptKind::ClaudeSignIn { .. }
-            | PromptKind::AddClaudeAccount
-            | PromptKind::RenameClaudeAccount { .. }
-            | PromptKind::AccountChipMark { .. }
-            | PromptKind::LinkBrowser { .. }
             | PromptKind::SlackToken { .. }
             | PromptKind::MicrosoftAppId { .. }
-            | PromptKind::AutomationText { .. }
             | PromptKind::QuickPrompt(_)
     );
     if value.is_empty() && !empty_is_a_default {
@@ -9512,46 +8626,6 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
         PromptKind::RenameAgent { id } => optimistic::rename_agent(app, id, value, out),
         PromptKind::RenameTerminal { id } => optimistic::rename_terminal(app, id, value, out),
         PromptKind::RenameProject { id } => optimistic::rename_project(app, id, value, out),
-        PromptKind::SettingText { kind, project } => {
-            // Same path as a toggled row (`apply_setting_at`): write the
-            // file, adopt it live, and land back on the overlay — with the
-            // row's new value in the notice line so the save is visible
-            // even when the label column is what changed. A PROJECT TAB
-            // row's value goes into the entry of the project the prompt
-            // was opened on, and the notice reads that entry back.
-            let mut cfg = crate::config::Config::load();
-            let typed = match &project {
-                Some(path) => {
-                    cfg.set_project_text(path, kind, &value);
-                    Ok(())
-                }
-                None => cfg.set_text(kind, &value),
-            };
-            if let Err(why) = typed {
-                reopen_settings(app);
-                if let Some(view) = settings_mut(app) {
-                    view.warn(why);
-                }
-                return;
-            }
-            let saved = save_config(app, &cfg);
-            if saved {
-                apply_config(app, &cfg);
-            }
-            reopen_settings(app);
-            if saved {
-                let label = crate::config::spec_for(kind)
-                    .map(|s| s.label)
-                    .unwrap_or("setting");
-                let shown = match &project {
-                    Some(path) => cfg.project(path).value_label(kind),
-                    None => cfg.value_label(kind),
-                };
-                if let Some(view) = settings_mut(app) {
-                    view.info(format!("{label}: {shown}"));
-                }
-            }
-        }
         PromptKind::SlackToken { step, tokens } => {
             crate::phone::submit_token(app, step, tokens, &value);
         }
@@ -9567,24 +8641,6 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
                 id,
                 url: value,
             });
-        }
-        // The overlay goes back under the modal, so the account's row
-        // says who it is signed in as once `claude auth login` exits.
-        PromptKind::ClaudeSignIn { id } => {
-            reopen_settings(app);
-            crate::claude_accounts::sign_in(app, &id, Some(&value));
-        }
-        PromptKind::AddClaudeAccount => add_claude_account(app, &value),
-        PromptKind::RenameClaudeAccount { id } => rename_claude_account(app, &id, &value),
-        PromptKind::AccountChipMark { id } => {
-            let result = crate::claude_accounts::set_chip_mark(&id, &value);
-            back_on_the_account(app, &id, result);
-        }
-        PromptKind::AutomationText { which, row } => {
-            crate::automations::settings_tab::write_text(app, which, row, &value)
-        }
-        PromptKind::LinkBrowser { id } => {
-            link_browser::choose(app, &id, crate::open_url::parse(&value))
         }
     }
 }
@@ -9634,16 +8690,7 @@ fn run_pending_action(app: &mut App, action: PendingAction, out: &mut Vec<Client
                 id,
             });
         }
-        PendingAction::DeletePreset { index } => crate::presets_tab::delete(app, index),
-        PendingAction::RestorePresetText { index } => crate::presets_tab::restore(app, index),
-        PendingAction::ResetSettings => reset_settings(app),
-        PendingAction::SignOutClaude { id } => {
-            // The overlay goes back under the modal, so its row reads the
-            // account again once `claude auth logout` exits.
-            reopen_settings(app);
-            crate::claude_accounts::sign_out(app, &id);
-        }
-        PendingAction::RemoveClaudeAccount { id } => remove_claude_account(app, &id),
+        PendingAction::DeletePreset { index } => crate::preset_overlays::delete(app, index),
         PendingAction::Quit => app.should_quit = true,
         PendingAction::Restart => {
             app.restart = true;
@@ -9767,8 +8814,6 @@ fn confirm_force_delete_worktrees(app: &App, ids: Vec<WorktreeId>, files: usize)
 fn run_menu_action(app: &mut App, action: MenuAction, out: &mut Vec<ClientRequest>) {
     match action {
         MenuAction::Attach(sref) => activate::attach(app, sref, out),
-        MenuAction::SetLinkBrowser { id, browser } => link_browser::choose(app, &id, browser),
-        MenuAction::TypeLinkBrowser(id) => open_prompt(app, PromptKind::LinkBrowser { id }),
         MenuAction::RestartAgent(id) => {
             send(app, out, |req_id| ClientRequest::RestartAgent {
                 req_id,
@@ -9939,7 +8984,12 @@ fn run_menu_action(app: &mut App, action: MenuAction, out: &mut Vec<ClientReques
         }
         MenuAction::AddProject => crate::open_repo::start(app),
         MenuAction::RenameProject(id) => open_prompt(app, PromptKind::RenameProject { id }),
-        MenuAction::ProjectSettings(id) => open_project_settings(app, &id),
+        MenuAction::ProjectSettings(id) => crate::settings::open_at(
+            app,
+            crate::settings::Page::Project(id),
+            crate::settings::Side::Page,
+            None,
+        ),
         MenuAction::OpenProject(id) => launcher::open_project(app, &id, out),
         MenuAction::AskCloseProjectTab(id) => launcher::ask_close_tab(app, &id),
         MenuAction::CloseProjectTab(id) => launcher::close_cursor_tab(app, &id, out),
@@ -12281,78 +11331,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, out: &mut Vec<ClientRequest>) 
         crate::file_tabs::handle_mouse(app, mouse, mouse_pos);
         return;
     }
-    // Settings: click a tab to switch, a row to select (or activate it if
-    // it was already selected); everything else inside the box is swallowed.
     if matches!(&app.overlay, Some(Overlay::Settings(_))) {
-        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-            let Some(view) = settings(app) else {
-                return;
-            };
-            let (area, tab, selected, body, first_row, hotkeys) = (
-                view.area,
-                view.tab,
-                view.selected,
-                view.body_area,
-                view.first_row,
-                view.is_hotkeys(),
-            );
-            let tab_hits = view.tab_hits.clone();
-            // The mouse only says which command; `run_settings_cmd` is the
-            // one place the overlay changes, as it is for the keys.
-            // The strip first: its labels are recorded during draw. A
-            // click on one is that tab's digit, with the cursor put in its
-            // list.
-            if let Some(next) = tab_hits
-                .iter()
-                .position(|(x0, x1)| mouse.column >= *x0 && mouse.column < *x1)
-            {
-                if mouse.row == area.y.saturating_add(1) {
-                    run_settings_cmd(app, SettingsCmd::Tab(next));
-                    run_settings_cmd(app, SettingsCmd::EnterList);
-                    app.dirty = true;
-                    return;
-                }
-            }
-            // Settings → Projects: a project is the cursor on it, in the
-            // list; a setting is as a row of any other tab.
-            if tab == crate::config::project_tab() {
-                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
-                let hit = view.project_hits.iter().find(|(r, _)| r.contains(at));
-                let was_in = view.in_project && !view.on_tabs;
-                let Some((_, hit)) = hit.copied() else {
-                    return;
-                };
-                use crate::projects_tab::Hit;
-                let each = crate::config::PROJECT_SETTINGS.len();
-                let (index, in_project) = match hit {
-                    Hit::Project(p) => (crate::config::project_row(p, selected % each), false),
-                    Hit::Setting(i) => (i, true),
-                };
-                run_settings_cmd(app, SettingsCmd::Move(index));
-                run_settings_cmd(app, SettingsCmd::EnterList);
-                run_settings_cmd(app, SettingsCmd::ProjectSide(in_project));
-                if in_project && was_in && selected == index {
-                    run_settings_cmd(app, activate::settings_row_cmd(hotkeys, index));
-                }
-                app.dirty = true;
-                return;
-            }
-            if body.height > 0 && mouse.row >= body.y && mouse.row < body.y + body.height {
-                let row = first_row + (mouse.row - body.y) as usize;
-                // Group headers and blanks aren't clickable; the shared
-                // row map keeps this in step with the renderer.
-                if let Some(index) = app.settings_rows(tab).get(row).and_then(|r| r.index()) {
-                    // A click moves the cursor there, as j/k would; on the
-                    // row it was already on, it is Enter.
-                    run_settings_cmd(app, SettingsCmd::Move(index));
-                    run_settings_cmd(app, SettingsCmd::EnterList);
-                    if selected == index {
-                        run_settings_cmd(app, activate::settings_row_cmd(hotkeys, index));
-                    }
-                }
-            }
-            app.dirty = true;
-        }
+        crate::settings::handle_mouse(app, mouse, mouse_pos);
         return;
     }
     // Other overlays: keyboard only; ignore mouse.
@@ -13851,12 +12831,12 @@ fn reconcile_selection_inner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::FeedbackAlert;
     use crate::open_url::{take_opened, take_opened_as};
     use crate::text_input::TextInput;
-    use orion_core::{AgentId, LinkId, ServerEvent, SessionRef};
+    use orion_core::{AgentId, AgentKind, LinkId, ServerEvent, SessionRef};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -14905,7 +13885,7 @@ mod tests {
         assert!(chip.width > 0);
     }
 
-    pub(super) fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+    pub(crate) fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
         for y in 0..buffer.area.height {
@@ -14918,7 +13898,7 @@ mod tests {
     }
 
     /// (x, y) of the first cell of `needle` in the rendered buffer.
-    fn find_cell(terminal: &Terminal<TestBackend>, needle: &str) -> (u16, u16) {
+    pub(crate) fn find_cell(terminal: &Terminal<TestBackend>, needle: &str) -> (u16, u16) {
         let buffer = terminal.backend().buffer();
         for y in 0..buffer.area.height {
             let line: String = (0..buffer.area.width)
@@ -14997,7 +13977,7 @@ mod tests {
         }
     }
 
-    pub(super) fn seed_tree(app: &mut App) {
+    pub(crate) fn seed_tree(app: &mut App) {
         use orion_core::{Agent, AgentStatus, Entity, Project, ProjectId, Worktree, WorktreeId};
         let project_id = ProjectId("p1".into());
         let worktree_id = WorktreeId("w1".into());
@@ -20165,13 +19145,13 @@ mod tests {
 
     /// Picker/submenu tests resolve model/effort through `Config::load`, so
     /// pin the config to an empty temp file to stay off the dev's real one.
-    pub(super) fn with_default_config<T>(f: impl FnOnce() -> T) -> T {
+    pub(crate) fn with_default_config<T>(f: impl FnOnce() -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
         crate::config::with_config_path(dir.path().join("config.json"), f)
     }
 
     /// Pin the config to a temp file holding `json` for the duration of `f`.
-    pub(super) fn with_config_json<T>(json: &str, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn with_config_json<T>(json: &str, f: impl FnOnce() -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(&path, json).unwrap();
@@ -20447,50 +19427,39 @@ mod tests {
         })
     }
 
-    /// `?` on a New session row swaps the picker for settings parked on
-    /// that harness's Accounts section; `?` in a model submenu lands on
-    /// the same section. Esc, then `s`, comes back where `?` left.
+    /// `?` on a New session row swaps the picker for that agent's page in
+    /// Settings, and in a model submenu too; Esc out of it, then `s`, comes
+    /// back where `?` left.
     #[test]
     fn question_mark_jumps_from_picker_to_harness_settings() {
-        use crate::config::{accounts_tab, locate_agent, HarnessField};
+        use crate::settings::{place, Page, Side};
         with_default_config(|| {
             let mut app = App::new();
             seed_tree(&mut app);
             app.focus = Focus::Sessions;
             let mut out = Vec::new();
+            let none = KeyModifiers::NONE;
 
             open_picker(&mut app);
-            // Down to Codex, `?`: settings on the Accounts tab, cursor on
-            // Codex's Enabled row.
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("expected settings, got {:?}", app.overlay);
-            };
-            let (tab, row) = locate_agent("codex", HarnessField::Enabled).unwrap();
-            assert_eq!(tab, accounts_tab());
-            assert_eq!(view.tab, tab);
-            assert_eq!(view.selected, row);
-            assert!(!view.on_tabs);
+            press(&mut app, KeyCode::Down, none, &mut out);
+            press(&mut app, KeyCode::Char('?'), none, &mut out);
+            let codex = (Page::Harness("codex".into()), Side::Page);
+            assert_eq!(place(&app), Some(codex.clone()));
 
-            // Esc, then `s`: back where `?` left.
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("expected settings, got {:?}", app.overlay);
-            };
-            assert_eq!((view.tab, view.selected), (tab, row));
+            press(&mut app, KeyCode::Esc, none, &mut out);
+            press(&mut app, KeyCode::Esc, none, &mut out);
+            assert!(app.overlay.is_none());
+            press(&mut app, KeyCode::Char('s'), none, &mut out);
+            assert_eq!(place(&app), Some((codex.0, Side::Menu)));
 
-            // `?` inside a model submenu lands on the same section.
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+            press(&mut app, KeyCode::Esc, none, &mut out);
             open_picker(&mut app);
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("expected settings, got {:?}", app.overlay);
-            };
-            let (tab, row) = locate_agent("claude", HarnessField::Enabled).unwrap();
-            assert_eq!((view.tab, view.selected), (tab, row));
+            press(&mut app, KeyCode::Right, none, &mut out);
+            press(&mut app, KeyCode::Char('?'), none, &mut out);
+            assert_eq!(
+                place(&app),
+                Some((Page::Account("claude".into()), Side::Page))
+            );
         })
     }
 
@@ -20498,7 +19467,7 @@ mod tests {
     /// model submenu, where it narrows the list instead.
     #[test]
     fn s_jumps_on_the_picker_and_types_in_submenus() {
-        use crate::config::{accounts_tab, locate_agent, HarnessField};
+        use crate::settings::{place, Page, Side};
         with_default_config(|| {
             let mut app = App::new();
             seed_tree(&mut app);
@@ -20508,15 +19477,13 @@ mod tests {
             open_picker(&mut app);
             press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
             press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("expected settings, got {:?}", app.overlay);
-            };
-            let (tab, row) = locate_agent("codex", HarnessField::Enabled).unwrap();
-            assert_eq!(tab, accounts_tab());
-            assert_eq!((view.tab, view.selected), (tab, row));
+            assert_eq!(
+                place(&app),
+                Some((Page::Harness("codex".into()), Side::Page))
+            );
+            app.overlay = None;
 
             // In a model submenu `s` is a filter letter, not a jump.
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
             open_picker(&mut app);
             press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
             press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
@@ -20746,7 +19713,7 @@ mod tests {
     }
 
     /// A picker launch writes nothing, and the next picker opens on its
-    /// first row as it always has: the AGENTS TAB is where defaults are set.
+    /// first row as it always has: Settings is where defaults are set.
     #[test]
     fn a_picker_launch_is_not_remembered() {
         with_default_config(|| {
@@ -20838,67 +19805,6 @@ mod tests {
                 assert!(app.flash.is_some());
             },
         );
-    }
-
-    #[test]
-    fn accounts_tab_toggles_a_harness_and_refuses_the_last_one() {
-        use crate::config::{locate_agent, HarnessField};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        crate::config::with_config_path(path.clone(), || {
-            let (tab, claude_row) = locate_agent("claude", HarnessField::Enabled).unwrap();
-            let (_, codex_row) = locate_agent("codex", HarnessField::Enabled).unwrap();
-            let (_, cursor_row) = locate_agent("cursor", HarnessField::Enabled).unwrap();
-            let (_, grok_row) = locate_agent("grok", HarnessField::Enabled).unwrap();
-            let (_, opencode_row) = locate_agent("opencode", HarnessField::Enabled).unwrap();
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_settings_on(&mut app, tab, &mut out);
-            for _ in 0..claude_row {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let saved: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(saved["claude_enabled"], false, "Enter toggles Claude off");
-            assert_eq!(saved["codex_enabled"], true);
-
-            for _ in claude_row..codex_row {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().codex_enabled);
-
-            for _ in codex_row..cursor_row {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().cursor_enabled);
-
-            for _ in cursor_row..grok_row {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().kind_enabled(AgentKind::Grok));
-
-            for _ in grok_row..opencode_row {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let cfg = crate::config::Config::load();
-            assert!(
-                cfg.opencode_enabled,
-                "the last harness cannot be switched off"
-            );
-            assert_eq!(cfg.enabled_kinds(), vec![AgentKind::OpenCode]);
-            let (text, level) = settings_view(&app).notice.clone().expect("a warning");
-            assert!(matches!(level, crate::app::NoticeLevel::Warn));
-            assert!(text.contains("at least one harness"), "{text}");
-            assert!(
-                matches!(app.overlay, Some(Overlay::Settings(_))),
-                "the refusal keeps the overlay open"
-            );
-        });
     }
 
     #[test]
@@ -24904,7 +23810,7 @@ mod tests {
         open_new_agent_picker(app, worktree);
     }
 
-    pub(super) fn press(
+    pub(crate) fn press(
         app: &mut App,
         code: KeyCode,
         mods: KeyModifiers,
@@ -27367,741 +26273,13 @@ mod tests {
         assert_eq!(terminal.backend().buffer()[(x, y)].fg, th.dim);
     }
 
-    /// **Open files in** on an app that isn't installed: `i` and Enter run
-    /// its Homebrew cask in the install modal.
-    #[test]
-    fn settings_installs_a_missing_open_in_app_app() {
-        with_config_json(r#"{"outside_editor": "vscode"}"#, || {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("brew"), "#!/bin/sh\n").unwrap();
-            let path = std::env::join_paths([dir.path()]).unwrap();
-            crate::config::with_search_path(path, || {
-                let (tab, row) =
-                    crate::config::locate(crate::config::SettingKind::OutsideEditor).unwrap();
-                let mut app = App::new();
-                let mut out = Vec::new();
-                app.overlay = Some(Overlay::Settings(SettingsView::new(tab, row, false)));
-                press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
-                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                let ran = crate::install::take_ran();
-                assert_eq!(ran.len(), 1, "{ran:?}");
-                assert_eq!(ran[0].args, ["install", "--cask", "visual-studio-code"]);
-            });
-        });
-    }
-
-    /// An account whose links open in a browser this Mac doesn't have: its
-    /// row says so and offers `i`, and `i` then Enter run its Homebrew cask in the modal.
-    #[test]
-    fn settings_installs_a_missing_link_browser() {
-        with_config_json(
-            r#"{"harnesses": {"claude": {"browser": {"app": "Vivaldi"}}}}"#,
-            || {
-                let dir = tempfile::tempdir().unwrap();
-                std::fs::write(dir.path().join("brew"), "#!/bin/sh\n").unwrap();
-                std::fs::write(dir.path().join("claude"), "#!/bin/sh\n").unwrap();
-                let path = std::env::join_paths([dir.path()]).unwrap();
-                crate::config::with_search_path(path, || {
-                    let (tab, row) = crate::config::locate_accounts();
-                    let mut app = App::new();
-                    let mut out = Vec::new();
-                    app.overlay = Some(Overlay::Settings(SettingsView::new(tab, row, false)));
-                    let mut terminal = Terminal::new(TestBackend::new(140, 34)).unwrap();
-                    terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                    let text = buffer_text(&terminal);
-                    assert!(text.contains("links in Vivaldi · not installed"), "{text}");
-                    assert!(text.contains("i install"), "{text}");
-
-                    press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
-                    press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                    let ran = crate::install::take_ran();
-                    assert_eq!(ran.len(), 1, "{ran:?}");
-                    assert_eq!(ran[0].args, ["install", "--cask", "vivaldi"]);
-
-                    // Installed, the row has nothing to install.
-                    crate::open_url::with_installed(&["Vivaldi"], || {
-                        let cfg = crate::config::Config::load();
-                        let tools = crate::install::Tools::here();
-                        assert!(crate::install::settings_row_plan(&cfg, tab, row, &tools).is_none());
-                    });
-                });
-            },
-        );
-    }
-
-    /// An agent's Enabled row, its CLI missing: `i` asks to run its
-    /// installer (the question in the explanation's place, Enter the run
-    /// on the border), Enter runs it in the modal, and Esc leaves it unrun.
-    #[test]
-    fn settings_installs_a_missing_cli() {
-        with_default_config(|| {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("brew"), "#!/bin/sh\n").unwrap();
-            let path = std::env::join_paths([dir.path()]).unwrap();
-            crate::config::with_search_path(path, || {
-                let mut app = App::new();
-                let mut out = Vec::new();
-                let (tab, row) =
-                    crate::config::locate_agent("opencode", crate::config::HarnessField::Enabled)
-                        .unwrap();
-                app.overlay = Some(Overlay::Settings(SettingsView::new(tab, row, false)));
-                let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                assert!(buffer_text(&terminal).contains("i install"));
-
-                press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                let text = buffer_text(&terminal);
-                assert!(text.contains("Enter run it here · Esc back"), "{text}");
-                press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-                assert!(matches!(&app.overlay, Some(Overlay::Settings(v)) if v.install.is_none()));
-                assert!(crate::install::take_ran().is_empty(), "Esc runs nothing");
-
-                press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
-                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                let ran = crate::install::take_ran();
-                assert_eq!(
-                    ran[0].args,
-                    ["-c", "curl -fsSL https://opencode.ai/install | bash"]
-                );
-
-                // A row with nothing missing has nothing to install.
-                let (tab, row) = crate::config::locate(crate::config::SettingKind::Theme).unwrap();
-                app.overlay = Some(Overlay::Settings(SettingsView::new(tab, row, false)));
-                press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
-                assert!(matches!(&app.overlay, Some(Overlay::Settings(v)) if v.install.is_none()));
-            });
-        });
-    }
-
-    #[test]
-    fn s_opens_settings_and_esc_closes() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        assert!(app.overlay.is_none());
-    }
-
-    #[test]
-    fn s_toggles_settings_closed_like_help() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert!(app.overlay.is_none());
-    }
-
-    #[test]
-    fn settings_j_k_move_selection() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        open_settings_on(&mut app, 0, &mut out);
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        let Some(Overlay::Settings(view)) = &app.overlay else {
-            panic!("settings closed");
-        };
-        assert_eq!(view.selected, 1);
-        press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE, &mut out);
-        let Some(Overlay::Settings(view)) = &app.overlay else {
-            panic!("settings closed");
-        };
-        assert_eq!(view.selected, 0);
-        press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE, &mut out);
-        let Some(Overlay::Settings(view)) = &app.overlay else {
-            panic!("settings closed");
-        };
-        assert_eq!(view.selected, 0, "selection does not wrap");
-    }
-
-    #[test]
-    fn settings_reopens_on_last_focused_row() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        open_settings_on(&mut app, 0, &mut out);
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        let Some(Overlay::Settings(view)) = &app.overlay else {
-            panic!("settings closed");
-        };
-        assert_eq!(view.selected, 2, "reopen lands on the last focused row");
-        assert!(!view.on_tabs, "…in the list, where we left the cursor");
-    }
-
-    /// Nothing visited yet: the strip has the cursor, so ←/→ mean "walk the
-    /// tabs" the moment the overlay is up. Once the cursor has been parked
-    /// somewhere, a reopen restores that tab/row/focus instead.
-    #[test]
-    fn settings_first_open_lands_on_the_tab_strip() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert!(settings_view(&app).on_tabs, "fresh open parks on the strip");
-        // ←/→ steer the strip straight away, no ↑ needed first.
-        press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 1);
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 1, "reopen keeps the tab");
-        assert!(settings_view(&app).on_tabs, "…and the strip focus");
-        // Drop into the list, leave, come back: the list has it now.
-        press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert!(!settings_view(&app).on_tabs, "reopen restores list focus");
-    }
-
-    /// The remembered position has a shelf life. Closed and reopened within
-    /// `SETTINGS_MEMORY_TTL` it's restored as usual; reopened later than
-    /// that it's forgotten and the overlay looks exactly like a first open.
-    #[test]
-    fn settings_memory_expires_a_minute_after_closing() {
-        use crate::app::SETTINGS_MEMORY_TTL;
-        let mut app = App::new();
-        let mut out = Vec::new();
-        assert!(
-            app.settings_closed_at.is_none() && !app.settings_memory_expired(),
-            "nothing to forget before the first close"
-        );
-        // Park the cursor somewhere distinctive: tab 1, second row, in the list.
-        open_settings_on(&mut app, 1, &mut out);
-        press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-        let (tab, row) = (settings_view(&app).tab, settings_view(&app).selected);
-        assert_eq!((tab, row), (1, 1));
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        assert!(app.settings_closed_at.is_some(), "Esc stamps the close");
-
-        // Straight back in: everything restored.
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 1, "within the minute, the tab");
-        assert_eq!(settings_view(&app).selected, 1, "…the row");
-        assert!(!settings_view(&app).on_tabs, "…and the list focus survive");
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-
-        // Pretend the close was a minute ago.
-        app.settings_closed_at = std::time::Instant::now().checked_sub(SETTINGS_MEMORY_TTL);
-        assert!(app.settings_memory_expired());
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 0, "stale memory: first tab");
-        assert_eq!(settings_view(&app).selected, 0, "…top row");
-        assert!(settings_view(&app).on_tabs, "…cursor on the strip");
-        assert_eq!(
-            app.settings_row(1),
-            0,
-            "the other tabs' rows are forgotten too"
-        );
-        assert!(
-            app.settings_closed_at.is_none(),
-            "the stale stamp is cleared, so the visit is a fresh one"
-        );
-    }
-
-    /// The reset confirmation swaps the overlay out and back mid-visit;
-    /// that round trip must not consult the clock, or a stale stamp from an
-    /// earlier close would reset the cursor under the user's hands.
-    #[test]
-    fn settings_reset_round_trip_ignores_the_memory_clock() {
-        use crate::app::SETTINGS_MEMORY_TTL;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        crate::config::with_config_path(path, || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_settings_on(&mut app, 1, &mut out);
-            // A stamp that would expire the memory if it were consulted.
-            app.settings_closed_at = std::time::Instant::now().checked_sub(SETTINGS_MEMORY_TTL);
-            press(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Confirm(_))));
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, 1, "back on the same tab");
-            assert!(!settings_view(&app).on_tabs, "…still in the list");
-        });
-    }
-
-    /// A click outside the modal is the other way out, and it starts the
-    /// same clock as Esc does.
-    #[test]
-    fn clicking_outside_settings_stamps_the_close() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        if let Some(Overlay::Settings(view)) = &mut app.overlay {
-            view.area = ratatui::layout::Rect::new(10, 5, 40, 20);
-        }
-        handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 0,
-                row: 0,
-                modifiers: KeyModifiers::NONE,
-            },
-            &mut out,
-        );
-        assert!(app.overlay.is_none(), "click outside closes");
-        assert!(app.settings_closed_at.is_some(), "…and stamps the close");
-    }
-
-    #[test]
-    fn settings_enter_persists_toggle_to_config_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        crate::config::with_config_path(path.clone(), || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_settings_on(&mut app, 0, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let cfg = crate::config::Config::load();
-            assert!(
-                !cfg.follow_new_session,
-                "Enter toggles the first setting off"
-            );
-            let saved: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(saved["follow_new_session"], false);
-            assert!(
-                matches!(app.overlay, Some(Overlay::Settings(_))),
-                "toggle keeps the overlay open"
-            );
-        });
-    }
-
-    #[test]
-    fn settings_hl_cycles_a_setting_and_persists() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        crate::config::with_config_path(path, || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let (tab, row) =
-                crate::config::locate(crate::config::SettingKind::FollowNewSession).unwrap();
-            open_settings_on(&mut app, tab, &mut out);
-            for _ in 0..row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            assert!(crate::config::Config::load().follow_new_session);
-            press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().follow_new_session);
-            press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE, &mut out);
-            assert!(crate::config::Config::load().follow_new_session);
-        });
-    }
-
-    /// A project's **Linear key** (Settings → Projects): Enter asks Linear
-    /// (stubbed — no test reaches it) with that project's key and the row
-    /// reads whose it is; ←/→ there only explain.
-    #[test]
-    fn the_projects_tab_tests_a_projects_linear_key() {
-        use crate::config::SettingKind;
-        let config = tempfile::tempdir().unwrap();
-        crate::config::with_config_path(config.path().join("config.json"), || {
-            let repo = tempfile::tempdir().unwrap();
-            std::fs::write(repo.path().join(".env.local"), "LINEAR_API_KEY=lin_fake\n").unwrap();
-            let mut app = App::new();
-            seed_tree(&mut app);
-            app.tree.projects[0].repo_path = repo.path().into();
-            let mut out = Vec::new();
-            let (tab, row) = crate::config::locate(SettingKind::LinearKey).unwrap();
-            assert_eq!(crate::config::SETTINGS_TABS[tab].title, "Projects");
-            open_settings_on(&mut app, tab, &mut out);
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            for _ in 0..row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            assert_eq!(
-                settings_view(&app).notice.as_ref().map(|(t, _)| t.as_str()),
-                Some("Enter: test the connection")
-            );
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            app.linear_tx = Some(tx);
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            crate::linear::with_graphql_stub(
-                |key, _| {
-                    assert_eq!(key, "lin_fake");
-                    Ok(
-                        serde_json::json!({"data": {"viewer": {"name": "Ada", "email": "ada@x.dev"}}}),
-                    )
-                },
-                || {
-                    rt.block_on(async {
-                        press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                        let answer = rx.recv().await.expect("an answer");
-                        crate::linear::land_answer(&mut app, answer);
-                    })
-                },
-            );
-            assert_eq!(
-                crate::linear::key_status(&app, repo.path()),
-                "found in .env.local · ✓ Ada · ada@x.dev"
-            );
-        });
-    }
-
-    /// MICROSOFT 365's status row with no app id in the config: `c` and
-    /// Enter both ask for the two IDs, Esc and an empty box save nothing,
-    /// a value that is not an ID keeps the box up as typed, and the second
-    /// ID saves both into the config — its other keys kept — and starts
-    /// the sign-in. Both pasted on one line skip the second box. `o` with
-    /// nobody signed in clears the IDs again. Off the row, `c` is not a
-    /// connect.
-    #[test]
-    fn the_microsoft_row_asks_for_the_app_ids_and_saves_them() {
-        use crate::config::{Connection, SettingKind};
-        const CLIENT: &str = "3f1c2a7e-9b4d-4e21-8c55-1a2b3c4d5e6f";
-        const TENANT: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
-        let config = tempfile::tempdir().unwrap();
-        let path = config.path().join("config.json");
-        std::fs::write(&path, r#"{ "from_a_newer_orion": { "kept": true } }"#).unwrap();
-        crate::config::with_config_path(path.clone(), || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let notice = |app: &App| settings_view(app).notice.as_ref().map(|(t, _)| t.clone());
-            let asking = |app: &App| match &app.overlay {
-                Some(Overlay::Prompt(p)) => match &p.kind {
-                    PromptKind::MicrosoftAppId { client_id } => {
-                        Some((client_id.clone(), p.input.as_str().to_string()))
-                    }
-                    other => panic!("another box is up: {other:?}"),
-                },
-                _ => None,
-            };
-            let ms = || crate::config::Config::load().microsoft;
-            let (tab, row) =
-                crate::config::locate(SettingKind::Connection(Connection::Microsoft)).unwrap();
-            assert_eq!(crate::config::SETTINGS_TABS[tab].title, "Connections");
-            open_settings_on(&mut app, tab, &mut out);
-            for _ in 0..row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
-            assert_eq!(notice(&app).as_deref(), Some("not connected"));
-
-            // `c`, then Esc: nothing saved, back on the row.
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            assert_eq!(asking(&app), Some((None, String::new())));
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(asking(&app).is_none());
-            assert_eq!(settings_view(&app).selected, row);
-            // Enter is `c`; an empty box is Esc.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(asking(&app), Some((None, String::new())));
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(asking(&app).is_none());
-            assert_eq!(ms(), crate::config::MicrosoftSettings::default());
-
-            // Not an ID: the box stays, as typed, and says why.
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            type_text(&mut app, "nope", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(asking(&app), Some((None, "nope".into())));
-            assert!(app.flash.as_ref().unwrap().text.contains("not an ID"));
-
-            // The client id, in capitals with spaces round it, then Esc on
-            // the second box: still nothing saved.
-            press(
-                &mut app,
-                KeyCode::Char('u'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            type_text(&mut app, &format!(" {} ", CLIENT.to_uppercase()), &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(asking(&app), Some((Some(CLIENT.into()), String::new())));
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(asking(&app).is_none());
-            assert_eq!(ms(), crate::config::MicrosoftSettings::default());
-
-            // Both, one box after the other: saved, and the sign-in starts
-            // (with no loop to run it on here, it says it can't).
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            type_text(&mut app, CLIENT, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            type_text(&mut app, TENANT, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(asking(&app).is_none());
-            assert_eq!(
-                (ms().client_id, ms().tenant),
-                (CLIENT.into(), TENANT.into())
-            );
-            assert_eq!(
-                notice(&app).as_deref(),
-                Some("Microsoft 365 can't be reached from here")
-            );
-            let file: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(
-                file["from_a_newer_orion"]["kept"], true,
-                "unknown keys survive"
-            );
-            assert_eq!(file["microsoft"]["client_id"], CLIENT);
-
-            // `o`, nobody signed in: the IDs go.
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
-            assert_eq!(
-                notice(&app).as_deref(),
-                Some("app IDs cleared · c adds them again")
-            );
-            assert_eq!(ms(), crate::config::MicrosoftSettings::default());
-
-            // Both pasted on one line: no second box.
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            assert!(paste_into_overlay(&mut app, &format!("{CLIENT}\n{TENANT}")));
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(asking(&app).is_none());
-            assert_eq!(
-                (ms().client_id, ms().tenant),
-                (CLIENT.into(), TENANT.into())
-            );
-
-            // Signed in, `o` signs out and keeps the IDs; a second clears.
-            app.microsoft.email = Some("ada@riplo.ai".into());
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
-            assert_eq!(
-                notice(&app).as_deref(),
-                Some("signed out ada@riplo.ai · o again clears the app IDs")
-            );
-            assert_eq!(ms().client_id, CLIENT);
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
-            assert_eq!(ms().client_id, "");
-            assert_eq!(app.microsoft.sign_in, crate::microsoft::SignIn::Idle);
-
-            // **Next meeting in the footer**, a row down: `c` does nothing
-            // there, and Enter switches it off.
-            press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            assert!(crate::config::Config::load().microsoft.footer_meeting);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().microsoft.footer_meeting);
-            assert!(!app.microsoft.footer, "the app follows the config");
-        });
-    }
-
-    /// A project's **Base branch** on the PROJECTS TAB: Enter opens a
-    /// prompt in the overlay's place, pre-filled with the stored value;
-    /// Enter there saves it into that project's entry and lands back on
-    /// the same row, Esc keeps the old value and lands there too, and an
-    /// empty Enter puts `auto` back. ←/→ only explain themselves.
-    #[test]
-    fn a_projects_base_branch_is_typed_through_a_prompt() {
-        use crate::config::SettingKind::BaseBranch;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        crate::config::with_config_path(path.clone(), || {
-            let mut app = App::new();
-            seed_tree(&mut app);
-            let mut out = Vec::new();
-            let (tab, row) = crate::config::locate(BaseBranch).unwrap();
-            open_settings_on(&mut app, tab, &mut out);
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            for _ in 0..row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            let saved = |path: &std::path::Path| -> serde_json::Value {
-                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-            };
-            let demo = std::path::Path::new("/tmp/demo");
-            let base = || crate::config::Config::load().project(demo).base_branch;
-
-            // ←/→: nothing to cycle, the overlay stays and explains.
-            press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE, &mut out);
-            let view = settings_view(&app);
-            assert_eq!(view.selected, row);
-            assert!(
-                view.notice
-                    .as_ref()
-                    .is_some_and(|(t, _)| t.contains("Enter")),
-                "→ on a typed row says Enter types it: {:?}",
-                view.notice
-            );
-            assert_eq!(base(), "");
-
-            // Enter: a prompt in the overlay's place, empty like the value.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Prompt(prompt)) = &app.overlay else {
-                panic!("expected the branch prompt, got {:?}", app.overlay);
-            };
-            assert_eq!(prompt.title, "Base branch · demo");
-            assert_eq!(prompt.input.as_str(), "");
-            assert!(matches!(
-                prompt.kind,
-                PromptKind::SettingText {
-                    kind: BaseBranch,
-                    project: Some(_)
-                }
-            ));
-
-            type_text(&mut app, "master", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(out.is_empty(), "a setting is a file write, not a request");
-            assert_eq!(base(), "master");
-            assert_eq!(
-                saved(&path)["projects"]["/tmp/demo"]["base_branch"],
-                "master"
-            );
-            let view = settings_view(&app);
-            assert_eq!((view.tab, view.selected, view.on_tabs), (tab, row, false));
-            assert!(
-                view.notice
-                    .as_ref()
-                    .is_some_and(|(t, _)| t.contains("master")),
-                "the notice shows the saved value: {:?}",
-                view.notice
-            );
-
-            // Reopened, the prompt carries the stored value; Esc keeps it.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Prompt(prompt)) = &app.overlay else {
-                panic!("expected the branch prompt, got {:?}", app.overlay);
-            };
-            assert_eq!(prompt.input.as_str(), "master");
-            type_text(&mut app, "-typo", &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(base(), "master");
-            let view = settings_view(&app);
-            assert_eq!((view.tab, view.selected), (tab, row));
-
-            // An empty Enter is the way back to auto — the entry goes.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            for _ in 0.."master".len() {
-                press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(out.is_empty());
-            assert_eq!(base(), "");
-            assert_eq!(saved(&path)["projects"], serde_json::json!({}));
-            let view = settings_view(&app);
-            assert_eq!(view.selected, row);
-            assert!(
-                view.notice
-                    .as_ref()
-                    .is_some_and(|(t, _)| t.contains("auto")),
-                "back to auto: {:?}",
-                view.notice
-            );
-        });
-    }
-
-    #[test]
-    fn settings_overlay_renders_labels() {
-        with_default_config(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains("Settings"), "title rendered:\n{text}");
-            // General opens first, its rows under their groups.
-            for needle in ["Launching", "Follow new session", "Sounds", "Look", "Theme"] {
-                assert!(text.contains(needle), "{needle} rendered:\n{text}");
-            }
-            // Each tab's rows are only on screen once you switch to it.
-            assert!(
-                !text.contains("New agents on"),
-                "another tab's rows stay off screen:\n{text}"
-            );
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let accounts_text = buffer_text(&terminal);
-            assert!(
-                accounts_text.contains("New agents on"),
-                "Tab reaches the Accounts tab:\n{accounts_text}"
-            );
-            for tab in crate::config::SETTINGS_TABS {
-                assert!(text.contains(tab.title), "tab strip rendered:\n{text}");
-            }
-            assert!(
-                text.contains("A new agent's row comes under the cursor"),
-                "the selected setting's explanation:\n{text}"
-            );
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("settings closed");
-            };
-            assert!(view.area.width > 0, "draw writes hit-test area");
-            assert_eq!(
-                view.tab_hits.len(),
-                crate::config::tab_count(),
-                "draw records a click target per tab"
-            );
-        });
-    }
-
-    #[test]
-    fn accounts_tab_renders_its_harness_groups() {
-        // The tab lists the configured harnesses: pin the config so a dev's
-        // own accounts or harness edits can't add sections.
-        with_default_config(|| {
-            use crate::config::{locate_agent, HarnessField};
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let (agents, _) = locate_agent("claude", HarnessField::Enabled).unwrap();
-            open_settings_on(&mut app, agents, &mut out);
-            // Tall enough for every row, so nothing scrolls off.
-            let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-
-            // Each header sits above its own rows, in order, and the harness
-            // name is no longer repeated on every row under it.
-            let mut pos = 0;
-            for needle in [
-                "New agents on",
-                "Claude accounts",
-                "Claude",
-                "Add account",
-                "Claude",
-                "Enabled",
-                "Model",
-                "Effort",
-                "Codex",
-                "Enabled",
-                "Model",
-                "Effort",
-                "Cursor",
-                "Enabled",
-                "Model",
-                "Effort",
-            ] {
-                let at = text[pos..]
-                    .find(needle)
-                    .unwrap_or_else(|| panic!("{needle} after column {pos}:\n{text}"));
-                pos += at + needle.len();
-            }
-            assert!(
-                !text.contains("Claude model") && !text.contains("Quick prompt agent"),
-                "the old flat labels are gone:\n{text}"
-            );
-
-            // Headers and blanks are not rows the cursor can land on: three
-            // ↓ from the first row — the head's one, the CLAUDE ACCOUNTS
-            // section's two — reach Claude's Enabled row, not a header.
-            for _ in 0..3 {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            let (_, claude_enabled) = locate_agent("claude", HarnessField::Enabled).unwrap();
-            assert_eq!(settings_view(&app).selected, claude_enabled);
-
-            // Nor can a click land on one: the "Codex" header is a dead cell.
-            let (x, y) = find_cell(&terminal, "Codex");
-            click(&mut app, x, y, &mut out);
-            assert_eq!(settings_view(&app).selected, claude_enabled);
-        });
-    }
-
-    // ---- CLAUDE ACCOUNTS on the Accounts tab ----
+    // ---- CLAUDE ACCOUNTS in Settings ----
 
     /// A temp home holding the default account (signed in as `a@b.co`, its
     /// record in `~/.claude.json`) and `claude-2` in `~/.claude-2`, the
     /// config pinned beside them and the accounts read once — the loop's
     /// first beat. `f` gets the home.
-    fn with_two_accounts<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
+    pub(crate) fn with_two_accounts<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         std::fs::create_dir_all(root.join(".claude")).unwrap();
@@ -28131,7 +26309,7 @@ mod tests {
 
     /// Two Claude accounts, the grid's one session on the second, and a
     /// usage reading for it: 41% left, the reset 2h 14m off.
-    fn on_the_second_account(app: &mut App) {
+    pub(crate) fn on_the_second_account(app: &mut App) {
         seed_tree(app);
         app.tree.agents[0].custom_harness = Some("claude-2".into());
         let now = orion_core::clock::now_secs() as i64;
@@ -28469,878 +26647,6 @@ mod tests {
         });
     }
 
-    /// The settings overlay on the CLAUDE ACCOUNTS row `at` (0 = the
-    /// default account).
-    fn open_account_row(app: &mut App, at: usize, out: &mut Vec<ClientRequest>) {
-        let (tab, first) = crate::config::locate_accounts();
-        open_settings_on(app, tab, out);
-        for _ in 0..first + at {
-            press(app, KeyCode::Char('j'), KeyModifiers::NONE, out);
-        }
-        assert_eq!(settings_view(app).selected, first + at);
-    }
-
-    /// Enter on an account asks for the email to sign in as, then runs
-    /// Claude Code's own `claude auth login` for its dir in the modal —
-    /// the overlay back underneath, to say who it is once that exits.
-    #[test]
-    fn enter_on_an_account_signs_it_in_as_the_email_typed() {
-        with_two_accounts(|root| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 1, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p))
-                    if p.kind == PromptKind::ClaudeSignIn { id: "claude-2".into() }),
-                "{:?}",
-                app.overlay
-            );
-            type_text(&mut app, "c@d.co", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            let ran = crate::claude_accounts::take_ran();
-            assert_eq!(ran.len(), 1);
-            assert_eq!(ran[0].args, ["auth", "login", "--email", "c@d.co"]);
-            // Its dir first; on a Mac, the private-window BROWSER after it.
-            assert_eq!(
-                ran[0].env[0],
-                (
-                    "CLAUDE_CONFIG_DIR".to_string(),
-                    root.join(".claude-2").display().to_string()
-                )
-            );
-            // Esc on the email backs out to the row, nothing run.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(
-                settings_view(&app).selected,
-                crate::config::ACCOUNTS_HEAD.len() + 1
-            );
-            assert!(crate::claude_accounts::take_ran().is_empty());
-        });
-    }
-
-    /// `⌫` on the default account, which stays on the list, signs it out
-    /// behind a confirm; `Esc` there changes nothing and lands back on the
-    /// row.
-    #[test]
-    fn backspace_on_the_default_account_signs_it_out() {
-        with_two_accounts(|root| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 0, &mut out);
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Confirm(c))
-                if c.action == PendingAction::SignOutClaude { id: "claude".into() }));
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            assert!(crate::claude_accounts::take_ran().is_empty());
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            let ran = crate::claude_accounts::take_ran();
-            assert_eq!(ran.len(), 1);
-            assert_eq!(ran[0].args, ["auth", "logout"]);
-            assert!(ran[0].env.is_empty(), "the default account's own dir");
-
-            // Signed out, there is nothing left to do to it.
-            std::fs::write(root.join(".claude.json"), "{}").unwrap();
-            crate::claude_accounts::refresh_now();
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            assert!(settings_view(&app)
-                .notice
-                .as_ref()
-                .is_some_and(|(n, _)| n.contains("the default account stays")));
-        });
-    }
-
-    /// `⌫` on an added account signs it out and takes it off the list in
-    /// one go, behind a confirm that names the sessions still on it; its
-    /// dir stays.
-    #[test]
-    fn backspace_removes_an_added_account_and_signs_it_out() {
-        with_two_accounts(|root| {
-            std::fs::write(
-                root.join(".claude-2/.claude.json"),
-                r#"{"oauthAccount": {"emailAddress": "c@d.co"}}"#,
-            )
-            .unwrap();
-            crate::claude_accounts::refresh_now();
-            let mut app = App::new();
-            let mut out = Vec::new();
-            on_the_second_account(&mut app);
-            app.tree.agents[0].name = "fix the build".into();
-            open_account_row(&mut app, 1, &mut out);
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Confirm(c))
-                if c.action == PendingAction::RemoveClaudeAccount { id: "claude-2".into() }));
-            let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            for needle in [
-                "Sign c@d.co out and remove it from orion?",
-                "1 session runs on it — fix the build",
-                "~/.claude-2 keeps its settings and history",
-                "Enter/y remove",
-            ] {
-                assert!(text.contains(needle), "{needle}:\n{text}");
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            assert!(crate::config::Config::load().claude_accounts.is_empty());
-            let ran = crate::claude_accounts::take_ran();
-            assert_eq!(ran.len(), 1);
-            assert_eq!(ran[0].args, ["auth", "logout"]);
-            assert_eq!(
-                ran[0].env,
-                [(
-                    "CLAUDE_CONFIG_DIR".to_string(),
-                    root.join(".claude-2").display().to_string()
-                )]
-            );
-            assert!(root.join(".claude-2").is_dir(), "its history stays");
-            assert_eq!(
-                settings_view(&app).selected,
-                crate::config::ACCOUNTS_HEAD.len(),
-                "back on the section"
-            );
-        });
-    }
-
-    /// **Add account** asks for an email and nothing else: the account is
-    /// there, sharing the default one's setup, with its sign-in running
-    /// over its row. An email already here lands on its account, and what
-    /// is no email is refused in the notice.
-    #[test]
-    fn add_account_asks_for_an_email_and_signs_it_in() {
-        with_two_accounts(|root| {
-            std::fs::write(root.join(".claude/CLAUDE.md"), "be terse").unwrap();
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let notice = |app: &App| {
-                settings_view(app)
-                    .notice
-                    .clone()
-                    .map_or(String::new(), |(n, _)| n)
-            };
-            open_account_row(&mut app, 2, &mut out);
-            let mut add = |app: &mut App, email: &str| {
-                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                assert!(matches!(&app.overlay, Some(Overlay::Prompt(p))
-                    if p.kind == PromptKind::AddClaudeAccount));
-                type_text(app, email, &mut out);
-                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            };
-            add(&mut app, "me@corp.co");
-            let ran = crate::claude_accounts::take_ran();
-            assert_eq!(ran.len(), 1);
-            assert_eq!(ran[0].args, ["auth", "login", "--email", "me@corp.co"]);
-            let cfg = crate::config::Config::load();
-            assert_eq!(cfg.claude_accounts[1].id, "claude-me-corp-co");
-            assert!(root.join(".claude-me-corp-co/CLAUDE.md").is_symlink());
-            let first = crate::config::ACCOUNTS_HEAD.len();
-            assert_eq!(settings_view(&app).selected, first + 2, "on its own row");
-            assert!(notice(&app).contains("added me@corp.co"));
-
-            // That sign-in was closed: Enter has the email ready.
-            press(
-                &mut app,
-                KeyCode::Enter,
-                KeyModifiers::NONE,
-                &mut Vec::new(),
-            );
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.input.as_str() == "me@corp.co")
-            );
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut Vec::new());
-
-            press(
-                &mut app,
-                KeyCode::Char('j'),
-                KeyModifiers::NONE,
-                &mut Vec::new(),
-            );
-            add(&mut app, "work");
-            assert!(notice(&app).contains("`work` is no email"));
-            add(&mut app, "a@b.co");
-            assert_eq!(settings_view(&app).selected, first, "the default account");
-            assert!(notice(&app).contains("a@b.co is already signed in"));
-            assert_eq!(crate::config::Config::load().claude_accounts.len(), 2);
-            assert!(crate::claude_accounts::take_ran().is_empty());
-        });
-    }
-
-    /// ←/→ on an account is its switch, as on any harness's Enabled row.
-    #[test]
-    fn arrows_on_an_account_switch_it() {
-        with_two_accounts(|_| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 1, &mut out);
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            assert!(!crate::config::Config::load().claude_accounts[0].enabled);
-            press(&mut app, KeyCode::Left, KeyModifiers::NONE, &mut out);
-            assert!(crate::config::Config::load().claude_accounts[0].enabled);
-        });
-    }
-
-    /// The section as drawn: each account by its email and dir, and one
-    /// email twice flagged with its fix.
-    #[test]
-    fn the_accounts_section_draws_names_and_the_same_account_warning() {
-        with_two_accounts(|root| {
-            std::fs::write(
-                root.join(".claude-2/.claude.json"),
-                r#"{"oauthAccount": {"emailAddress": "a@b.co"}, "x": 1}"#,
-            )
-            .unwrap();
-            crate::claude_accounts::refresh_now();
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 0, &mut out);
-            let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            for needle in [
-                "Claude accounts",
-                " A  a@b.co",
-                "[on · ~/.claude · same as ~/.claude-2]",
-                " 2  a@b.co",
-                "[on · ~/.claude-2 · same as ~/.claude]",
-                "Add account",
-                "⚠ ~/.claude and ~/.claude-2 are signed in as one account,",
-                "private browser window",
-                "a@b.co · ~/.claude-2",
-                "Enter sign in · r nickname · b browser · ⌫ sign out",
-            ] {
-                assert!(text.contains(needle), "{needle}:\n{text}");
-            }
-        });
-    }
-
-    /// `c` on an account's row steps its chip to the next tint and `g`
-    /// gives it a letter or glyph of your own, each written as the
-    /// account's `account_tags` entry and on the row's chip once the
-    /// overlay is back; an empty `g` puts orion's letter back.
-    #[test]
-    fn c_and_g_change_an_accounts_chip() {
-        with_two_accounts(|_| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let custom = || {
-                crate::config::Config::load()
-                    .account_tags
-                    .get("claude-2")
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            let tag = || crate::claude_accounts::tag_of("claude-2").expect("a chip");
-            open_account_row(&mut app, 1, &mut out);
-            assert_eq!((tag().mark.as_str(), tag().tint), ("C", 1));
-
-            press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE, &mut out);
-            assert_eq!(custom().tint, Some(2));
-            assert_eq!(tag().tint, 2, "the chip takes it at once");
-            assert!(settings_view(&app)
-                .notice
-                .as_ref()
-                .is_some_and(|(n, _)| n.contains("tint 3 of 6")));
-
-            press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p))
-                    if p.kind == PromptKind::AccountChipMark { id: "claude-2".into() }
-                        && p.input.as_str().is_empty()
-                        && p.label.contains("now C")),
-                "{:?}",
-                app.overlay
-            );
-            type_text(&mut app, "★", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(custom().icon.as_deref(), Some("★"));
-            assert_eq!(tag().mark, "★");
-            let (_, first) = crate::config::locate_accounts();
-            assert_eq!(settings_view(&app).selected, first + 1, "back on its row");
-            let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains(" ★  Claude (not signed in)"), "{text}");
-            assert!(text.contains("c colour · g letter"), "{text}");
-
-            press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.input.as_str() == "★"));
-            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(custom().icon, None);
-            assert_eq!(custom().tint, Some(2), "the tint stays");
-            assert_eq!(tag().mark, "C");
-        });
-    }
-
-    /// `b` on an account lists this Mac's browsers with their profiles, the
-    /// one it has ticked and under the cursor; Enter saves the pick to
-    /// `harnesses.<id>.browser` and Esc keeps it, both back on the row,
-    /// which says it.
-    #[test]
-    fn b_on_an_account_picks_its_links_browser() {
-        use crate::safari_profile::Listed;
-        with_two_accounts(|root| {
-            crate::open_url::with_installed(&["Chrome"], || {
-                crate::browser_profiles::write_chrome(
-                    root,
-                    &[("Default", "Home"), ("Profile 1", "Work")],
-                );
-                let mut app = App::new();
-                let mut out = Vec::new();
-                let menu = |app: &App| -> (Vec<String>, usize) {
-                    match &app.overlay {
-                        Some(Overlay::Menu(m)) => {
-                            (m.items.iter().map(|i| i.label.clone()).collect(), m.hover)
-                        }
-                        other => panic!("no list: {other:?}"),
-                    }
-                };
-                let stored = || {
-                    let cfg = crate::config::Config::load();
-                    crate::open_url::name(cfg.link_browser("claude-2"))
-                };
-                open_account_row(&mut app, 1, &mut out);
-                let row = settings_view(&app).selected;
-                press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
-                assert_eq!(
-                    menu(&app),
-                    (
-                        [
-                            "Default browser ✓",
-                            "Safari",
-                            "Chrome",
-                            "Chrome · Home",
-                            "Chrome · Work",
-                            "Type a browser and profile…"
-                        ]
-                        .map(String::from)
-                        .to_vec(),
-                        0
-                    )
-                );
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-
-                // Safari answers: its profiles come in above the cursor,
-                // which stays on Chrome.
-                let names = ["Home (Test)", "Work"].map(String::from).to_vec();
-                link_browser::land(&mut app, "claude", Listed::Names(names.clone()));
-                assert_eq!(menu(&app).0.len(), 6, "another account's list");
-                link_browser::land(&mut app, "claude-2", Listed::Names(names));
-                let (rows, hover) = menu(&app);
-                assert_eq!(
-                    rows[1..4],
-                    ["Safari", "Safari · Home (Test)", "Safari · Work"]
-                );
-                assert_eq!(rows[hover], "Chrome");
-
-                // Letters narrow it, and Enter picks.
-                type_text(&mut app, "work", &mut out);
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-                let (rows, hover) = menu(&app);
-                assert_eq!(rows[hover], "Chrome · Work", "{rows:?}");
-                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                assert_eq!(stored(), "Chrome · Work");
-                assert_eq!(settings_view(&app).selected, row, "back on its row");
-                let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                let text = buffer_text(&terminal);
-                assert!(text.contains("links in Chrome · Work"), "{text}");
-                assert!(!text.contains("Open links in"), "no row of its own: {text}");
-
-                // Ticked next time; Safari closed says how to see more, and
-                // Esc goes back to the row.
-                press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
-                link_browser::land(&mut app, "claude-2", Listed::Closed);
-                let (rows, hover) = menu(&app);
-                assert_eq!(rows[hover], "Chrome · Work ✓");
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                let text = buffer_text(&terminal);
-                assert!(text.contains("open it to list its profiles"), "{text}");
-                press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-                assert_eq!(settings_view(&app).selected, row);
-                assert_eq!(stored(), "Chrome · Work");
-            });
-        });
-    }
-
-    /// The list's last row types one instead, prefilled with the one it
-    /// has: a profile orion couldn't list, or any app by name. A Safari
-    /// profile asks for the permission its window needs there and then; a
-    /// bare Safari never does.
-    #[test]
-    fn a_links_browser_can_be_typed() {
-        with_two_accounts(|_| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 1, &mut out);
-            let row = settings_view(&app).selected;
-            let mut answer = |app: &mut App, was: &str, text: &str| {
-                press(app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
-                type_text(app, "type", &mut out);
-                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                assert!(
-                    matches!(&app.overlay, Some(Overlay::Prompt(p))
-                        if p.kind == PromptKind::LinkBrowser { id: "claude-2".into() }
-                            && p.input.as_str() == was),
-                    "{:?}",
-                    app.overlay
-                );
-                for _ in 0..was.len() {
-                    press(app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-                }
-                type_text(app, text, &mut out);
-                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                assert_eq!(settings_view(app).selected, row, "back on its row");
-                let cfg = crate::config::Config::load();
-                crate::open_url::typed(cfg.link_browser("claude-2"))
-            };
-            assert_eq!(answer(&mut app, "", "chrome Profile 1"), "Chrome Profile 1");
-            assert_eq!(
-                answer(&mut app, "Chrome Profile 1", ""),
-                "",
-                "empty is the default browser"
-            );
-            let (_, asked) = crate::accessibility::without(|| answer(&mut app, "", "safari"));
-            assert_eq!(asked, 0);
-            let (typed, asked) =
-                crate::accessibility::without(|| answer(&mut app, "Safari", "safari Work"));
-            assert_eq!((typed.as_str(), asked), ("Safari Work", 1));
-        });
-    }
-
-    /// `r` asks for a nickname, prefilled with the one it has; Enter keeps
-    /// it — the id and the dir unmoved — and Esc leaves it. The default
-    /// account takes one the same way, and an empty one leaves its email.
-    #[test]
-    fn r_gives_an_account_a_nickname_and_changes_nothing_else() {
-        with_two_accounts(|root| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 1, &mut out);
-            press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p))
-                    if p.kind == PromptKind::RenameClaudeAccount { id: "claude-2".into() }
-                        && p.input.as_str().is_empty()),
-                "{:?}",
-                app.overlay
-            );
-            type_text(&mut app, "Work", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            assert_eq!(
-                settings_view(&app).selected,
-                crate::config::ACCOUNTS_HEAD.len() + 1,
-                "back on its row"
-            );
-            let cfg = crate::config::Config::load();
-            let account = &cfg.claude_accounts[0];
-            assert_eq!(account.id.as_str(), "claude-2");
-            assert_eq!(cfg.harnesses["claude-2"].label.as_deref(), Some("Work"));
-            assert_eq!(account.dir(), root.join(".claude-2"));
-            assert_eq!(
-                cfg.effective_harness_by_id("claude-2").display_label(),
-                "Work (not signed in)"
-            );
-            // Prefilled with it next time; Esc keeps it.
-            press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.input.as_str() == "Work"));
-            type_text(&mut app, " Laptop", &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            assert_eq!(
-                crate::config::Config::load().harnesses["claude-2"]
-                    .label
-                    .as_deref(),
-                Some("Work")
-            );
-
-            // The default account.
-            press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
-            type_text(&mut app, "Personal", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let cfg = crate::config::Config::load();
-            assert_eq!(
-                cfg.effective_harness_by_id("claude").display_label(),
-                "a@b.co (Personal)"
-            );
-            press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
-            for _ in 0.."Personal".len() {
-                press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let cfg = crate::config::Config::load();
-            assert_eq!(
-                cfg.effective_harness_by_id("claude").display_label(),
-                "a@b.co"
-            );
-            assert!(!cfg.harnesses.contains_key("claude"));
-        });
-    }
-
-    /// **Claude accounts** in the COMMAND PALETTE opens the section.
-    #[test]
-    fn the_palette_opens_the_accounts_section() {
-        with_two_accounts(|_| {
-            let mut app = App::new();
-            run_action(&mut app, crate::keymap::Action::ClaudeAccounts);
-            let view = settings_view(&app);
-            assert_eq!(
-                (view.tab, view.selected, view.on_tabs),
-                (
-                    crate::config::accounts_tab(),
-                    crate::config::ACCOUNTS_HEAD.len(),
-                    false
-                )
-            );
-        });
-    }
-
-    /// **Connections** in the COMMAND PALETTE opens Settings on the
-    /// Connections tab, the cursor on its first row, not the tab strip.
-    #[test]
-    fn the_palette_opens_connections() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::config::with_config_path(dir.path().join("config.json"), || {
-            let mut app = App::new();
-            run_action(&mut app, crate::keymap::Action::Connections);
-            let view = settings_view(&app);
-            assert_eq!(
-                (view.tab, view.selected, view.on_tabs),
-                (crate::config::connections_tab(), 0, false)
-            );
-            assert_eq!(crate::config::SETTINGS_TABS[view.tab].title, "Connections");
-            let spec = crate::keymap::spec_of(crate::keymap::Action::Connections).unwrap();
-            assert!(spec.defaults.is_empty(), "a palette row, no key of its own");
-        });
-    }
-
-    // ---- settings tabs & hotkeys ----
-
-    /// Open the settings overlay parked on `tab`, cursor down in the list.
-    /// A fresh overlay opens on the tab strip, so the ↓ is what these tests
-    /// mean by "parked on the tab".
-    fn open_settings_on(app: &mut App, tab: usize, out: &mut Vec<ClientRequest>) {
-        press(app, KeyCode::Char('s'), KeyModifiers::NONE, out);
-        for _ in 0..tab {
-            press(app, KeyCode::Tab, KeyModifiers::NONE, out);
-        }
-        press(app, KeyCode::Down, KeyModifiers::NONE, out);
-    }
-
-    fn settings_view(app: &App) -> &crate::app::SettingsView {
-        match &app.overlay {
-            Some(Overlay::Settings(view)) => view,
-            _ => panic!("settings closed"),
-        }
-    }
-
-    #[test]
-    fn tab_and_backtab_walk_the_strip_and_wrap() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        let tabs = crate::config::tab_count();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 0);
-        for i in 1..tabs {
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, i);
-        }
-        press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 0, "Tab wraps round the strip");
-        press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
-        assert_eq!(settings_view(&app).tab, tabs - 1, "⇧Tab wraps back");
-    }
-
-    #[test]
-    fn digits_jump_straight_to_a_tab() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('3'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).tab, 2);
-        // A digit past the last tab is ignored rather than clamped — while
-        // the strip is short enough for one to be past it.
-        let tabs = crate::config::tab_count();
-        if let Some(past) = char::from_digit(tabs as u32 + 1, 10) {
-            press(&mut app, KeyCode::Char(past), KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, 2);
-        }
-        if let Some(last) = char::from_digit(tabs as u32, 10) {
-            press(&mut app, KeyCode::Char(last), KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, tabs - 1);
-        }
-    }
-
-    /// The arrows do double duty: cycling a value inside the list, walking
-    /// the tabs once the cursor has stepped up onto the strip.
-    #[test]
-    fn up_from_the_top_row_parks_on_the_strip_where_arrows_move_tabs() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::config::with_config_path(dir.path().join("config.json"), || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            // The Open files in row, found by name: the General tab's rows
-            // above it are free to change.
-            let (tab, editor_row) =
-                crate::config::locate(crate::config::SettingKind::OutsideEditor).unwrap();
-            open_settings_on(&mut app, tab, &mut out);
-            assert!(!settings_view(&app).on_tabs);
-            // In the list, → cycles the selected setting's value.
-            for _ in 0..editor_row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            assert_eq!(crate::config::Config::load().outside_editor, "cursor");
-            assert_eq!(settings_view(&app).tab, tab, "→ did not move the tab");
-
-            // ↑ off the top row steps onto the strip; now → is the tab.
-            for _ in 0..=editor_row {
-                press(&mut app, KeyCode::Up, KeyModifiers::NONE, &mut out);
-            }
-            assert!(settings_view(&app).on_tabs, "↑ off the top row parks here");
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, tab + 1);
-            assert_eq!(
-                crate::config::Config::load().outside_editor,
-                "cursor",
-                "no value was cycled while the strip had focus"
-            );
-            // ↓ drops back into the list.
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            assert!(!settings_view(&app).on_tabs);
-        });
-    }
-
-    #[test]
-    fn each_tab_remembers_its_own_cursor_row() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        open_settings_on(&mut app, 0, &mut out);
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).selected, 2);
-        press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).selected, 0, "a fresh tab starts at 0");
-        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
-        assert_eq!(settings_view(&app).selected, 2, "back where we left it");
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        assert_eq!(settings_view(&app).selected, 2, "and across a reopen");
-    }
-
-    #[test]
-    fn keys_tab_lists_every_action_with_its_chords() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        open_settings_on(&mut app, crate::config::keys_tab(), &mut out);
-        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-        let text = buffer_text(&terminal);
-        assert!(text.contains("Keys"), "tab strip:\n{text}");
-        assert!(text.contains("NAVIGATE"), "group header:\n{text}");
-        assert!(text.contains("Focus left"), "an action label:\n{text}");
-        assert!(
-            text.contains("Focus left                  ←"),
-            "its chord, in the value column:\n{text}"
-        );
-    }
-
-    /// Settings → Presets is the presets themselves: orion's first, then
-    /// the user's, then + New preset. Enter on a row edits it and Esc
-    /// lands back on that row; `^N` on one of the user's and Enter on +
-    /// New preset both make one, and the save lands on its row; `^D`
-    /// deletes behind a confirm whose either answer comes back to the
-    /// tab; and on a system row `^N` does nothing and `^D` only says why.
-    #[test]
-    fn the_presets_tab_edits_makes_and_deletes_presets_and_comes_back() {
-        with_seeded_presets(|| {
-            let tab = crate::config::presets_tab();
-            let mut out = Vec::new();
-            let mut app = App::new();
-            open_settings_on(&mut app, tab, &mut out);
-            let screen = crate::presets_tab::Screen::load();
-            let names: Vec<&str> = (0..screen.rows.len())
-                .map(|at| screen.preset(at).map_or("+ New", |(_, p)| p.name.as_str()))
-                .collect();
-            assert_eq!(
-                names,
-                [
-                    "PR autofix",
-                    "Linear Ticket",
-                    "Week review",
-                    "Bug fixer",
-                    "Feature builder",
-                    "Meeting takeaways",
-                    "Blue sky builder",
-                    "reviewer",
-                    "scratch",
-                    "+ New"
-                ]
-            );
-
-            // On the tab strip the rows' keys are not the strip's.
-            press(&mut app, KeyCode::Up, KeyModifiers::NONE, &mut out);
-            assert!(settings_view(&app).on_tabs);
-            for c in ['n', 'd', 'r'] {
-                press(&mut app, KeyCode::Char(c), KeyModifiers::CONTROL, &mut out);
-                assert!(matches!(app.overlay, Some(Overlay::Settings(_))), "^{c}");
-                assert!(settings_view(&app).notice.is_none(), "^{c}");
-            }
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-
-            // Enter edits the row's preset; Esc is back on the row.
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::AgentPresetEditor(editor)) = &app.overlay else {
-                panic!("{:?}", app.overlay.as_ref().map(overlay_label));
-            };
-            assert_eq!(editor.name.as_str(), "Linear Ticket");
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, tab);
-            assert_eq!(settings_view(&app).selected, 1);
-
-            // A system row: no new, no delete — only a word why.
-            press(
-                &mut app,
-                KeyCode::Char('n'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            press(
-                &mut app,
-                KeyCode::Char('d'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            assert!(
-                settings_view(&app)
-                    .notice
-                    .as_ref()
-                    .is_some_and(|(t, _)| t.contains("can't be deleted")),
-                "{:?}",
-                settings_view(&app).notice
-            );
-
-            // One of the user's: ^N makes a preset, the save lands on it.
-            let systems = crate::agent_presets::SystemPreset::ALL.len();
-            for _ in 1..systems {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(
-                &mut app,
-                KeyCode::Char('n'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            let Some(Overlay::AgentPresetEditor(editor)) = &mut app.overlay else {
-                panic!("^N opens the editor");
-            };
-            assert!(editor.editing.is_none());
-            editor.name = crate::text_input::TextInput::with_text("tester");
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let screen = crate::presets_tab::Screen::load();
-            let at = settings_view(&app).selected;
-            assert_eq!(
-                screen.preset(at).map(|(_, p)| p.name.as_str()),
-                Some("tester")
-            );
-
-            // ^D asks; Esc keeps it and comes back, Enter deletes it.
-            press(
-                &mut app,
-                KeyCode::Char('d'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            assert!(matches!(
-                &app.overlay,
-                Some(Overlay::Confirm(c)) if c.action == PendingAction::DeletePreset { index: systems + 2 }
-            ));
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).selected, at, "back on the row");
-            assert_eq!(crate::agent_presets::load_seeded().len(), systems + 3);
-            press(
-                &mut app,
-                KeyCode::Char('d'),
-                KeyModifiers::CONTROL,
-                &mut out,
-            );
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(settings_view(&app).tab, tab);
-            let names: Vec<String> = crate::agent_presets::load()
-                .into_iter()
-                .map(|p| p.name)
-                .collect();
-            assert!(!names.contains(&"tester".to_string()), "{names:?}");
-
-            // + New preset: Enter makes one.
-            let last = crate::presets_tab::Screen::load().rows.len() - 1;
-            while settings_view(&app).selected < last {
-                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(
-                &app.overlay,
-                Some(Overlay::AgentPresetEditor(e)) if e.editing.is_none() && e.settings_row == last
-            ));
-        });
-    }
-
-    /// The Keys tab is a reference: no key on one of its rows changes
-    /// a binding, and `←`/`→` say where one does.
-    #[test]
-    fn the_keys_tab_changes_no_binding() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::config::with_config_path(dir.path().join("config.json"), || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_settings_on(&mut app, crate::config::keys_tab(), &mut out);
-            press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
-            let before = app.keymap.label(crate::keymap::Action::FocusLeft);
-            for code in [
-                KeyCode::Enter,
-                KeyCode::Char('a'),
-                KeyCode::Char('x'),
-                KeyCode::Backspace,
-                KeyCode::F(6),
-            ] {
-                press(&mut app, code, KeyModifiers::NONE, &mut out);
-            }
-            assert_eq!(app.keymap.label(crate::keymap::Action::FocusLeft), before);
-            assert!(crate::config::Config::load().keybindings.is_empty());
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
-            press(&mut app, KeyCode::Right, KeyModifiers::NONE, &mut out);
-            let (text, _) = settings_view(&app).notice.clone().expect("a note");
-            assert!(text.contains("keybindings"), "{text}");
-        });
-    }
-
-    #[test]
-    fn keys_tab_includes_the_cursor_launch_chords() {
-        let ids: Vec<&str> = crate::config::settings_rows(crate::config::keys_tab(), 0)
-            .into_iter()
-            .filter_map(|row| match row {
-                crate::config::SettingsRow::Hotkey(i) => crate::keymap::spec_at(i).map(|s| s.id),
-                _ => None,
-            })
-            .collect();
-        for id in ["select_model", "cycle_effort", "select_launch_worktree"] {
-            assert!(ids.contains(&id), "{id} missing from Hotkeys: {ids:?}");
-        }
-    }
-
     #[test]
     fn help_lists_the_cursor_launch_chords() {
         let mut app = App::new();
@@ -29386,34 +26692,6 @@ mod tests {
         });
     }
 
-    // ---- settings reset ----
-
-    #[test]
-    fn shift_r_in_settings_asks_first_and_n_goes_back_to_the_overlay() {
-        with_default_config(|| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT, &mut out);
-            let Some(Overlay::Confirm(c)) = &app.overlay else {
-                panic!("expected a confirmation, got {:?}", app.overlay);
-            };
-            assert_eq!(c.title, "Reset settings");
-            assert!(matches!(c.action, PendingAction::ResetSettings));
-            assert!(c.message.contains("hotkey"), "{}", c.message);
-
-            press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(app.overlay, Some(Overlay::Settings(_))),
-                "n returns to the overlay, not the panels: {:?}",
-                app.overlay
-            );
-            assert_eq!(settings_view(&app).tab, 1, "on the tab it was opened from");
-            assert!(out.is_empty(), "nothing goes to the daemon");
-        });
-    }
-
     #[test]
     fn a_rebound_key_shows_up_in_help_and_the_footer() {
         let dir = tempfile::tempdir().unwrap();
@@ -29442,26 +26720,6 @@ mod tests {
                 "footer follows too:\n{footer}"
             );
         });
-    }
-
-    #[test]
-    fn clicking_a_tab_switches_to_it() {
-        let mut app = App::new();
-        let mut out = Vec::new();
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-        let (area, hits) = {
-            let view = settings_view(&app);
-            (view.area, view.tab_hits.clone())
-        };
-        let (x0, _) = hits[2];
-        handle_mouse(
-            &mut app,
-            mev(MouseEventKind::Down(MouseButton::Left), x0, area.y + 1),
-            &mut out,
-        );
-        assert_eq!(settings_view(&app).tab, 2, "clicked the third tab");
     }
 
     // ---- stacks ----
@@ -33522,7 +30780,7 @@ mod tests {
     /// Route the preset store at a temp file (and the config at a default
     /// one) and pre-seed two presets: "reviewer" (claude · opus · high,
     /// wrapped) then "scratch" (codex · gpt-6.1-sol, bare).
-    pub(super) fn with_seeded_presets(f: impl FnOnce()) {
+    pub(crate) fn with_seeded_presets(f: impl FnOnce()) {
         use crate::agent_presets::AgentPreset;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent_presets.json");
@@ -33575,11 +30833,9 @@ mod tests {
     /// The PRESET EDITOR as Settings → Presets opens it: on the stored
     /// preset at `index`, or blank on + New preset.
     pub(super) fn open_preset_editor(app: &mut App, index: Option<usize>) {
-        let screen = crate::presets_tab::Screen::load();
-        let at = index.map_or(screen.rows.len() - 1, |i| {
-            screen.row_of(i).expect("a stored preset")
-        });
-        crate::presets_tab::run(app, crate::presets_tab::Cmd::Open(at));
+        let presets = crate::agent_presets::load_seeded();
+        let preset = index.map(|at| (at, &presets[at]));
+        crate::preset_overlays::open_editor_from_settings(app, preset);
     }
 
     fn open_presets(app: &mut App, out: &mut Vec<ClientRequest>) {
@@ -33593,7 +30849,7 @@ mod tests {
         );
     }
 
-    fn type_text(app: &mut App, text: &str, out: &mut Vec<ClientRequest>) {
+    pub(crate) fn type_text(app: &mut App, text: &str, out: &mut Vec<ClientRequest>) {
         for c in text.chars() {
             press(app, KeyCode::Char(c), KeyModifiers::NONE, out);
         }
@@ -34128,14 +31384,14 @@ mod tests {
             assert!(text.contains("Line two"), "the box:\n{text}");
 
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("save should land back in Settings, got {:?}", app.overlay);
-            };
-            assert_eq!(view.tab, crate::config::presets_tab());
-            let screen = crate::presets_tab::Screen::load();
             assert_eq!(
-                screen.preset(view.selected).map(|(_, p)| p.name.as_str()),
-                Some("tested"),
+                crate::settings::place(&app).map(|(page, _)| page),
+                Some(crate::settings::Page::Presets),
+                "back in Settings: {:?}",
+                app.overlay
+            );
+            assert!(
+                draw_to_string(&mut app, 120, 40).contains("▌tested"),
                 "cursor on the saved row"
             );
             let presets = crate::agent_presets::load();
@@ -34400,11 +31656,10 @@ mod tests {
             assert!(text.contains("◂ default ▸"), "focused choice:\n{text}");
 
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Settings(view)) = &app.overlay else {
-                panic!("save should land back in Settings, got {:?}", app.overlay);
-            };
-            let screen = crate::presets_tab::Screen::load();
-            assert_eq!(screen.row_of(1), Some(view.selected), "on its row");
+            assert!(
+                draw_to_string(&mut app, 120, 40).contains("▌scratch"),
+                "back in Settings, on its row"
+            );
             let saved = crate::agent_presets::load();
             assert_eq!(saved.len(), before, "edited in place, not appended");
             assert_eq!(saved[1].name, "scratch");
@@ -34564,9 +31819,11 @@ mod tests {
             app.focus = Focus::Sessions;
             let worktree = app.selected_worktree().unwrap().id.clone();
 
-            // "reviewer" in the editor; Task sits above the text box, the
-            // last field, so ⇧Tab twice from Name wraps onto it.
+            // "reviewer" in the editor; Task sits above the text box and
+            // the row that deletes it, so ⇧Tab three times from Name wraps
+            // onto it.
             open_preset_editor(&mut app, Some(0));
+            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
             press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
             press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
             let Some(Overlay::AgentPresetEditor(editor)) = &app.overlay else {
@@ -34590,8 +31847,7 @@ mod tests {
 
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert!(crate::agent_presets::load()[0].skip_task, "saved");
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
+            let text = draw_to_string(&mut app, 120, 40);
             assert!(text.contains("no task"), "Settings marks it:\n{text}");
             assert!(out.is_empty(), "editing sends nothing: {out:?}");
 
@@ -34747,203 +32003,15 @@ mod tests {
             .collect()
     }
 
-    /// **Base branch** on the PROJECT TAB, in the settings of the project
-    /// its list has the cursor on: Enter opens a prompt titled with the row's
-    /// project, pre-filled with its stored branch; Enter there writes
-    /// `base_branch` into that project's entry (and nothing else), the
-    /// row reads it back, the next project's row still reads `auto`;
-    /// ←/→ only explain themselves; Esc keeps the old value; an empty
-    /// Enter unsets it and drops the key. With
-    /// no project in the tree the tab says so, and Enter opens nothing
-    /// and says why.
-    #[test]
-    fn the_project_tab_base_branch_is_typed_into_each_projects_entry() {
-        use crate::config::SettingKind::BaseBranch;
-        use orion_core::{Entity, Project, ProjectId};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        let saved = |path: &std::path::Path| -> serde_json::Value {
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-        };
-        crate::config::with_config_path(path.clone(), || {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            seed_tree(&mut app);
-            hse(
-                &mut app,
-                ServerEvent::EntityUpserted {
-                    entity: Entity::Project(Project {
-                        id: ProjectId("p2".into()),
-                        name: "other".into(),
-                        repo_path: "/tmp/other".into(),
-                        sort_order: 1,
-                    }),
-                },
-            );
-            app.set_sel_project(0);
-            let tab = crate::config::project_tab();
-            let (_, row) = crate::config::locate(BaseBranch).unwrap();
-            let open_at = |app: &mut App, out: &mut Vec<ClientRequest>, row: usize| {
-                press(app, KeyCode::Char('s'), KeyModifiers::NONE, out);
-                let digit = char::from_digit(tab as u32 + 1, 10).unwrap();
-                press(app, KeyCode::Char(digit), KeyModifiers::NONE, out);
-                // Wherever the jump left the cursor — the strip, or the
-                // row the overlay remembered — climb the list to the strip,
-                // walk down to the row's project, and in to the row.
-                for _ in 0..=app.tree.projects.len() {
-                    press(app, KeyCode::Up, KeyModifiers::NONE, out);
-                }
-                let each = crate::config::PROJECT_SETTINGS.len();
-                for _ in 0..=row / each {
-                    press(app, KeyCode::Down, KeyModifiers::NONE, out);
-                }
-                if app.tree.projects.is_empty() {
-                    return;
-                }
-                press(app, KeyCode::Enter, KeyModifiers::NONE, out);
-                for _ in 0..each {
-                    press(app, KeyCode::Up, KeyModifiers::NONE, out);
-                }
-                for _ in 0..row % each {
-                    press(app, KeyCode::Down, KeyModifiers::NONE, out);
-                }
-                let view = settings(app).expect("settings open");
-                assert_eq!((view.tab, view.selected, view.on_tabs), (tab, row, false));
-            };
-            let open_on_row = |app: &mut App, out: &mut Vec<ClientRequest>| open_at(app, out, row);
-
-            open_on_row(&mut app, &mut out);
-            let screen = draw_to_string(&mut app, 100, 40);
-            assert!(screen.contains("Base branch"), "{screen}");
-            assert!(
-                screen.contains("other") && screen.contains("/tmp/demo"),
-                "every project is listed, the selected one's settings beside: {screen}"
-            );
-            assert!(
-                !screen.contains("/tmp/other"),
-                "one project's settings at a time: {screen}"
-            );
-            assert!(screen.contains("[auto]"), "unset: {screen}");
-
-            // ←/→: nothing to cycle, the overlay stays and explains.
-            press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE, &mut out);
-            let view = settings_view(&app);
-            assert_eq!(view.selected, row);
-            assert!(
-                matches!(&view.notice, Some((t, _)) if t.contains("Enter")),
-                "{:?}",
-                view.notice
-            );
-
-            // Enter: a prompt in the overlay's place, named for the project.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Prompt(prompt)) = &app.overlay else {
-                panic!("expected the base branch prompt, got {:?}", app.overlay);
-            };
-            assert_eq!(prompt.title, "Base branch · demo");
-            assert_eq!(prompt.input.as_str(), "");
-            assert!(matches!(
-                &prompt.kind,
-                PromptKind::SettingText { kind: BaseBranch, project: Some(p) }
-                    if p == std::path::Path::new("/tmp/demo")
-            ));
-            type_text(&mut app, "release", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(out.is_empty(), "a setting is a file write, not a request");
-            assert_eq!(
-                saved(&path)["projects"],
-                serde_json::json!({
-                    "/tmp/demo": { "base_branch": "release" }
-                })
-            );
-            let view = settings_view(&app);
-            assert_eq!((view.tab, view.selected, view.on_tabs), (tab, row, false));
-            assert!(
-                matches!(&view.notice, Some((t, _)) if t.contains("release")),
-                "the notice shows the saved value: {:?}",
-                view.notice
-            );
-            let screen = draw_to_string(&mut app, 100, 40);
-            assert!(screen.contains("[release]"), "{screen}");
-
-            // Reopened, the prompt carries the stored value; Esc keeps it.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Prompt(prompt)) = &app.overlay else {
-                panic!("expected the base branch prompt, got {:?}", app.overlay);
-            };
-            assert_eq!(prompt.input.as_str(), "release");
-            type_text(&mut app, " --typo", &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert_eq!(
-                crate::config::Config::load()
-                    .project(std::path::Path::new("/tmp/demo"))
-                    .base_branch,
-                "release"
-            );
-            let view = settings_view(&app);
-            assert_eq!((view.tab, view.selected), (tab, row));
-            // Back to the list, then out.
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            assert!(!settings_view(&app).in_project);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-
-            // The other project's block reads its own (unset) value, and
-            // its row edits its own entry — the selected project or not.
-            let other = row + crate::config::tab_settings(tab).len();
-            open_at(&mut app, &mut out, other);
-            let screen = draw_to_string(&mut app, 100, 40);
-            assert!(screen.contains("[auto]"), "{screen}");
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let Some(Overlay::Prompt(prompt)) = &app.overlay else {
-                panic!("expected the base branch prompt, got {:?}", app.overlay);
-            };
-            assert_eq!(prompt.title, "Base branch · other");
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
-
-            // An empty Enter unsets it — the entry goes.
-            open_on_row(&mut app, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            for _ in 0.."release".len() {
-                press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(saved(&path)["projects"], serde_json::json!({}));
-            let view = settings_view(&app);
-            assert!(
-                matches!(&view.notice, Some((t, _)) if t.contains("auto")),
-                "unset: {:?}",
-                view.notice
-            );
-            press(&mut app, KeyCode::Char('q'), KeyModifiers::NONE, &mut out);
-            assert!(app.overlay.is_none(), "q closes from either panel");
-
-            // No project at all: no prompt, and the row says why.
-            let mut app = App::new();
-            open_at(&mut app, &mut out, 0);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let view = settings(&app).unwrap();
-            assert!(
-                matches!(&view.notice, Some((text, _)) if text == crate::config::NO_PROJECTS),
-                "{:?}",
-                view.notice
-            );
-            let screen = draw_to_string(&mut app, 100, 40);
-            assert!(screen.contains("no projects yet"), "{screen}");
-            assert_eq!(saved(&path)["projects"], serde_json::json!({}), "untouched");
-        });
-    }
-
     /// The screen drawn `w` × `h`, as text.
-    fn draw_to_string(app: &mut App, w: u16, h: u16) -> String {
+    pub(crate) fn draw_to_string(app: &mut App, w: u16, h: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| ui::draw(f, app)).unwrap();
         buffer_text(&terminal)
     }
 
     /// `demo`, and `more` projects after it.
-    fn many_projects(more: usize) -> App {
+    pub(crate) fn many_projects(more: usize) -> App {
         use orion_core::{Entity, Project};
         let mut app = App::new();
         seed_tree(&mut app);
@@ -34962,151 +32030,6 @@ mod tests {
         }
         app.set_sel_project(0);
         app
-    }
-
-    /// Settings → Projects is walked as every two-panel modal is: `Tab`
-    /// either way between the list and the settings, `←`/`→` the settings
-    /// tabs from the list and the value in a row, Esc a level at a time.
-    #[test]
-    fn the_projects_tab_is_walked_by_the_modal_keys() {
-        with_default_config(|| {
-            let none = KeyModifiers::NONE;
-            let tab = crate::config::project_tab();
-            let n = crate::config::PROJECT_SETTINGS.len();
-            let mut app = many_projects(2);
-            let mut out = Vec::new();
-            open_settings_on(&mut app, tab, &mut out);
-            let at = |app: &App| {
-                let v = settings_view(app);
-                (v.tab, v.selected, v.in_project)
-            };
-            assert_eq!(at(&app), (tab, 0, false), "the list first");
-            press(&mut app, KeyCode::Down, none, &mut out);
-            assert_eq!(at(&app), (tab, n, false), "a project down");
-            press(&mut app, KeyCode::Tab, none, &mut out);
-            assert_eq!(at(&app), (tab, n, true));
-            press(&mut app, KeyCode::Up, none, &mut out);
-            assert_eq!(at(&app), (tab, n, true), "never off the panel's edge");
-            for _ in 0..n + 2 {
-                press(&mut app, KeyCode::Down, none, &mut out);
-            }
-            assert_eq!(at(&app), (tab, 2 * n - 1, true));
-            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
-            assert_eq!(at(&app), (tab, 2 * n - 1, false));
-
-            // A setting's keys do nothing from the list.
-            press(&mut app, KeyCode::Char(' '), none, &mut out);
-            assert!(crate::config::Config::load().projects.is_empty());
-            // In the settings, → is the value of that project's row alone.
-            press(&mut app, KeyCode::Enter, none, &mut out);
-            press(&mut app, KeyCode::Right, none, &mut out);
-            let cfg = crate::config::Config::load();
-            assert!(cfg.knowledge_on(std::path::Path::new("/tmp/extra-1")));
-            assert_eq!(cfg.projects.len(), 1);
-            assert_eq!(at(&app), (tab, 2 * n - 1, true));
-
-            // Esc: the list, then out; reopened, it is where it was left.
-            press(&mut app, KeyCode::Esc, none, &mut out);
-            assert_eq!(at(&app), (tab, 2 * n - 1, false));
-            press(&mut app, KeyCode::Esc, none, &mut out);
-            assert!(app.overlay.is_none());
-            press(&mut app, KeyCode::Char('s'), none, &mut out);
-            assert_eq!(at(&app), (tab, 2 * n - 1, false));
-
-            // ←/→ in the list walk the settings tabs.
-            press(&mut app, KeyCode::Right, none, &mut out);
-            assert_eq!(settings_view(&app).tab, tab + 1);
-            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
-            assert_eq!(at(&app), (tab, 2 * n - 1, false));
-            press(&mut app, KeyCode::Left, none, &mut out);
-            assert_eq!(settings_view(&app).tab, tab - 1);
-        });
-    }
-
-    /// More projects than rows: the list scrolls to the selected one, its
-    /// settings whole beside it on a stock terminal; too narrow for both,
-    /// the panel with the keys has the body.
-    #[test]
-    fn the_projects_tab_fits_many_projects() {
-        with_default_config(|| {
-            let none = KeyModifiers::NONE;
-            let tab = crate::config::project_tab();
-            let mut app = many_projects(30);
-            let mut out = Vec::new();
-            open_settings_on(&mut app, tab, &mut out);
-            for _ in 0..25 {
-                press(&mut app, KeyCode::Down, none, &mut out);
-            }
-            let screen = draw_to_string(&mut app, 100, 24);
-            assert!(screen.contains("▌extra-25"), "{screen}");
-            assert!(screen.contains("/tmp/extra-25"), "{screen}");
-            for spec in crate::config::PROJECT_SETTINGS {
-                assert!(screen.contains(spec.label), "{}: {screen}", spec.label);
-            }
-            assert!(screen.contains("Tab list / settings"), "{screen}");
-            let screen = draw_to_string(&mut app, 60, 24);
-            assert!(screen.contains("extra-24"), "{screen}");
-            assert!(!screen.contains("Linear key"), "{screen}");
-            press(&mut app, KeyCode::Tab, none, &mut out);
-            let screen = draw_to_string(&mut app, 60, 24);
-            assert!(!screen.contains("extra-24"), "{screen}");
-            assert!(screen.contains("Linear key"), "{screen}");
-        });
-    }
-
-    /// The mouse on Settings → Projects: a project is the cursor on it in
-    /// the list; a setting the cursor on it, and clicked again its Enter.
-    #[test]
-    fn a_click_on_the_projects_tab_goes_where_it_lands() {
-        use crate::projects_tab::Hit;
-        with_default_config(|| {
-            let tab = crate::config::project_tab();
-            let n = crate::config::PROJECT_SETTINGS.len();
-            let mut app = many_projects(2);
-            let mut out = Vec::new();
-            open_settings_on(&mut app, tab, &mut out);
-            let hit = |app: &mut App, want: Hit, out: &mut Vec<ClientRequest>| {
-                draw_to_string(app, 100, 30);
-                let hits = &settings_view(app).project_hits;
-                let (rect, _) = *hits.iter().find(|(_, h)| *h == want).expect("drawn");
-                click(app, rect.x + 1, rect.y, out);
-            };
-            hit(&mut app, Hit::Project(2), &mut out);
-            let view = settings_view(&app);
-            assert_eq!((view.selected, view.in_project), (2 * n, false));
-            let (_, delete) =
-                crate::config::locate(crate::config::SettingKind::WorktreeContainers).unwrap();
-            let row = Hit::Setting(2 * n + delete);
-            hit(&mut app, row, &mut out);
-            let view = settings_view(&app);
-            assert_eq!((view.selected, view.in_project), (2 * n + delete, true));
-            assert!(crate::config::Config::load().projects.is_empty());
-            hit(&mut app, row, &mut out);
-            let own = crate::config::Config::load().project("/tmp/extra-2".as_ref());
-            assert_eq!(own.worktree_containers, "stop");
-        });
-    }
-
-    /// Settings opens with the Projects tab on the project in hand, and
-    /// **Project settings** goes straight to its settings.
-    #[test]
-    fn settings_open_on_the_project_in_hand() {
-        with_default_config(|| {
-            let n = crate::config::PROJECT_SETTINGS.len();
-            let tab = crate::config::project_tab();
-            let mut app = many_projects(2);
-            let mut out = Vec::new();
-            app.set_sel_project(1);
-            open_settings_on(&mut app, tab, &mut out);
-            let view = settings_view(&app);
-            assert_eq!((view.selected, view.in_project), (n, false));
-
-            app.overlay = None;
-            open_project_settings(&mut app, &ProjectId("extra2".into()));
-            let view = settings_view(&app);
-            assert_eq!((view.tab, view.selected), (tab, 2 * n));
-            assert!(view.in_project && !view.on_tabs);
-        });
     }
 
     /// A box aimed at a fresh worktree — the WORKTREE PICKER's first row
@@ -36558,7 +33481,7 @@ mod tests {
             assert_eq!(saved.effort.as_deref(), Some("high"));
             terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
             let text = buffer_text(&terminal);
-            let row = text.lines().find(|l| l.contains(" cur ")).unwrap_or("");
+            let row = text.lines().find(|l| l.contains("▌cur ")).unwrap_or("");
             assert!(
                 row.contains("cursor · claude-opus-5 · high"),
                 "Settings → Presets' row names family and effort:\n{text}"
@@ -37017,7 +33940,7 @@ mod tests {
         area
     }
 
-    fn click(app: &mut App, column: u16, row: u16, out: &mut Vec<ClientRequest>) {
+    pub(crate) fn click(app: &mut App, column: u16, row: u16, out: &mut Vec<ClientRequest>) {
         handle_mouse(
             app,
             mev(MouseEventKind::Down(MouseButton::Left), column, row),
@@ -37534,13 +34457,6 @@ mod tests {
                     .map(|tab| tab.label.as_str())
                     .collect::<Vec<_>>()
                     .join(",")
-            ),
-            Some(Overlay::Settings(v)) => format!(
-                "settings[tab {} row {} on_tabs {} notice {:?}]",
-                v.tab,
-                v.selected,
-                v.on_tabs,
-                v.notice.as_ref().map(|(text, _)| text.as_str())
             ),
             Some(other) => format!("{:?}", std::mem::discriminant(other)),
         };
@@ -38254,134 +35170,6 @@ mod tests {
         );
     }
 
-    /// Settings → Automations: a second click on the bug fixer's **On** is
-    /// Enter on it, through the tab's own command; `→` on the overall cap
-    /// steps it, `Space` on any of a section's rows switches its
-    /// automation.
-    #[test]
-    fn a_second_click_on_an_automations_row_is_enter_on_it() {
-        use crate::automations::{settings_tab, Automation};
-        with_default_config(|| {
-            let on = settings_tab::row_of(Automation::BugFixer, None);
-            let open = |at: usize| {
-                let mut app = App::new();
-                seed_tree(&mut app);
-                settings_tab::reopen_at(&mut app, at);
-                let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                app
-            };
-            let row_line = |app: &App| {
-                let view = settings(app).expect("settings are open");
-                let line = app
-                    .settings_rows(view.tab)
-                    .iter()
-                    .position(|r| r.index() == Some(on))
-                    .unwrap();
-                let body = view.body_area;
-                (body.x + 1, body.y + (line - view.first_row) as u16)
-            };
-            let none = KeyModifiers::NONE;
-            let (mut by_keys, mut keys_out) = (open(on), Vec::new());
-            press(&mut by_keys, KeyCode::Enter, none, &mut keys_out);
-            // The mouse starts elsewhere: its first click is the move.
-            let (mut by_mouse, mut mouse_out) = (open(0), Vec::new());
-            let (x, y) = row_line(&by_mouse);
-            click(&mut by_mouse, x, y, &mut mouse_out);
-            click(&mut by_mouse, x, y, &mut mouse_out);
-            assert_eq!(
-                ui_digest(&by_mouse, &mouse_out),
-                ui_digest(&by_keys, &keys_out)
-            );
-            assert!(by_keys.automations.is_on(Automation::BugFixer));
-            assert!(by_mouse.automations.is_on(Automation::BugFixer));
-
-            // Space on its Labels row switches it back; → on the cap steps it.
-            let labels = settings_tab::row_of(
-                Automation::BugFixer,
-                Some(crate::automations::SettingRow::Labels),
-            );
-            settings_tab::reopen_at(&mut by_keys, labels);
-            press(&mut by_keys, KeyCode::Char(' '), none, &mut keys_out);
-            assert!(!by_keys.automations.is_on(Automation::BugFixer));
-            settings_tab::reopen_at(&mut by_keys, 0);
-            press(&mut by_keys, KeyCode::Right, none, &mut keys_out);
-            assert_eq!(by_keys.automations.settings.max_running, 4);
-            assert!(settings(&by_keys).is_some(), "still on the tab");
-        });
-    }
-
-    /// A second click on a SETTINGS OVERLAY row is Enter on it, and a click
-    /// on a tab is that tab's digit: the mouse names the keys' own
-    /// commands (`run_settings_cmd`) instead of changing the view itself.
-    #[test]
-    fn a_second_click_on_a_settings_row_is_enter_on_it() {
-        with_default_config(|| {
-            let open = || {
-                let mut app = App::new();
-                seed_tree(&mut app);
-                let mut out = Vec::new();
-                press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-                let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
-                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-                (app, out)
-            };
-            // The first clickable row of the open tab, and its screen line.
-            let row_line = |app: &App| {
-                let view = settings(app).expect("settings are open");
-                let rows = app.settings_rows(view.tab);
-                let line = rows
-                    .iter()
-                    .position(|r| r.index().is_some())
-                    .expect("a tab has a row");
-                let body = view.body_area;
-                (body.x + 1, body.y + (line - view.first_row) as u16)
-            };
-
-            let (mut by_keys, mut keys_out) = open();
-            let (x, y) = row_line(&by_keys);
-            click(&mut by_keys, x, y, &mut keys_out);
-            if settings(&by_keys).is_some_and(|v| v.selected != 0) {
-                panic!("the first row is row 0");
-            }
-            press(
-                &mut by_keys,
-                KeyCode::Enter,
-                KeyModifiers::NONE,
-                &mut keys_out,
-            );
-
-            let (mut by_mouse, mut mouse_out) = open();
-            let (x, y) = row_line(&by_mouse);
-            click(&mut by_mouse, x, y, &mut mouse_out);
-            // Already on it after the first click: the second is Enter.
-            click(&mut by_mouse, x, y, &mut mouse_out);
-
-            assert_eq!(
-                ui_digest(&by_mouse, &mouse_out),
-                ui_digest(&by_keys, &keys_out)
-            );
-
-            // A click on the second tab is `2`, with the cursor in its list.
-            let (mut by_keys, mut keys_out) = open();
-            press(
-                &mut by_keys,
-                KeyCode::Char('2'),
-                KeyModifiers::NONE,
-                &mut keys_out,
-            );
-            let (mut by_mouse, mut mouse_out) = open();
-            let (area, hits) = {
-                let view = settings(&by_mouse).unwrap();
-                (view.area, view.tab_hits.clone())
-            };
-            let (x0, _) = hits[1];
-            click(&mut by_mouse, x0, area.y + 1, &mut mouse_out);
-            let tab = |app: &App| settings(app).map(|v| (v.tab, v.selected));
-            assert_eq!(tab(&by_mouse), tab(&by_keys));
-        });
-    }
-
     #[test]
     fn help_click_outside_closes_and_inside_stays() {
         let mut app = App::new();
@@ -38428,16 +35216,16 @@ mod tests {
         assert!(out.is_empty(), "nothing was confirmed: {out:?}");
     }
 
-    /// The outside click is Esc, not a bare close: backing out of the
-    /// settings-reset confirm lands back in the settings overlay.
+    /// The outside click is Esc, not a bare close: backing out of
+    /// deleting a preset lands back in Settings.
     #[test]
     fn confirm_click_outside_lands_where_esc_would() {
-        with_default_config(|| {
+        with_seeded_presets(|| {
             let mut app = App::new();
             let mut out = Vec::new();
-            press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT, &mut out);
+            open_preset_editor(&mut app, Some(0));
+            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert!(
                 matches!(app.overlay, Some(Overlay::Confirm(_))),
                 "{:?}",

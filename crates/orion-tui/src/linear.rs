@@ -8131,7 +8131,7 @@ pub(crate) mod tests {
 
     /// Testing a **Linear key** asks Linear's `viewer` with the project's key
     /// — stubbed here: no test reaches Linear — and the row says whose it
-    /// is, or Linear's own error, the settings overlay saying it in full.
+    /// is, or Linear's own error, Settings saying it in full.
     #[test]
     fn test_connection_names_the_keys_account_or_the_error() {
         let line = format!("LINEAR_API_KEY={FAKE_KEY}\n");
@@ -8177,9 +8177,7 @@ pub(crate) mod tests {
         );
         std::fs::rename(dir.path().join(".env.local"), dir.path().join(".env")).unwrap();
 
-        app.overlay = Some(Overlay::Settings(crate::app::SettingsView::new(
-            0, 0, false,
-        )));
+        crate::settings::reopen(&mut app);
         with_graphql_stub(
             |_, _| Ok(serde_json::json!({"errors": [{"message": "Authentication required"}]})),
             || run(&mut app),
@@ -8188,11 +8186,8 @@ pub(crate) mod tests {
             key_status(&app, dir.path()),
             "found in .env · ✗ Authentication required"
         );
-        let Some(Overlay::Settings(view)) = &app.overlay else {
-            panic!("the overlay stays");
-        };
         assert_eq!(
-            view.notice.as_ref().map(|(text, _)| text.as_str()),
+            crate::settings::notice(&app),
             Some("Linear: Authentication required")
         );
 
@@ -8207,39 +8202,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// The PROJECTS TAB drawn: the project's Linear key row says where its
+    /// The project's page in Settings: its Linear key row says where its
     /// key is, and the key's value is nowhere on screen.
     #[test]
-    fn the_projects_tab_draws_the_linear_key_and_never_the_key() {
+    fn a_projects_page_says_where_the_linear_key_is_and_never_the_key() {
+        use crate::settings::{open_at, Page, Side};
         let line = format!("LINEAR_API_KEY={FAKE_KEY}\n");
         let (mut app, _dir) = app_on(&[(".env", &line)]);
-        let tab = crate::config::project_tab();
         let config = tempfile::tempdir().unwrap();
         crate::config::with_config_path(config.path().join("config.json"), || {
-            app.overlay = Some(Overlay::Settings(crate::app::SettingsView::new(
-                tab, 0, false,
-            )));
-            let mut term =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
-            term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
-            let buf = term.backend().buffer().clone();
-            let screen: String = (0..buf.area.height)
-                .map(|y| {
-                    (0..buf.area.width)
-                        .map(|x| buf[(x, y)].symbol().to_string())
-                        .collect::<String>()
-                        + "\n"
-                })
-                .collect();
+            let project = Page::Project(app.tree.projects[0].id.clone());
+            open_at(&mut app, project, Side::Page, None);
+            let screen = crate::event_loop::tests::draw_to_string(&mut app, 110, 30);
             for needle in [
-                " Projects ",
+                "Projects",
                 "demo",
                 "Base branch",
-                "[auto]",
+                "auto",
                 "On worktree delete",
-                "[off]",
+                "leave them",
                 "Linear key",
-                "[found in .env · Enter tests it]",
+                "found in .env · Enter tests it",
             ] {
                 assert!(screen.contains(needle), "{needle}:\n{screen}");
             }

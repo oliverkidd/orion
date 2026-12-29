@@ -14,7 +14,7 @@ walk (`.` / `,`), archiving and deleting.
 
 Run **New agent — choose harness** from the command palette (`⌘⇧P`, or `:`). A menu asks what to
 run — **Claude**, **Codex**, **Cursor**, **Grok Build**, or **OpenCode** (a plain shell is `t` — see [Keys](keys.md)); a CLI you never use can be
-switched off on the settings overlay's Accounts tab and drops out of the menu entirely. Claude is
+switched off on its page in Settings and drops out of the menu entirely. Claude is
 listed by the account it is signed in as, `Claude (you@example.com)` or, with more than one, `you@example.com`, and every other CLAUDE
 ACCOUNT you have added has a row of its own right after it ([below](#usage-limits-and-a-second-account)). The menu
 lists only enabled harnesses whose CLI is found on PATH (the daemon still
@@ -37,17 +37,17 @@ that harness, model and effort, aimed at the checkout under the cursor: type the
 launches it, or send the box empty and the CLI starts bare, and you type the agent's first prompt
 there. Nothing asks for a name — the
 session titles itself from that first prompt (AUTO-TITLE); `r` renames it whenever you like. `⌘N`
-opens the same box straight away, on the Accounts tab's harness (see [Keys](keys.md)).
+opens the same box straight away, on **New agents on**'s harness (see [Keys](keys.md)).
 
-The picker opens on the Accounts tab's **New agents on** harness — the one `⌘N` launches — so
-`Enter` at once is `⌘N`, whatever you picked last: a pick is one session's, and the Accounts tab is
+The picker opens on the **New agents on** harness — the one `⌘N` launches — so
+`Enter` at once is `⌘N`, whatever you picked last: a pick is one session's, and Settings is
 where the defaults are set.
 
 The rows do not run under the same permissions, and the picker is where you decide that. Claude
 is spawned with no permission flag at all and keeps its normal prompts — it stops and asks before the
 things it is configured to ask about. Codex is spawned with `--yolo` and Cursor with `--force`, so
 **neither of those two ever stops to ask**: they edit files and run commands on their own judgment for
-the life of the SESSION, and nothing in the picker or the settings overlay softens that. OpenCode keeps its own permission prompts: orion passes no `--auto`, so it
+the life of the SESSION, and nothing in the picker or Settings softens that. OpenCode keeps its own permission prompts: orion passes no `--auto`, so it
 stops and asks like Claude does. Grok Build keeps its own prompts too — orion passes no `--always-approve` — but
 unlike those two it has no hook that says it is asking (below). Pick the
 harness with that in mind, especially in the ROOT WORKTREE.
@@ -132,10 +132,9 @@ by id — and the preset launches that, refusing with the reason when it is swit
 
 **Settings → Presets** is where they are made, changed and deleted. orion's own come first, under **Used by orion**,
 each tagged `orion` with a few words on what it is for, and marked `your text` while it holds text
-of yours; yours follow under **Yours**, each with where it runs, then **+ New preset**. The keys
-follow the row, and the frame names only those that work on it: `Enter` edits any preset; on one of
-orion's, `^R` puts back orion's text (once you confirm); on one of yours, `^N` makes a new one and
-`^D` deletes it (once you confirm). The editor comes back to the row it was opened on.
+of yours; yours are on the next tab, **Yours**, each with where it runs, then **+ New preset**. `Enter` edits any
+preset. In the editor of one of orion's, `^R` puts back orion's text; at the foot of the editor of one
+of yours, **Delete this preset** deletes it (once you confirm). The editor comes back to the row it was opened on.
 
 Seven presets are **system presets**, on every list and tagged `orion` — the agents orion starts
 itself. Four belong to one automation each and are described with it: **Bug fixer** and
@@ -302,22 +301,22 @@ before the next read.
 See [Keys](keys.md#the-grid).
 
 A second Claude account is one more Claude Code config dir with a login of its own: **Add
-account** under **Claude accounts** on the settings overlay's Accounts tab (or **Claude accounts** in
+account** in Settings (or **Claude accounts** in
 the COMMAND PALETTE, or setup's **Claude** page) asks for its email and opens Claude Code's own `claude
 auth login` for it. The new account shares your setup — `CLAUDE.md`, settings, skills, agents,
 commands, plugins, as links. With more than one, an account goes by its email, `you@example.com`, and
-by its nickname too once `r` on its row gives it one, `you@example.com (Work)`; signing it in as
+by its nickname too once its page gives it one, `you@example.com (Work)`; signing it in as
 someone else changes the email and nothing else. Every row wears its
-account's ACCOUNT MARK and the pane's header names the account ([below](#the-grid)). `⌫` signs an
+account's ACCOUNT MARK and the pane's header names the account ([below](#the-grid)). **Remove account** signs an
 account out and removes it; its dir stays, and adding the email again brings it back, its sessions
 with it. A session on any account is a Claude session — the same hooks, model sync, title sync
 and resume — that keeps to its own account's config dir. See
 [Configuration](configuration.md#claude-accounts) for the `claude_accounts` entry behind it,
-and everything its row does.
+and everything on its page.
 
 Two accounts signed in to the same claude.ai login are one subscription with one limit — the
 browser sign-in approves whichever account the browser is signed in to, so it is easy to end up
-there. The Accounts tab and onboarding flag it under the accounts, with the fix: sign one in again from
+there. Its page and onboarding flag it, with the fix: sign one in again from
 a private browser window, or with the other email.
 
 With a second account set up, a Claude session can go on there: **Continue on
@@ -379,7 +378,7 @@ already — so a new agent in a new worktree is that one chord, the task and `En
 
 - **The box** starts on the selected project and in the checkout under the cursor — the worktree
   whose band the cursor is on; the root branch with nothing selected —
-  launching the harness, model and effort the Accounts tab defaults name. Its header spells them out,
+  launching the harness, model and effort Settings has as defaults. Its header spells them out,
   each field beside the key that changes it, where the launch runs over what runs it:
   `project demo ⌘P   worktree main ⌘.` over
   `agent Claude Tab   mode edit ⇧Tab   model opus · latest ⌘/   effort high ⌘Y`. The mode — edit,
@@ -766,13 +765,13 @@ Automations                                       2 of at most 3 running · caps
   browser, which `⌘O` does on any row with one. `⌘G` runs week in review now. Typing filters the
   page, every word matching a row; `Esc` clears the filter, then goes back to the list, then
   closes. On the list `Space` turns the automation on or off; `⌘,` opens its settings.
-- **Settings › Factory.** The factory's own rows first — **Agents working at once**, **Factory
-  account** and **E2E tests on this machine** — then a section per automation, its heading saying
-  what it is doing and how many of its sessions are at work. Each has **On**, its **Preset** and an
+- **Settings › Factory.** **Limits and account** has the factory's own rows — **Agents working at
+  once**, **Factory account** and **E2E tests on this machine** — then a page per automation, saying
+  beside its name what it is doing. Each has **On**, its **Preset** and an
   **Extra steer**; the bug fixer and the feature builder their **Labels**; week
   in review its **When** and **Whose**. The preset says what the agent is told and what it runs on:
-  `Enter` on the row opens it in Settings › Presets, and `⌘U` picks another of your presets in its
-  place. The extra steer is one line added after the preset's text, as `Extra steer: …`, on every
+  `Enter` on the row lists your presets to put another in its place, and orion's own is edited in
+  Settings › Presets. The extra steer is one line added after the preset's text, as `Extra steer: …`, on every
   prompt that automation sends.
 - **One cap.** No automation starts a session while `automations.max_running` of them — 3 unless
   you change **Agents working at once** — are at work (mid-turn or booting), all automations
@@ -784,8 +783,8 @@ Automations                                       2 of at most 3 running · caps
   either. Only the factory's pause at its account's usage limit holds them back.
 - **The factory account.** <a id="factory-account"></a>**Factory account** picks the Claude account
   everything the factory runs goes through: its sessions, the knowledge harvest and backfill, and
-  its model asks (a ticket's intake, the week in review, the meeting takeaways). `←` / `→` step
-  through **Default agent** — the account new agents start on, as before there was a choice — and
+  its model asks (a ticket's intake, the week in review, the meeting takeaways). It lists
+  **Default agent** — the account new agents start on, as before there was a choice — and
   every Claude account that is on. An automation whose preset pins an account or a harness keeps
   it; the factory account is what the others run on. Changing it moves every live factory session
   (one an automation started, not archived) onto the new account, so they all stay on one: each is
@@ -1049,15 +1048,15 @@ demo. It writes one review for each project that had changes, so it's ready befo
 
 It runs three ways: on its **When** while it is on (Fridays 08:30 unless you change it), by `⌘G` on
 its page in Automations (`⌘J`), and by **Run week in review now** in the command palette (`⌘⇧P`),
-which also opens Automations on it to watch it go. Its section in Settings › Factory:
+which also opens Automations on it to watch it go. Its page in Settings › Factory:
 
 ```
 Week in review                                              Fri 08:30
-   On                                  [on]
-   When                                [Fri 08:30]
-   Whose                               [just me]
-   Preset                              [Week review · sonnet medium]
-   Extra steer                         [none]
+   On                ● on
+   When              Fri 08:30
+   Whose             just me ▾
+   Preset            Week review · your default agent · sonnet · medium ▾
+   Extra steer       not set
 ```
 
 - **When** is a day and a time: `Enter` on it and write one, `Fri 08:30` or `mon 9`. orion looks
@@ -1128,7 +1127,7 @@ Settings › Factory out of the box.
   `space` on one picks it — read when it ends, or at once when it already has — and `space` again
   unpicks it; `a` reads every sitting of its series from now on (`↻`), and `space` on one of those
   skips that sitting. Nothing else is read, so a working block or a lunch never costs a read —
-  unless **Read every Teams meeting** is on (Settings › Connections › MICROSOFT 365).
+  unless **Read every Teams meeting** is on (Settings › Connections › Microsoft 365).
 
 - **The transcript.** orion finds the meeting by its join link and looks for that sitting's
   transcript every 2 minutes, for up to an hour after the meeting ends. No transcript by then reads

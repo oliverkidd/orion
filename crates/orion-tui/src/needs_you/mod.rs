@@ -19,7 +19,7 @@
 //! So are the reviews asked of you (`QueryKey::ReviewRequests`, one
 //! `gh search prs`), on the same rule. `ORION_NEEDS_YOU_POLL_SECS=0`
 //! turns it off, as the e2e tests and the screenshots do; a section whose
-//! row is off in Settings › Connections › GITHUB AND LINEAR asks nothing.
+//! row is off in Settings › Connections › GitHub and Linear asks nothing.
 
 pub mod agents;
 pub mod board;
@@ -85,7 +85,7 @@ pub struct State {
     /// Why each session waits, as the daemon last said
     /// (`StatusChanged.reason`), or the code a crashed one's PTY left with.
     pub reasons: HashMap<AgentId, orion_core::WaitReason>,
-    /// Settings › Connections › GITHUB AND LINEAR, as last read.
+    /// Settings › Connections › GitHub and Linear, as last read.
     pub inbox: crate::config::InboxSettings,
     /// The SLACK section: the messages heard, and Settings' rules.
     pub slack: slack::Slack,

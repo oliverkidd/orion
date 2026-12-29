@@ -3,7 +3,7 @@
 //! its text), over an agent's LOCKED PANE (`⌘U`, pasted at its caret), on
 //! a pull request (a PR SESSION on it) and from the palette's **Agent
 //! presets** (a launch into the checkout under the cursor) — and the
-//! PRESET EDITOR, the form Settings → Presets (`presets_tab`) opens over
+//! PRESET EDITOR, the form Settings → Presets (`settings`) opens over
 //! itself to make or change one. Their state, keys, mouse and drawing.
 //! Presets are made, changed and deleted only in Settings: no picker
 //! offers it. The presets themselves (and their file) are
@@ -96,10 +96,6 @@ pub struct AgentPresetsView {
     /// Screen rect of the NEW WORKTREE row, written back during draw so a
     /// click there flips it as `Tab` does.
     pub toggle_area: Rect,
-    /// Opened by `⌘U` on the AUTOMATIONS screen: Enter makes the row the
-    /// preset this automation is told by, and Esc goes back to the screen
-    /// unchanged. Nothing is launched.
-    pub for_automation: Option<crate::automations::Automation>,
 }
 
 impl AgentPresetsView {
@@ -119,7 +115,6 @@ impl AgentPresetsView {
             quick: None,
             aim: None,
             toggle_area: Rect::default(),
-            for_automation: None,
         }
     }
 
@@ -171,7 +166,7 @@ impl AgentPresetsView {
     /// (`⌘.`) has a fresh worktree as its first row: a second toggle for the
     /// same choice under the box was the clutter the box lost its own for.
     pub fn has_worktree_row(&self) -> bool {
-        self.box_behind().is_none() && self.pane_target().is_none() && self.for_automation.is_none()
+        self.box_behind().is_none() && self.pane_target().is_none()
     }
 
     /// The rows `filter` leaves, top to bottom: indices into `presets`,
@@ -260,18 +255,22 @@ pub enum PresetField {
     /// The one text box: what the preset sends, `{task}` where the task
     /// goes.
     Text,
+    /// **Delete this preset**, under the box: one of the user's, opened
+    /// from Settings.
+    Delete,
 }
 
 use crate::config::fits;
 
 impl PresetField {
-    pub const ALL: [PresetField; 6] = [
+    pub const ALL: [PresetField; 7] = [
         PresetField::Name,
         PresetField::Kind,
         PresetField::Model,
         PresetField::Effort,
         PresetField::Task,
         PresetField::Text,
+        PresetField::Delete,
     ];
 
     /// The field `delta` steps away in Tab order, wrapping, and skipping
@@ -303,7 +302,10 @@ impl PresetField {
             PresetField::Effort => {
                 !crate::config::effort_choices(kind, Some(&editor.model), custom).is_empty()
             }
-            _ => true,
+            PresetField::Delete => {
+                editor.is_edit() && editor.system.is_none() && editor.back.is_none()
+            }
+            PresetField::Kind | PresetField::Text => true,
         }
     }
 
@@ -320,6 +322,7 @@ impl PresetField {
             PresetField::Effort => "Effort",
             PresetField::Task => "Task",
             PresetField::Text => "Text",
+            PresetField::Delete => "Delete this preset",
         }
     }
 }
@@ -334,6 +337,9 @@ pub struct FormError {
     pub message: String,
 }
 
+/// The dim tag beside one of orion's own presets.
+const ORION_TAG: &str = "orion";
+
 /// The PRESET EDITOR: one form for creating (`editing == None`) or editing
 /// (`editing == Some(index)`) an AGENT PRESET, over Settings → Presets.
 /// Model and effort hold a choice label from `config::model_choices` /
@@ -341,9 +347,6 @@ pub struct FormError {
 /// Accounts" and becomes None on save.
 #[derive(Debug, Clone)]
 pub struct AgentPresetEditor {
-    /// The Settings → Presets row the form was opened from (`presets_tab`):
-    /// Esc lands back on it, and a save on the saved preset's row.
-    pub settings_row: usize,
     /// The SYSTEM PRESET being edited, if it is one: its name and task are
     /// orion's, and its empty text box shows orion's text greyed — what it
     /// sends while the box holds none of the user's.
@@ -389,12 +392,11 @@ pub struct AgentPresetEditor {
 }
 
 impl AgentPresetEditor {
-    /// A blank form opened on Settings → Presets' row `from`: following
-    /// the box at the configured defaults, the text box empty, caret on
+    /// A blank form, for **+ New preset** in Settings: following the
+    /// box at the configured defaults, the text box empty, caret on
     /// the name.
-    pub fn new(from: usize) -> Self {
+    pub fn blank() -> Self {
         Self {
-            settings_row: from,
             system: None,
             editing: None,
             name: TextInput::new(),
@@ -416,13 +418,12 @@ impl AgentPresetEditor {
     /// The form pre-filled from a stored preset. A SYSTEM PRESET on
     /// orion's text opens with its box empty, orion's text greyed in it,
     /// and the caret on its first field, the harness.
-    pub fn from_preset(from: usize, index: usize, preset: &AgentPreset) -> Self {
+    pub fn from_preset(index: usize, preset: &AgentPreset) -> Self {
         let choice = |v: &Option<String>| {
             v.clone()
                 .unwrap_or_else(|| crate::config::DEFAULT_CHOICE.into())
         };
         Self {
-            settings_row: from,
             system: preset.system,
             editing: Some(index),
             name: TextInput::with_text(preset.name.clone()),
@@ -773,41 +774,19 @@ pub(crate) fn open_agent_presets(app: &mut App) {
     open_launcher(app, worktree);
 }
 
-/// `⌘U` on the AUTOMATIONS screen: the list as a pick of the preset
-/// `which` is told by, on the one it is told by now.
-pub(crate) fn open_for_automation(app: &mut App, which: crate::automations::Automation) {
-    let current = crate::automations::preset_of(&app.automations.settings, which);
-    let mut view = AgentPresetsView::new(
-        WorktreeId(String::new()),
-        crate::agent_presets::load_seeded(),
-    );
-    view.selected = view
-        .presets
-        .iter()
-        .position(|p| p.name == current.name)
-        .unwrap_or(0);
-    view.for_automation = Some(which);
-    app.overlay = Some(Overlay::AgentPresets(view));
-}
-
 /// The PICKER as the launcher for `worktree`, read from the store.
 pub(crate) fn open_launcher(app: &mut App, worktree: WorktreeId) {
     let view = AgentPresetsView::new(worktree, crate::agent_presets::load());
     app.overlay = Some(Overlay::AgentPresets(view));
 }
 
-/// The PRESET EDITOR over Settings → Presets, opened on row `from`:
-/// pre-filled from `editing` — a preset and its index in
-/// `agent_presets::load_seeded`, as the tab reads it — or blank for a new
-/// one.
-pub(crate) fn open_editor_from_settings(
-    app: &mut App,
-    from: usize,
-    editing: Option<(usize, &AgentPreset)>,
-) {
+/// The PRESET EDITOR in Settings' place, pre-filled from `editing` — a
+/// preset and its index in `agent_presets::load_seeded`, as the Presets
+/// page reads it — or blank for a new one.
+pub(crate) fn open_editor_from_settings(app: &mut App, editing: Option<(usize, &AgentPreset)>) {
     let editor = match editing {
-        Some((index, preset)) => AgentPresetEditor::from_preset(from, index, preset),
-        None => AgentPresetEditor::new(from),
+        Some((index, preset)) => AgentPresetEditor::from_preset(index, preset),
+        None => AgentPresetEditor::blank(),
     };
     app.overlay = Some(Overlay::AgentPresetEditor(editor));
 }
@@ -847,13 +826,42 @@ pub(crate) fn save_agent_preset_editor(app: &mut App, mut editor: AgentPresetEdi
             presets.len() - 1
         }
     };
-    crate::presets_tab::save(app, &presets);
+    save(app, &presets);
     if let Some(back) = editor.back {
         let name = presets[index].name.clone();
         return reopen_picker(app, *back, &name);
     }
-    let at = crate::presets_tab::Screen::of(presets).row_of(index);
-    crate::presets_tab::reopen(app, at.unwrap_or(0));
+    crate::settings::show_preset(app, index);
+}
+
+/// Write the list, the footer saying so when it couldn't.
+fn save(app: &mut App, presets: &[AgentPreset]) {
+    if let Err(err) = crate::agent_presets::save(presets) {
+        app.flash = Some(crate::flash::Flash::failed(format!(
+            "could not save agent presets: {err}"
+        )));
+    }
+}
+
+/// Ask before the preset the form is on is deleted.
+fn ask_to_delete(app: &mut App, index: usize, name: &str) {
+    app.overlay = Some(Overlay::Confirm(crate::app::ConfirmDialog {
+        title: "Delete preset".into(),
+        message: format!("Delete preset '{name}'?\nIts text goes with it."),
+        action: crate::app::PendingAction::DeletePreset { index },
+        area: Rect::default(),
+    }));
+}
+
+/// The confirmed delete of the user's preset at `index`, then Settings
+/// again, the cursor on the one that took its place.
+pub(crate) fn delete(app: &mut App, index: usize) {
+    let mut presets = crate::agent_presets::load_seeded();
+    if presets.get(index).is_some_and(|p| p.system.is_none()) {
+        presets.remove(index);
+        save(app, &presets);
+    }
+    crate::settings::reopen(app);
 }
 
 /// `⌘E` on the PICKER: the PRESET EDITOR on the row under the cursor, over
@@ -871,24 +879,16 @@ fn edit_selected(app: &mut App) {
     let Some(index) = stored.iter().position(|p| p.name == name) else {
         return;
     };
-    let row = crate::presets_tab::Screen::of(stored.clone())
-        .row_of(index)
-        .unwrap_or(0);
-    let mut editor = AgentPresetEditor::from_preset(row, index, &stored[index]);
+    let mut editor = AgentPresetEditor::from_preset(index, &stored[index]);
     editor.back = Some(Box::new(view.clone()));
     app.overlay = Some(Overlay::AgentPresetEditor(editor));
 }
 
 /// The PICKER `view` back up after its editor closed, read afresh from the
-/// store as it was opened — the automation's pick over every preset, the
-/// others over the stored list — the cursor on `name` and the filter
+/// store as it was opened, the cursor on `name` and the filter
 /// cleared, since the name may have changed under it.
 fn reopen_picker(app: &mut App, mut view: AgentPresetsView, name: &str) {
-    let presets = match view.for_automation {
-        Some(_) => crate::agent_presets::load_seeded(),
-        None => crate::agent_presets::load(),
-    };
-    view.presets = presets
+    view.presets = crate::agent_presets::load()
         .into_iter()
         .map(AgentPreset::with_builtin_text)
         .collect();
@@ -1039,11 +1039,9 @@ pub(crate) fn handle_list_key(app: &mut App, key: KeyEvent, out: &mut Vec<Client
         // the launcher does — it used to put up an empty box nobody asked
         // for — unless it stands on a modal the box would have, which it
         // leaves on its row.
-        // One opened for an automation goes back to its screen.
-        _ if crate::nav::closes(&key) => match (view.for_automation, view.box_behind().cloned()) {
-            (Some(which), _) => crate::automations::settings_tab::picked(app, which, None),
-            (None, Some(back)) => crate::quick_prompt::reopen(app, back.launch, &back.text),
-            (None, None) => match view.quick.clone().and_then(|back| back.launch.under) {
+        _ if crate::nav::closes(&key) => match view.box_behind().cloned() {
+            Some(back) => crate::quick_prompt::reopen(app, back.launch, &back.text),
+            None => match view.quick.clone().and_then(|back| back.launch.under) {
                 Some(under) => under.reopen(app),
                 None => app.overlay = None,
             },
@@ -1084,11 +1082,6 @@ fn activate_selected(app: &mut App, out: &mut Vec<ClientRequest>) {
         return;
     };
     let view = view.clone();
-    if let Some(which) = view.for_automation {
-        let name = view.presets.get(view.selected).map(|p| p.name.clone());
-        crate::automations::settings_tab::picked(app, which, name);
-        return;
-    }
     if let Some(session) = view.pane_target() {
         if let Some(preset) = view.presets.get(view.selected) {
             insert_preset_into_pane(app, preset, session, out);
@@ -1177,17 +1170,20 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) {
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
+        KeyCode::Enter | KeyCode::Char(' ') if editor.field == PresetField::Delete => {
+            let (index, name) = (editor.editing, editor.name.trim().to_string());
+            if let Some(index) = index {
+                ask_to_delete(app, index, &name);
+            }
+        }
         // Esc first clears a choice row's type-ahead, then backs out.
         _ if crate::nav::closes(&key) && !editor.filter.is_empty() => editor.filter.clear(),
         _ if keys::RESTORE.matches(&key) => editor.restore_text(),
         // Back where it came from, unsaved: the picker it was opened over,
-        // or the Settings → Presets row.
+        // or Settings → Presets.
         _ if crate::nav::closes(&key) => match editor.back.take() {
             Some(back) => app.overlay = Some(Overlay::AgentPresets(*back)),
-            None => {
-                let at = editor.settings_row;
-                crate::presets_tab::reopen(app, at);
-            }
+            None => crate::settings::reopen(app),
         },
         // ↓/↑ inside the text box walk its lines first, as in
         // Claude Code's prompt; past the last (or first) line — and on
@@ -1313,8 +1309,6 @@ pub(crate) mod keys {
 pub(crate) fn list_hints(view: &AgentPresetsView) -> Vec<crate::hints::Hint> {
     let enter = if view.pane_target().is_some() {
         "insert"
-    } else if view.for_automation.is_some() {
-        "use for it"
     } else if view.is_picker() {
         "use"
     } else {
@@ -1324,8 +1318,6 @@ pub(crate) fn list_hints(view: &AgentPresetsView) -> Vec<crate::hints::Hint> {
         "clear"
     } else if view.box_behind().is_some() {
         "back to the prompt"
-    } else if view.for_automation.is_some() {
-        "back"
     } else {
         "close"
     };
@@ -1356,7 +1348,10 @@ pub(crate) fn editor_hints(editor: &AgentPresetEditor) -> Vec<crate::hints::Hint
             false => keys::RESTORE.hint().kept(),
         });
     }
-    hints.push(keys::SAVE.hint().kept());
+    hints.push(match editor.field {
+        PresetField::Delete => keys::SAVE.hint_as("delete it").kept(),
+        _ => keys::SAVE.hint().kept(),
+    });
     let esc = match editor.back {
         Some(_) => "back to the presets",
         None => "back to Settings",
@@ -1387,8 +1382,6 @@ pub(crate) fn draw_list(f: &mut Frame, app: &mut App, view: &AgentPresetsView, t
     // presets ⌕ rev`, the bare ⌕ while nothing is typed yet.
     let title = if view.pane_target().is_some() {
         "Insert preset"
-    } else if let Some(which) = view.for_automation {
-        which.name()
     } else if view.is_picker() {
         "Use preset"
     } else {
@@ -1447,7 +1440,7 @@ pub(crate) fn draw_list(f: &mut Frame, app: &mut App, view: &AgentPresetsView, t
         }
         // One of orion's own (Settings → Presets' Used by orion).
         if preset.system.is_some() {
-            marks.push(crate::presets_tab::ORION_TAG);
+            marks.push(ORION_TAG);
         }
         let marks = marks.join(" ");
         let marks_w = marks.chars().count();
@@ -1637,7 +1630,7 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, editor: &AgentPresetEdit
             PresetField::Name if editor.system.is_some() => {
                 spans.push(Span::raw(truncate(editor.name.as_str(), budget)));
                 spans.push(Span::styled(
-                    format!("  {} — can't be renamed", crate::presets_tab::ORION_TAG),
+                    format!("  {} — can't be renamed", ORION_TAG),
                     Style::default().fg(th.dim),
                 ));
             }
@@ -1733,6 +1726,22 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, editor: &AgentPresetEdit
         height: inner.height.saturating_sub(above),
         ..inner
     };
+    let deletes = PresetField::Delete.available(editor);
+    let foot = u16::from(deletes).min(boxes.height);
+    let delete = Rect {
+        y: boxes.y + boxes.height - foot,
+        height: foot,
+        ..boxes
+    };
+    let boxes = Rect {
+        height: boxes.height - foot,
+        ..boxes
+    };
+    if deletes {
+        let focused = editor.field == PresetField::Delete;
+        let label = Span::styled(PresetField::Delete.label(), Style::default().fg(th.err));
+        render_row(f, delete, vec![label], focused, true, th);
+    }
     let (text_area, preview_area) = split_boxes(boxes);
     let focused_view = draw_text_box(f, editor, text_area, th);
     if let Some(area) = preview_area {
@@ -2146,7 +2155,7 @@ mod tests {
                     })
                     .collect();
                 let autofix = text.lines().find(|l| l.contains("PR autofix")).unwrap();
-                assert!(autofix.contains(crate::presets_tab::ORION_TAG), "{text}");
+                assert!(autofix.contains(ORION_TAG), "{text}");
                 for verb in ["new", "delete"] {
                     assert!(!text.contains(&format!(" {verb} ·")), "{verb}:\n{text}");
                 }
@@ -2261,7 +2270,7 @@ mod tests {
                     .iter()
                     .position(|p| p.system == Some(SystemPreset::LinearTicket))
                     .unwrap();
-                let mut editor = AgentPresetEditor::from_preset(0, at, &presets[at]);
+                let mut editor = AgentPresetEditor::from_preset(at, &presets[at]);
                 assert_eq!(
                     editor.text.as_str(),
                     "",
@@ -2325,7 +2334,7 @@ mod tests {
             let autofix = SystemPreset::PrAutofix.default_preset();
             let mut app = App::new();
             app.overlay = Some(Overlay::AgentPresetEditor(AgentPresetEditor::from_preset(
-                0, 0, &autofix,
+                0, &autofix,
             )));
             let text = screen(&mut app, 100);
             assert!(
@@ -2367,7 +2376,7 @@ mod tests {
             assert!(!text.contains("You are orion's PR autofixer."), "{text}");
             assert!(text.contains("^R orion's text"), "{text}");
 
-            app.overlay = Some(Overlay::AgentPresetEditor(AgentPresetEditor::new(0)));
+            app.overlay = Some(Overlay::AgentPresetEditor(AgentPresetEditor::blank()));
             let text = screen(&mut app, 100);
             assert!(
                 !text.contains("^R"),
@@ -2398,7 +2407,7 @@ mod tests {
     #[test]
     fn the_preview_fills_each_preset_with_samples() {
         use crate::agent_presets::SystemPreset;
-        let mut mine = AgentPresetEditor::new(0);
+        let mut mine = AgentPresetEditor::blank();
         mine.text = TextInput::multiline_with_text("Be strict.\n\n{task}\n\nRun the tests.");
         assert_eq!(
             previewed(&mine),
@@ -2410,7 +2419,7 @@ mod tests {
         assert_eq!(previewed(&mine), "Plan first.", "no task asked, none shown");
 
         let ticket = SystemPreset::LinearTicket.default_preset();
-        let mut editor = AgentPresetEditor::from_preset(0, 0, &ticket);
+        let mut editor = AgentPresetEditor::from_preset(0, &ticket);
         let orions = previewed(&editor);
         assert!(
             orions.starts_with("Fix these Linear issues together"),
@@ -2436,8 +2445,7 @@ mod tests {
             "{theirs}"
         );
 
-        let autofix =
-            AgentPresetEditor::from_preset(0, 0, &SystemPreset::PrAutofix.default_preset());
+        let autofix = AgentPresetEditor::from_preset(0, &SystemPreset::PrAutofix.default_preset());
         let text = previewed(&autofix);
         assert!(text.starts_with("You are orion's PR autofixer."), "{text}");
         assert!(
@@ -2450,8 +2458,7 @@ mod tests {
             "{text}"
         );
 
-        let review =
-            AgentPresetEditor::from_preset(0, 0, &SystemPreset::WeekReview.default_preset());
+        let review = AgentPresetEditor::from_preset(0, &SystemPreset::WeekReview.default_preset());
         let text = previewed(&review);
         assert!(text.starts_with("[… the period"), "{text}");
         assert!(text.contains(crate::week_review::brief_rules()), "{text}");
@@ -2473,7 +2480,7 @@ mod tests {
             for (width, beside) in [(130, true), (84, false)] {
                 let mut app = App::new();
                 app.overlay = Some(Overlay::AgentPresetEditor(AgentPresetEditor::from_preset(
-                    0, 0, &ticket,
+                    0, &ticket,
                 )));
                 let mut terminal =
                     ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 40)).unwrap();
@@ -2522,7 +2529,7 @@ mod tests {
     }
 
     fn editor() -> AgentPresetEditor {
-        AgentPresetEditor::new(0)
+        AgentPresetEditor::blank()
     }
 
     fn stored(text: &str) -> AgentPreset {
@@ -2556,7 +2563,7 @@ mod tests {
             saved.compose("Fix auth"),
             "Be strict.\n\nFix auth\n\nRun the tests."
         );
-        let reopened = AgentPresetEditor::from_preset(0, 0, &saved);
+        let reopened = AgentPresetEditor::from_preset(0, &saved);
         assert_eq!(reopened.text.as_str(), saved.text, "nothing saved is lost");
         assert_eq!(stored("").text, "");
     }
@@ -2593,7 +2600,7 @@ mod tests {
     /// flattened in the name, nowhere on a choice row.
     #[test]
     fn reject_points_at_the_field_and_its_first_edit_clears() {
-        let mut editor = AgentPresetEditor::new(0);
+        let mut editor = AgentPresetEditor::blank();
         let error = editor.validate(&[]).unwrap_err();
         assert_eq!(
             error,

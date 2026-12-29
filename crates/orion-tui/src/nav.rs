@@ -26,7 +26,7 @@
 //! few places that keep a key of their own for a reason are listed there
 //! with the reason.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::hints::Key;
 
@@ -60,6 +60,12 @@ pub const CLOSE: Key = Key::new(&["esc"], "close");
 /// way back is spelled once.
 pub fn closes(key: &KeyEvent) -> bool {
     CLOSE.matches(key)
+}
+
+/// Whether `key` types: a character with no modifier but shift, which
+/// starts a filter from a list.
+pub fn types(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_)) && (key.modifiers - KeyModifiers::SHIFT).is_empty()
 }
 
 /// `Tab` (true) or `⇧Tab` (false) — however the terminal spelled the
@@ -220,24 +226,7 @@ mod tests {
         // A menu's submenu is the same list a level down, not a panel.
         ("ui.rs", "INTO", "a menu's submenu"),
         ("ui.rs", "BACK", "a menu's submenu"),
-        // One panel under a tab strip: Tab is the big move, the next tab,
-        // and ←/→ the row's value or the strip's own.
-        ("ui.rs", "FOLD", "the settings overlay: one panel, ←/→ fold"),
-        (
-            "ui.rs",
-            "NEXT_TAB",
-            "the settings overlay: one panel, Tab the next tab",
-        ),
-        (
-            "ui.rs",
-            "PREV_TAB",
-            "the settings overlay: one panel, ⇧Tab the tab before",
-        ),
-        (
-            "ui.rs",
-            "CYCLE",
-            "the settings overlay: one panel, ←/→ the row's value",
-        ),
+        ("ui.rs", "FOLD", "the file tree: a folder shut or open"),
         (
             "file_tabs.rs",
             "SWITCH",

@@ -716,7 +716,7 @@ pub(super) fn click_pull_request(
 /// box's own send (`quick_launch::submit`): the settings read off the
 /// card go out on the `CreateAgent` exactly as a spec picked through the
 /// box's `Tab` / `⌘/` would, and the box's pickers still work on it. `p`
-/// opens the box on the Accounts tab defaults and a fresh worktree; the
+/// opens the box on the defaults in Settings and a fresh worktree; the
 /// shifted key opens it on the card. Nothing of the card's conversation
 /// is copied: the new session is a fresh CLI on the same footing.
 ///
@@ -828,7 +828,7 @@ pub(super) fn continue_on(app: &mut App) {
     {
         app.flash = Some(crate::flash::Flash::setup(
             "an account marked \"same account\" is signed in as this session's email — \
-             one limit; sign it in as the other in Settings → Accounts → Claude accounts",
+             one limit; sign it in as the other in Settings → Accounts",
         ));
     }
     app.overlay = Some(Overlay::Menu(ContextMenu {
@@ -10443,7 +10443,7 @@ mod tests {
             assert!(
                 app.flash
                     .as_deref()
-                    .is_some_and(|f| f.contains("Settings → Accounts → Claude accounts")),
+                    .is_some_and(|f| f.contains("Settings → Accounts")),
                 "{:?}",
                 app.flash
             );

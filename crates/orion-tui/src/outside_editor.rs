@@ -274,6 +274,10 @@ static HINT_NAME: std::sync::Mutex<Option<(std::time::Instant, &'static str)>> =
 static ROW_LABEL: std::sync::Mutex<Option<(std::time::Instant, String, String)>> =
     std::sync::Mutex::new(None);
 
+/// [`installed_here`]'s last answer and when it was worked out.
+static INSTALLED: std::sync::Mutex<Option<(std::time::Instant, Vec<&'static str>)>> =
+    std::sync::Mutex::new(None);
+
 /// What a hint calls the configured app: its name, or the one the setting
 /// asked for when that isn't installed (pressing it then says so). Hints
 /// are drawn every frame, so the answer is kept for a few seconds rather
@@ -301,10 +305,11 @@ pub fn hint_name() -> &'static str {
 pub fn forget_hint_name() {
     *HINT_NAME.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *ROW_LABEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// [`value_label`] on this machine, for the **Open files in** row — on
-/// the tab the settings overlay opens on, so drawn every frame — kept
+/// the tab Settings opens on, so drawn every frame — kept
 /// like [`hint_name`]'s answer. A test reads the machine each time, its
 /// `PATH` being its own.
 pub fn row_label(stored: &str) -> String {
@@ -332,6 +337,23 @@ pub fn value_label(stored: &str, places: &Places) -> String {
         (Choice::App(app), Err(_)) => format!("{} — not installed", spec(app).name),
         (Choice::Auto, Err(why)) => why,
     }
+}
+
+/// [`installed_names`] on this machine, for the **Open files in** row's
+/// explanation, kept like [`row_label`]'s answer.
+pub fn installed_here() -> Vec<&'static str> {
+    if cfg!(test) {
+        return installed_names(&Places::here());
+    }
+    let mut kept = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, names)) = kept.as_ref() {
+        if at.elapsed() < KEEP {
+            return names.clone();
+        }
+    }
+    let names = installed_names(&Places::here());
+    *kept = Some((std::time::Instant::now(), names.clone()));
+    names
 }
 
 /// The apps installed under `places`, by name, in `auto`'s order.

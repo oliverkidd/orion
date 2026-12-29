@@ -20,7 +20,7 @@
 //! never inline in an input handler. `handle_mouse` holding an action of
 //! its own is the smell to look for in review.
 
-use super::{attach_now, jump_to_target, open_link, run_menu_action, Landing, SettingsCmd};
+use super::{attach_now, jump_to_target, open_link, run_menu_action, Landing};
 use crate::app::{
     App, ConfirmDialog, DiffFocus, DiffView, Focus, FollowUp, Overlay, PaletteTarget,
     PendingAction, SessionRow,
@@ -276,17 +276,6 @@ pub(super) fn diff_commit_row(view: &mut DiffView, index: usize, on_box: bool) {
 /// COMMIT LIST, the files, the diff — and round again.
 pub(super) fn diff_focus_next(view: &mut DiffView, forward: bool) {
     view.focus = view.next_focus(forward);
-}
-
-/// What Enter means on the SETTINGS OVERLAY's selected row, and so what a
-/// second click on it means: a hotkey row starts a rebind, any other
-/// applies the setting (toggles it, opens its box, cycles it in place).
-pub(super) fn settings_row_cmd(hotkeys: bool, selected: usize) -> SettingsCmd {
-    if hotkeys {
-        SettingsCmd::Nudge
-    } else {
-        SettingsCmd::Apply(selected, 0)
-    }
 }
 
 /// Enter on the WORKTREES PANEL's row — and a double-click on it: a pull

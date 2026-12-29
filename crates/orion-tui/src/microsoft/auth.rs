@@ -94,7 +94,7 @@ pub enum Next {
 }
 
 /// A finished sign-in's word for a code nobody used in time.
-pub const EXPIRED: &str = "the code ran out before it was used · c tries again";
+pub const EXPIRED: &str = "the code ran out before it was used";
 /// …and for a sign-in refused in the browser.
 pub const DECLINED: &str = "sign-in was declined in the browser";
 
@@ -228,7 +228,7 @@ fn explain(err: &OauthError) -> String {
     match code {
         // Not an app id; no such app; no tenant to find it in.
         "700038" | "700016" | "50059" | "90002" => {
-            "Microsoft doesn't know these app IDs · o clears them, then c to add them again".into()
+            "Microsoft doesn't know these app IDs: forget them below, then connect again".into()
         }
         // "Allow public client flows" is off on the app.
         "7000218" => {
@@ -295,7 +295,7 @@ pub fn access_token(ms: &MicrosoftSettings, fresh: bool) -> Result<String, Strin
 /// Forget the sign-in: the Keychain's refresh token and email, and the
 /// access token in memory.
 pub fn forget() {
-    // A test's `o` must not sign the developer's own orion out.
+    // A test's sign-out must not sign the developer's own orion out.
     #[cfg(not(test))]
     {
         orion_core::secrets::delete(SERVICE, REFRESH);
@@ -346,7 +346,7 @@ mod tests {
         let why = parse_device_code(400, body).unwrap_err();
         assert_eq!(
             why,
-            "Microsoft doesn't know these app IDs · o clears them, then c to add them again"
+            "Microsoft doesn't know these app IDs: forget them below, then connect again"
         );
         let body = br#"{"error":"invalid_request","error_description":"AADSTS50059: No tenant-identifying information found in either the request or implied by any provided credentials. Trace ID: 8f0e Correlation ID: 6cca Timestamp: 2026-11-08 17:05:53Z","error_codes":[50059]}"#;
         assert!(parse_device_code(400, body)

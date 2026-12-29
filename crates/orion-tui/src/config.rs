@@ -6,7 +6,7 @@
 //! defaults; a value this build can't read costs only its own key, which is
 //! logged and left as stored.
 //!
-//! The settings overlay is the writer: it patches known keys and leaves
+//! Settings is the writer: it patches known keys and leaves
 //! any other JSON fields (including future daemon keys) untouched, and a
 //! key `config.local.json` holds is written back there, never into the
 //! portable file.
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Values the settings overlay cycles through for `done_sound` (what rings
+/// Values Settings lists for `done_sound` (what rings
 /// when a turn nobody watched reaches FINISHED) and `feedback_sound` (what
 /// rings when one stops at NEEDS FEEDBACK, or dies mid-turn). `off` is
 /// silence, `bell` the terminal BEL
@@ -62,9 +62,6 @@ pub const AUTO_CHOICE: &str = "auto";
 /// to start in the checkout, and **Open app** the port. Dropped as the
 /// file loads, so the next save takes them out of it.
 const DEAD_PROJECT_KEYS: [&str; 2] = ["run_command", "open_command"];
-
-/// The Projects tab with no project to list.
-pub const NO_PROJECTS: &str = "no projects yet — each one you add gets its rows here";
 
 // The static model/effort lists live in the core registry table now
 // ([`orion_core::harness::builtin`]); what the pickers show is built
@@ -108,7 +105,7 @@ pub fn model_row_label(
 }
 
 /// [`model_choices`] against an explicit descriptor, for callers that
-/// already resolved one (the Accounts tab, the launch sites).
+/// already resolved one (Settings, the launch sites).
 pub fn model_choices_in(descriptor: &orion_core::harness::HarnessDescriptor) -> Vec<String> {
     use orion_core::harness::HarnessCatalog;
     let runtime = match descriptor.model.catalog {
@@ -141,7 +138,7 @@ pub fn effort_choices(kind: AgentKind, model: Option<&str>, custom: Option<&str>
 }
 
 /// [`effort_choices`] against an explicit descriptor, for callers that
-/// already resolved one (the Accounts tab, the launch sites).
+/// already resolved one (Settings, the launch sites).
 pub fn effort_choices_in(
     descriptor: &orion_core::harness::HarnessDescriptor,
     model: Option<&str>,
@@ -203,26 +200,17 @@ fn claude_accounts_on(all: &[HarnessDescriptor]) -> Vec<&HarnessDescriptor> {
         .collect()
 }
 
-/// Step `current` through an owned choice list, wrapping around; a value
-/// off the list steps onto it. The owned twin of [`cycle_choice`], for
-/// rows the registry builds at runtime.
+/// Step `current` through `choices`, wrapping around; a value off the list
+/// (matched ignoring case) counts as the first.
 pub(crate) fn cycle_owned(current: &str, choices: &[String], delta: i32) -> String {
-    if choices.is_empty() {
-        return current.to_string();
-    }
-    choices[cycled_index(current, choices, delta)].clone()
-}
-
-/// Where `current` lands in `choices` after `delta` steps, wrapping; a
-/// value off the list (matched ignoring case) counts as the first.
-/// Panics on an empty list.
-fn cycled_index<S: AsRef<str>>(current: &str, choices: &[S], delta: i32) -> usize {
-    let n = choices.len() as i32;
-    let pos = choices
+    let at = choices
         .iter()
-        .position(|c| c.as_ref().eq_ignore_ascii_case(current.trim()))
+        .position(|c| c.eq_ignore_ascii_case(current.trim()))
         .unwrap_or(0) as i32;
-    (pos + delta).rem_euclid(n) as usize
+    match choices.len() as i32 {
+        0 => current.to_string(),
+        n => choices[(at + delta).rem_euclid(n) as usize].clone(),
+    }
 }
 
 /// The effort to launch with, given the harness, its model and the picked
@@ -242,7 +230,7 @@ pub fn fit_effort(
 }
 
 /// [`fit_effort`] against an explicit descriptor, for callers that
-/// already resolved one (the Accounts tab, the launch sites).
+/// already resolved one (Settings, the launch sites).
 pub fn fit_effort_in(
     descriptor: &orion_core::harness::HarnessDescriptor,
     model: Option<&str>,
@@ -318,67 +306,19 @@ fn describe(kind: AgentKind, custom: Option<&str>) -> orion_core::harness::Harne
     Config::load().effective_harness(kind, custom)
 }
 
-/// One setting row in the overlay; rows live inside a [`SettingsTab`].
+/// One setting row in the overlay; rows live on a page of it (`crate::settings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingSpec {
     pub kind: SettingKind,
     pub label: &'static str,
     pub hint: &'static str,
-    /// Section header the row sits under, as `keymap::ActionSpec::group`
-    /// is for the Keys tab. Empty means the tab lists the row bare;
-    /// a tab whose rows all say so stays a flat list.
+    /// The heading the row sits under on its page; empty for none.
     pub group: &'static str,
 }
-
-/// What a tab shows. Ordinary tabs are a list of value settings. The
-/// Projects tab holds these rows once per project, each reading and
-/// writing that project's entry instead of a top-level key
-/// ([`project_at`]); it lists the projects and shows one at a time
-/// (`projects_tab`). The
-/// Keys tab is generated from [`crate::keymap::ACTIONS`] instead, so a
-/// new action shows up there without being declared twice — and the Accounts
-/// tab is generated from the harness registry, so a new CLI shows up
-/// there without being declared twice. The Presets tab is the AGENT
-/// PRESETS themselves, read from their file (`presets_tab`), and the
-/// Automations tab is generated from the automations' registry
-/// (`automations::settings_tab`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabBody {
-    Values(&'static [SettingSpec]),
-    Project(&'static [SettingSpec]),
-    Keys,
-    Accounts,
-    Presets,
-    Automations,
-}
-
-/// The Accounts tab's section listing every CLAUDE ACCOUNT, between the
-/// head and the per-harness sections ([`Config::account_rows`]).
-pub const ACCOUNTS_GROUP: &str = "Claude accounts";
 
 /// What **Continue on** says after an account signed in as the session's
 /// own email ([`Config::continue_targets`]).
 pub const SAME_ACCOUNT: &str = " · same account";
-
-/// The Accounts tab's static head: which account `⌘N` starts on. The
-/// CLAUDE ACCOUNTS section and the per-harness sections below it are
-/// generated from the registry (see [`Config::account_rows`] and
-/// [`Config::agent_rows`]).
-pub const ACCOUNTS_HEAD: &[SettingSpec] = &[SettingSpec {
-    kind: SettingKind::QuickPromptKind,
-    label: "New agents on",
-    hint: "The account {quick_prompt} starts a new agent on, at that account's model and effort — or another harness",
-    group: "",
-}];
-
-/// One tab of the settings overlay. Selection indices are per-tab: within
-/// a `Values` tab they index its settings, within `Keys` they index
-/// `keymap::ACTIONS`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingsTab {
-    pub title: &'static str,
-    pub body: TabBody,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingKind {
@@ -407,7 +347,7 @@ pub enum SettingKind {
     /// found, if anywhere, and what the last test said
     /// (`linear::key_status`); Enter asks Linear whose key it is.
     LinearKey,
-    /// A CONNECTIONS TAB section's status row: whether that connection is
+    /// A connection's status row: whether that connection is
     /// set up. Nothing in the file behind it.
     Connection(Connection),
     /// MICROSOFT 365 › **Next meeting in the footer** (`microsoft.footer_meeting`).
@@ -426,9 +366,9 @@ pub enum SettingKind {
     /// A project's **What it is** (`projects.<repo>.about`): the one line
     /// routing reads ([`crate::projects::about`]).
     About,
-    /// A row of the CONNECTIONS TAB's AWAY AND PHONE (`away`).
+    /// A row of Settings' AWAY AND PHONE (`away`).
     Away(AwayField),
-    /// A row of the CONNECTIONS TAB's SLACK (`slack`).
+    /// A row of Settings' SLACK (`slack`).
     Slack(SlackField),
     /// GITHUB AND LINEAR › **Code reviews asked of you** (`inbox.code_reviews`):
     /// NEEDS YOU lists them.
@@ -460,14 +400,23 @@ pub enum SlackField {
     Banner,
 }
 
-/// The idle times **Away after no keys or mouse** steps through, in
+/// The idle times **Away after no keys or mouse** offers, in
 /// minutes; 0 is never.
 pub const AWAY_IDLE_MINUTES: &[u32] = &[0, 5, 10, 15, 30, 60];
 
-/// The spans **Stop idle stacks after** steps through (`stacks.idle_stop`).
+/// The spans **Stop idle stacks after** offers (`stacks.idle_stop`).
 const IDLE_STOP_CHOICES: &[&str] = &["off", "30m", "1h", "2h", "4h", "8h"];
 
-/// Every choice of what goes to the phone, in the order ←/→ steps them.
+/// An idle time as its row and list read it.
+fn idle_label(minutes: u32) -> String {
+    match minutes {
+        0 => "never".into(),
+        60 => "1 hour".into(),
+        m => format!("{m} minutes"),
+    }
+}
+
+/// Every choice of what goes to the phone, in the order they are listed.
 const PHONE_CHOICES: &[&[PhoneKind]] = &[
     &[PhoneKind::Question, PhoneKind::Plan, PhoneKind::Crash],
     &[
@@ -483,20 +432,27 @@ const PHONE_CHOICES: &[&[PhoneKind]] = &[
     &[],
 ];
 
-/// One section of the CONNECTIONS TAB with a status row, top to bottom.
+/// One section of Settings with a status row, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connection {
     Slack,
     Microsoft,
 }
 
+/// **On worktree delete**'s policies as their row and list read them.
+fn containers_label(policy: WorktreeContainers) -> &'static str {
+    match policy {
+        WorktreeContainers::Off => "leave them",
+        WorktreeContainers::Stop => "stop them",
+        WorktreeContainers::Remove => "remove them",
+        WorktreeContainers::RemoveVolumes => "remove them with their volumes",
+    }
+}
+
 /// What a connection that is not set up says.
 pub const NOT_CONNECTED: &str = "not connected";
 
-/// One harness field row in the Accounts tab. The tab renders one section
-/// per registry entry — built-ins, Claude accounts and `harnesses` map ids
-/// alike — with an Enabled row, a Model row, and an Effort row while the
-/// harness offers effort.
+/// One row every harness has on its page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessField {
     Enabled,
@@ -508,7 +464,7 @@ pub enum HarnessField {
 const SIGNED_IN: &str = "signed in";
 const SIGNED_OUT: &str = "not signed in";
 
-/// One row of the Accounts tab's CLAUDE ACCOUNTS section.
+/// One Claude account of the list, or the way to add one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountRow {
     /// A Claude account, by registry id: built-in Claude (the default
@@ -529,10 +485,8 @@ impl HarnessField {
 }
 
 impl SettingKind {
-    /// A row whose value is typed, not toggled or cycled: Enter on it opens
-    /// a one-line prompt pre-filled with the current value, and ←/→ have
-    /// nothing to step through. [`Config::cycle`] leaves such a row alone;
-    /// [`Config::set_project_text`] is what writes it.
+    /// A row whose value is typed: [`Config::set_text`] writes it, or
+    /// [`Config::set_project_text`] for a project's.
     pub fn is_text(self) -> bool {
         matches!(
             self,
@@ -543,19 +497,31 @@ impl SettingKind {
         )
     }
 
-    /// A row that says how things stand rather than holding a setting:
-    /// nothing in the file behind it, nothing to cycle. Its value is the
-    /// app's to tell (`linear::key_status`), and Enter is its one verb.
-    pub fn is_status(self) -> bool {
-        matches!(self, SettingKind::LinearKey | SettingKind::Connection(_))
+    /// A row that is on or off ([`Config::toggle`],
+    /// [`Config::toggle_project`]). What is neither this, typed nor a
+    /// status is picked from a list ([`Config::choices`]).
+    pub fn is_toggle(self) -> bool {
+        use SettingKind::*;
+        matches!(
+            self,
+            FollowNewSession
+                | Animations
+                | Spotify
+                | Dictation
+                | TakeawaysLink
+                | Knowledge
+                | MicrosoftFooterMeeting
+                | MicrosoftTakeaways
+                | MicrosoftEveryMeeting
+                | Away(AwayField::ScreenLock)
+                | Slack(SlackField::Dms | SlackField::Mentions | SlackField::Threads)
+                | CodeReviews
+                | LinearMentions
+        )
     }
 
-    /// A row on the PROJECTS TAB: its value is that project's, kept in
-    /// its `projects` entry rather than at the top level of the file. A
-    /// typed one ([`SettingKind::is_text`]) is written by
-    /// [`Config::set_project_text`], a cycled one by
-    /// [`Config::cycle_project`], and [`ProjectSettings::value_label`]
-    /// reads both; the status row is the app's to tell.
+    /// A row on a project's page: its value is that project's, kept in its
+    /// `projects` entry rather than at the top level of the file.
     pub fn is_project(self) -> bool {
         matches!(
             self,
@@ -581,56 +547,15 @@ pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// The tab strip, left to right: what orion does, the accounts it runs
-/// agents on, each project's own settings, the presets, the automations,
-/// what orion connects to, and the keys —
-/// last because it is the biggest and the least casual.
-pub const SETTINGS_TABS: &[SettingsTab] = &[
-    SettingsTab {
-        title: "General",
-        body: TabBody::Values(GENERAL_SETTINGS),
-    },
-    // Generated from the harness registry: the head first, then the
-    // CLAUDE ACCOUNTS, then one section per entry holding its model /
-    // effort defaults, in registry order. A new CLI in the `harnesses`
-    // map grows its own section with no code change.
-    SettingsTab {
-        title: "Accounts",
-        body: TabBody::Accounts,
-    },
-    // Settings that belong to one project rather than to orion. The tab
-    // lists the projects and shows these rows for the one under the
-    // cursor; a row edits that project's entry in `projects`.
-    SettingsTab {
-        title: "Projects",
-        body: TabBody::Project(PROJECT_SETTINGS),
-    },
-    // orion's own presets, then the user's: the presets screen.
-    SettingsTab {
-        title: "Presets",
-        body: TabBody::Presets,
-    },
-    // What orion starts on its own — the software factory: the caps, then
-    // each automation's section.
-    SettingsTab {
-        title: "Factory",
-        body: TabBody::Automations,
-    },
-    // What orion reaches outside itself through: away and the phone,
-    // Slack, Microsoft 365, GitHub and Linear.
-    SettingsTab {
-        title: "Connections",
-        body: TabBody::Values(CONNECTIONS_SETTINGS),
-    },
-    SettingsTab {
-        title: "Keys",
-        body: TabBody::Keys,
-    },
-];
-
-/// The GENERAL TAB's rows, under their groups: how a launch goes, what
+/// The General page's rows, under their headings: how a launch goes, what
 /// rings, and how orion looks.
 pub const GENERAL_SETTINGS: &[SettingSpec] = &[
+    SettingSpec {
+        kind: SettingKind::QuickPromptKind,
+        label: "New agents on",
+        hint: "What {quick_prompt} starts a new agent on, at that account's model and effort",
+        group: "Launching",
+    },
     SettingSpec {
         kind: SettingKind::FollowNewSession,
         label: "Follow new session",
@@ -652,13 +577,13 @@ pub const GENERAL_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::DoneSound,
         label: "Turn finished",
-        hint: "Ding, and notify an unfocused window, when a turn you haven't seen finishes (←/→ plays each; off silences both)",
+        hint: "Ding, and notify an unfocused window, when a turn you haven't seen finishes. Moving through the list plays each; off silences both",
         group: "Sounds",
     },
     SettingSpec {
         kind: SettingKind::FeedbackSound,
         label: "Needs you",
-        hint: "Ring, and notify an unfocused window, when a turn stops to ask you or crashes (←/→ plays each; off silences both)",
+        hint: "Ring, and notify an unfocused window, when a turn stops to ask you or crashes. Moving through the list plays each; off silences both",
         group: "Sounds",
     },
     SettingSpec {
@@ -688,12 +613,12 @@ pub const GENERAL_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::DictationMic,
         label: "Microphone",
-        hint: "What dictation hears: auto is the Mac's input unless that is Bluetooth headphones, then the built-in mic; built-in always that; system whatever macOS picked; ←/→ also steps through every mic connected now",
+        hint: "What dictation hears: auto is the Mac's input unless that is Bluetooth headphones, then the built-in mic; built-in always that; system whatever macOS picked; or one of the mics connected now",
         group: "Dictation",
     },
 ];
 
-/// The PROJECTS TAB's rows, the same for each project: what it is, where
+/// A project page's rows, the same for each project: what it is, where
 /// its worktrees start, what deleting one does, its Linear key, and what
 /// orion learns from it.
 pub const PROJECT_SETTINGS: &[SettingSpec] = &[
@@ -706,7 +631,7 @@ pub const PROJECT_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::BaseBranch,
         label: "Base branch",
-        hint: "Branch this project's new worktrees start from. auto is dev where origin has one, else origin's default branch; Enter types another (empty = auto)",
+        hint: "Branch this project's new worktrees start from. auto is dev where origin has one, else origin's default branch (empty = auto)",
         group: "",
     },
     SettingSpec {
@@ -739,288 +664,159 @@ pub const PROJECT_SETTINGS: &[SettingSpec] = &[
 pub const KNOWLEDGE_HINT: &str = "Whether Opus reads each pull request merged here for the rules you set, and orion proposes them in a knowledge pull request and checks them daily. Off unless switched on, or the repo already has .orion/decisions/harvested/";
 
 /// **What it is**'s explanation.
-pub const ABOUT_HINT: &str = "Orion writes \"What it is\" when you add a project, from its README and recent PRs. Edit it if takeaways land in the wrong place. Enter edits it; ^R writes it again";
+pub const ABOUT_HINT: &str = "Orion writes \"What it is\" when you add a project, from its README and recent PRs. Edit it if takeaways land in the wrong place";
 
 /// What every AWAY AND PHONE row explains (design 5.2).
 const AWAY_EXPLAINED: &str = "The screen locking counts as away. An agent that starts waiting then goes to your phone straight away.";
 
-/// The CONNECTIONS TAB's rows, a section each: its own rows, or a status
-/// row until they arrive.
-pub const CONNECTIONS_SETTINGS: &[SettingSpec] = &[
+/// The Away and phone page's rows.
+pub const AWAY_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::Away(AwayField::ScreenLock),
         label: "Away when the screen locks",
         hint: AWAY_EXPLAINED,
-        group: "AWAY AND PHONE · Slack DM from Orion",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Away(AwayField::Idle),
         label: "Away after no keys or mouse",
         hint: AWAY_EXPLAINED,
-        group: "AWAY AND PHONE · Slack DM from Orion",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Away(AwayField::ByHand),
         label: "Away by hand",
         hint: "{away_toggle} anywhere says you are away until your next key; Enter here does too. Being in a meeting is never away",
-        group: "AWAY AND PHONE · Slack DM from Orion",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Away(AwayField::Phone),
         label: "Send to your phone while away",
         hint: AWAY_EXPLAINED,
-        group: "AWAY AND PHONE · Slack DM from Orion",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Away(AwayField::Quiet),
         label: "Quiet hours",
-        hint: "Nothing goes to your phone between these times; Enter types them, like 22:00 to 07:00 (empty = off)",
-        group: "AWAY AND PHONE · Slack DM from Orion",
+        hint: "Nothing goes to your phone between these times, like 22:00 to 07:00 (empty = off)",
+        group: "",
     },
+];
+
+/// The Slack page's rows, its status row first.
+pub const SLACK_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::Connection(Connection::Slack),
         label: "Workspace",
-        hint: "c pastes the Orion app's three tokens (docs/2026-11-07-needs-you/slack-manifest.json makes the app); o forgets them",
-        group: "SLACK",
+        hint: "Enter asks for the Orion app's three tokens (docs/2026-11-07-needs-you/slack-manifest.json makes the app)",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Dms),
         label: "Direct messages",
         hint: "Slack messages waiting for you show in Needs you",
-        group: "SLACK",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Mentions),
         label: "Mentions of you",
         hint: "Slack messages waiting for you show in Needs you",
-        group: "SLACK",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Threads),
         label: "Threads you're in",
         hint: "Slack messages waiting for you show in Needs you",
-        group: "SLACK",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Channels),
         label: "Channels, every message",
-        hint: "Channels whose every message shows in Needs you; Enter types them, like #eng, #deploys (empty = none)",
-        group: "SLACK",
+        hint: "Channels whose every message shows in Needs you, like #eng, #deploys (empty = none)",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Keywords),
         label: "Keywords",
-        hint: "Words that put a message in Needs you wherever it is; Enter types them, comma-separated (empty = none)",
-        group: "SLACK",
+        hint: "Words that put a message in Needs you wherever it is, separated by commas (empty = none)",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::Slack(SlackField::Banner),
         label: "Banner and sound",
         hint: "Which Slack messages ring and show a banner as they arrive",
-        group: "SLACK",
+        group: "",
     },
+];
+
+/// The Microsoft 365 page's rows, its status row first.
+pub const MICROSOFT_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::Connection(Connection::Microsoft),
-        label: "Status",
-        hint: "c signs in to Microsoft 365 in the browser, first asking for your organisation's client and tenant IDs; o signs out, and o again clears the IDs",
-        group: "MICROSOFT 365",
+        label: "Account",
+        hint: "Enter signs in to Microsoft 365 in the browser, first asking for your organisation's client and tenant IDs",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::MicrosoftFooterMeeting,
         label: "Next meeting in the footer",
         hint: "Show your next meeting in the footer from an hour before it starts",
-        group: "MICROSOFT 365",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::MicrosoftTakeaways,
         label: "Takeaways from Teams transcripts",
         hint: "When a Teams meeting's transcript lands, pull out the takeaways for you to place in your todos",
-        group: "MICROSOFT 365",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::MicrosoftEveryMeeting,
         label: "Read every Teams meeting",
         hint: "Off: takeaways read only the meetings you pick on the {palette} board's calendar (space) and the series you always read (a). On: every Teams meeting that ends",
-        group: "MICROSOFT 365",
+        group: "",
     },
+];
+
+/// The GitHub and Linear page's rows.
+pub const GITHUB_LINEAR_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         kind: SettingKind::CodeReviews,
         label: "Code reviews asked of you",
         hint: "Pull requests that ask you to review them show in Needs you: your projects' own, and every other repo's through gh",
-        group: "GITHUB AND LINEAR · through gh and project keys",
+        group: "",
     },
     SettingSpec {
         kind: SettingKind::LinearMentions,
         label: "Linear tickets and mentions",
         hint: "Your live Linear tickets (triage, todo, in progress) and unread notifications about them show in Needs you, asked with each project's LINEAR_API_KEY. Marking one done there marks its notifications read in Linear",
-        group: "GITHUB AND LINEAR · through gh and project keys",
+        group: "",
     },
 ];
 
-/// Index of the Keys tab, which the overlay special-cases.
-pub fn keys_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| t.body == TabBody::Keys)
-        .expect("SETTINGS_TABS declares a Keys tab")
+/// Every declared setting, page by page.
+pub fn all_settings() -> impl Iterator<Item = &'static SettingSpec> {
+    [
+        GENERAL_SETTINGS,
+        PROJECT_SETTINGS,
+        AWAY_SETTINGS,
+        SLACK_SETTINGS,
+        MICROSOFT_SETTINGS,
+        GITHUB_LINEAR_SETTINGS,
+    ]
+    .into_iter()
+    .flatten()
 }
 
-/// Index of the Presets tab, the AGENT PRESETS screen.
-pub fn presets_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| t.body == TabBody::Presets)
-        .expect("SETTINGS_TABS declares a Presets tab")
-}
-
-/// Index of the Factory tab (`automations::settings_tab`).
-pub fn automations_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| t.body == TabBody::Automations)
-        .expect("SETTINGS_TABS declares an Automations tab")
-}
-
-/// Index of the Accounts tab, generated from the harness registry.
-pub fn accounts_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| t.body == TabBody::Accounts)
-        .expect("SETTINGS_TABS declares an Accounts tab")
-}
-
-/// The Connections tab: away and the phone, Slack, Microsoft 365, GitHub
-/// and Linear.
-pub fn connections_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| t.title == "Connections")
-        .expect("SETTINGS_TABS declares a Connections tab")
-}
-
-pub fn tab_count() -> usize {
-    SETTINGS_TABS.len()
-}
-
-/// The static value settings of a tab: the declared list, or the Accounts
-/// head (its per-harness sections are generated — see
-/// [`Config::agent_rows`]). Empty for the Keys tab.
-pub fn tab_settings(tab: usize) -> &'static [SettingSpec] {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Values(settings) | TabBody::Project(settings)) => settings,
-        Some(TabBody::Accounts) => ACCOUNTS_HEAD,
-        _ => &[],
-    }
-}
-
-/// How many selectable rows a tab holds, with `projects` in the tree —
-/// the Projects tab has its rows once for each. The Accounts tab reads the
-/// registry, so a new CLI grows it without a code change.
-pub fn tab_len(tab: usize, projects: usize) -> usize {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Values(settings)) => settings.len(),
-        Some(TabBody::Project(settings)) => settings.len() * projects,
-        Some(TabBody::Keys) => crate::keymap::ACTIONS.len(),
-        Some(TabBody::Accounts) => {
-            let cfg = Config::load();
-            ACCOUNTS_HEAD.len() + cfg.account_rows().len() + cfg.agent_rows().len()
-        }
-        Some(TabBody::Presets) => crate::presets_tab::Screen::load().rows.len(),
-        Some(TabBody::Automations) => crate::automations::settings_tab::len(),
-        None => 0,
-    }
-}
-
-/// The static value setting at a tab-local index, if the tab declares one
-/// there: the full list on ordinary tabs, the head on the Accounts tab
-/// (its harness rows resolve through [`Config::agent_row`]), never on
-/// Keys. On the Projects tab, the same row in every project's block
-/// ([`project_at`] says whose).
-pub fn setting_at(tab: usize, index: usize) -> Option<&'static SettingSpec> {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Project(settings)) => settings.get(index % settings.len()),
-        _ => tab_settings(tab).get(index),
-    }
-}
-
-/// Which project a Projects tab row is: its index in the tree's project
-/// list, each project's rows following the one before's. None on every
-/// other tab.
-pub fn project_at(tab: usize, index: usize) -> Option<usize> {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Project(settings)) => Some(index / settings.len()),
-        _ => None,
-    }
-}
-
-/// The Projects tab's index of a project's row: what [`project_at`] and
-/// [`setting_at`] read back.
-pub fn project_row(project: usize, setting: usize) -> usize {
-    project * PROJECT_SETTINGS.len() + setting
-}
-
-/// Where an Accounts tab harness row lives, as `(tab, row)`. Reads the
-/// registry, like the tab itself.
-pub fn locate_agent(id: &str, field: HarnessField) -> Option<(usize, usize)> {
-    let tab = accounts_tab();
-    let cfg = Config::load();
-    cfg.agent_rows()
-        .iter()
-        .position(|(row_id, row_field)| row_id == id && *row_field == field)
-        .map(|i| (tab, cfg.agent_rows_from() + i))
-}
-
-/// Where the Accounts tab's CLAUDE ACCOUNTS section starts, as `(tab, row)`:
-/// its first row, the default account's, right under the head.
-pub fn locate_accounts() -> (usize, usize) {
-    (accounts_tab(), ACCOUNTS_HEAD.len())
-}
-
-/// The row declared for `kind`, wherever it sits — for anything that
-/// wants its label or hint by name (the typed-row prompt's title).
+/// The row declared for `kind`, whichever page it is on.
 pub fn spec_for(kind: SettingKind) -> Option<&'static SettingSpec> {
-    all_settings()
-        .map(|(_, _, spec)| spec)
-        .find(|spec| spec.kind == kind)
-}
-
-/// Every static value setting, tab by tab, for coverage checks. The
-/// Accounts tab contributes its head; its harness rows are covered through
-/// [`Config::agent_rows`].
-pub fn all_settings() -> impl Iterator<Item = (usize, usize, &'static SettingSpec)> {
-    SETTINGS_TABS.iter().enumerate().flat_map(|(t, tab)| {
-        tab_settings(t).iter().enumerate().map(move |(i, s)| {
-            let _ = tab;
-            (t, i, s)
-        })
-    })
-}
-
-/// The one-line hint under the selected row, whatever kind of row it is.
-/// The Accounts tab reads the registry for its harness rows.
-pub fn hint_at(tab: usize, index: usize) -> String {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Values(_) | TabBody::Project(_)) => {
-            setting_at(tab, index).map(setting_hint).unwrap_or_default()
-        }
-        Some(TabBody::Keys) => crate::keymap::spec_at(index)
-            .map(|s| s.hint)
-            .unwrap_or("")
-            .to_string(),
-        Some(TabBody::Accounts) => Config::load().agent_hint_by_index(index),
-        Some(TabBody::Presets) => crate::presets_tab::Screen::load().explain(index),
-        Some(TabBody::Automations) => crate::automations::settings_tab::explain(index),
-        None => String::new(),
-    }
+    all_settings().find(|spec| spec.kind == kind)
 }
 
 /// A value row's hint — led, on the row that picks an app, by what is
 /// installed on this machine.
-fn setting_hint(spec: &SettingSpec) -> String {
+pub fn setting_hint(spec: &SettingSpec) -> String {
     let installed = match spec.kind {
-        SettingKind::OutsideEditor => {
-            crate::outside_editor::installed_names(&crate::outside_editor::Places::here())
-        }
+        SettingKind::OutsideEditor => crate::outside_editor::installed_here(),
         _ => return spec.hint.to_string(),
     };
     let list = match installed.as_slice() {
@@ -1030,110 +826,12 @@ fn setting_hint(spec: &SettingSpec) -> String {
     format!("Installed: {list}. {}", spec.hint)
 }
 
-/// One terminal row of the settings overlay body, in display order.
-/// Shared by the renderer and mouse hit-testing so they can't drift.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingsRow {
-    Blank,
-    Header(String),
-    /// Label + value line for the value setting at this tab-local index.
-    Setting(usize),
-    /// Label + chord list for `keymap::ACTIONS[index]`.
-    Hotkey(usize),
-    /// A line of warning under the rows it is about — the Accounts tab's
-    /// same-account note under its CLAUDE ACCOUNTS. Not selectable.
-    Note(String),
-}
-
-impl SettingsRow {
-    /// The tab-local selection index this row stands for, if it's one the
-    /// cursor can land on.
-    pub fn index(&self) -> Option<usize> {
-        match self {
-            SettingsRow::Setting(i) | SettingsRow::Hotkey(i) => Some(*i),
-            _ => None,
-        }
-    }
-}
-
-/// A tab's rows top to bottom, with `projects` in the tree. The Projects
-/// tab's are every project's in turn, its cursor's index space; what it
-/// shows of them is its own to lay out (`projects_tab`).
-pub fn settings_rows(tab: usize, projects: usize) -> Vec<SettingsRow> {
-    match SETTINGS_TABS.get(tab).map(|t| t.body) {
-        Some(TabBody::Values(settings)) => grouped(
-            settings.iter().map(|s| s.group.to_string()),
-            SettingsRow::Setting,
-        ),
-        Some(TabBody::Project(settings)) => {
-            if projects == 0 {
-                return vec![SettingsRow::Note(NO_PROJECTS.into())];
-            }
-            (0..projects * settings.len())
-                .map(SettingsRow::Setting)
-                .collect()
-        }
-        Some(TabBody::Keys) => grouped(
-            crate::keymap::ACTIONS.iter().map(|s| s.group.to_string()),
-            SettingsRow::Hotkey,
-        ),
-        Some(TabBody::Accounts) => {
-            let cfg = Config::load();
-            let head = ACCOUNTS_HEAD.iter().map(|s| s.group.to_string());
-            let accounts = cfg.account_rows();
-            let section = accounts.iter().map(|_| ACCOUNTS_GROUP.to_string());
-            let rows = cfg.agent_rows();
-            let groups = rows.iter().map(|(id, _)| cfg.section_title(id));
-            let mut out = grouped(head.chain(section).chain(groups), SettingsRow::Setting);
-            // The same-account warning, under the accounts it is about:
-            // after **Add account**.
-            let add = accounts
-                .iter()
-                .position(|row| *row == AccountRow::Add)
-                .unwrap_or(accounts.len() - 1);
-            let last = SettingsRow::Setting(ACCOUNTS_HEAD.len() + add);
-            if let Some(at) = out.iter().position(|row| *row == last) {
-                let notes = cfg.account_notes().into_iter().map(SettingsRow::Note);
-                out.splice(at + 1..at + 1, notes);
-            }
-            out
-        }
-        Some(TabBody::Presets) => crate::presets_tab::Screen::load().settings_rows(),
-        Some(TabBody::Automations) => crate::automations::settings_tab::settings_rows(),
-        None => Vec::new(),
-    }
-}
-
-/// Lays a table that is already in group order out under its section
-/// headers: a header whenever the group name changes, a blank line
-/// before every header but the first, and no header at all for a row
-/// whose group is empty — so a tab with no groups is the bare list it
-/// always was.
-fn grouped(
-    groups: impl Iterator<Item = String>,
-    row: fn(usize) -> SettingsRow,
-) -> Vec<SettingsRow> {
-    let mut rows = Vec::new();
-    let mut current: Option<String> = None;
-    for (i, group) in groups.enumerate() {
-        if !group.is_empty() && current.as_deref() != Some(&group) {
-            if !rows.is_empty() {
-                rows.push(SettingsRow::Blank);
-            }
-            rows.push(SettingsRow::Header(group.clone()));
-            current = Some(group);
-        }
-        rows.push(row(i));
-    }
-    rows
-}
-
 /// One `account_tags` entry: what an account's ACCOUNT CHIP shows and
 /// the tint it is filled with, in place of what orion would pick.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AccountTagOverride {
-    /// The chip's letter or glyph, one character (Settings → Accounts `g`).
+    /// The chip's letter or glyph, one character (**Letter** in Settings).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// The two letters the tag showed before it was a chip: the chip
@@ -1141,7 +839,7 @@ pub struct AccountTagOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     /// An index into the tag tints ([`crate::theme::ACCOUNT_TINTS`])
-    /// (Settings → Accounts `c`).
+    /// (**Colour** in Settings).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tint: Option<usize>,
 }
@@ -1278,7 +976,7 @@ pub struct Config {
     pub review_effort: Option<String>,
     /// PROJECT SETTINGS: one [`ProjectSettings`] per project set up
     /// differently from the rest, keyed by the project's repo path as the
-    /// DAEMON stores it — what the Settings → Projects tab edits for the
+    /// DAEMON stores it — what Settings → Projects edits for the
     /// selected project. A project with no entry reads as the defaults
     /// ([`ProjectSettings::default`]), and an entry that says nothing they
     /// don't is dropped on save ([`Config::set_project`]), so
@@ -1294,7 +992,7 @@ pub struct Config {
     /// save after drops them.
     #[serde(skip_serializing)]
     pub claude_model: Option<String>,
-    /// The Claude model rows the pickers, the AGENTS TAB and the PRESET
+    /// The Claude model rows the pickers, Settings and the PRESET
     /// EDITOR offer, verbatim, in place of the built-in aliases — for an
     /// organization allowlist or a provider (Bedrock, Vertex, a gateway)
     /// whose ids the aliases don't reach: `["claude-sonnet-5",
@@ -1326,7 +1024,7 @@ pub struct Config {
     /// Per-harness deltas over the compiled-in registry (`harnesses` in
     /// config.json): disable a built-in, repoint a program, rename a
     /// flag, or define a whole new CLI. Merged by
-    /// [`Config::harness_registry`]; the Accounts tab, the `n` picker, the
+    /// [`Config::harness_registry`]; Settings, the `n` picker, the
     /// `e` presets, spawn and hooks all read the merged rows. A hand edit
     /// that breaks one entry refuses its launches with the reason, never
     /// the whole file (see `orion_core::settings`). Written even when
@@ -1340,11 +1038,11 @@ pub struct Config {
     /// Claude Code config dir under a stable id, `{"id": "claude-2",
     /// "config_dir": "~/.claude-2"}`, launched as Claude's own row with
     /// `CLAUDE_CONFIG_DIR` pointing there ([`Config::harness_registry`]).
-    /// The Accounts tab's **Claude accounts** section and first-run
-    /// onboarding add and remove them; empty by default.
+    /// Settings and first-run onboarding add and remove them; empty by
+    /// default.
     pub claude_accounts: Vec<orion_core::claude_account::ClaudeAccount>,
-    /// The ACCOUNT CHIP a Claude account's rows wear, set in Settings →
-    /// Accounts (`c`, `g`) or by hand: by account id (`claude` for the
+    /// The ACCOUNT CHIP a Claude account's rows wear, set on its page
+    /// in Settings or by hand: by account id (`claude` for the
     /// default one), `{"icon": "★", "tint": 2}`, either half alone. An
     /// account with no entry gets a letter from its name or email and the
     /// next tint in line ([`crate::claude_accounts::account_tag`]).
@@ -1377,14 +1075,14 @@ pub struct Config {
     /// Settings → General › Launching › **Stop idle stacks after**: what
     /// the DAEMON does about dev stacks left up (`orion_core::stack`).
     pub stacks: orion_core::stack::StackSettings,
-    /// Settings → Connections › AWAY AND PHONE.
+    /// Settings → Connections → Away and phone.
     pub away: AwaySettings,
-    /// Settings → Connections › SLACK: what counts as a message for you.
+    /// Settings → Connections → Slack: what counts as a message for you.
     pub slack: SlackSettings,
-    /// Settings → Connections › MICROSOFT 365: the Entra app orion signs
+    /// Settings → Connections → Microsoft 365: the Entra app orion signs
     /// in through, and what it reads.
     pub microsoft: MicrosoftSettings,
-    /// Settings → Connections › GITHUB AND LINEAR: what Needs you lists.
+    /// Settings → Connections → GitHub and Linear: what Needs you lists.
     pub inbox: InboxSettings,
     /// AUTOMATIONS (`⌘J`): the running cap, and each automation's own
     /// settings (`crate::automations::config`).
@@ -1404,8 +1102,8 @@ pub struct Config {
     pub skipped: BTreeSet<String>,
 }
 
-/// One project's own settings — the PROJECTS TAB's rows — kept under the
-/// project's repo path in [`Config::projects`]. Read through
+/// One project's own settings — the rows of its page in Settings — kept
+/// under the project's repo path in [`Config::projects`]. Read through
 /// [`Config::project`], which supplies the defaults for a project with no
 /// entry; written through [`Config::set_project`].
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -1484,27 +1182,18 @@ impl ProjectSettings {
             .unwrap_or_else(|| crate::knowledge::harvested_here(repo_path))
     }
 
-    /// Whether a PROJECTS TAB row still holds what a project with no entry
-    /// has; `implied` is what **Learn from merged PRs** is unset.
-    pub fn is_default(&self, kind: SettingKind, implied: bool) -> bool {
-        let fresh = Self {
-            knowledge: Some(implied),
-            ..Self::default()
-        };
-        let own = Self {
-            knowledge: Some(self.knowledge.unwrap_or(implied)),
-            ..self.clone()
-        };
-        own.value_label(kind) == fresh.value_label(kind)
+    /// Whether a project's row holds what a project with no entry has.
+    pub fn is_default(&self, kind: SettingKind) -> bool {
+        self.value_label(kind) == Self::default().value_label(kind)
     }
 
-    /// The overlay's label for a PROJECTS TAB row
+    /// The overlay's label for a project's row
     /// ([`SettingKind::is_project`]); empty for a row that is not one, and
     /// for the status row, which is the app's to tell.
     pub fn value_label(&self, kind: SettingKind) -> String {
         match kind {
             SettingKind::BaseBranch => blank_as(&self.base_branch, AUTO_CHOICE),
-            SettingKind::WorktreeContainers => self.containers().as_str().into(),
+            SettingKind::WorktreeContainers => containers_label(self.containers()).into(),
             SettingKind::TakeawaysLink => on_off(self.takeaways).into(),
             SettingKind::Knowledge => on_off(self.knowledge.unwrap_or(false)).into(),
             SettingKind::About => blank_as(&self.about, crate::projects::NOT_WRITTEN),
@@ -1518,7 +1207,7 @@ impl ProjectSettings {
         WorktreeContainers::parse(&self.worktree_containers)
     }
 
-    /// The stored text of a typed PROJECTS TAB row as its prompt pre-fills
+    /// The stored text of a typed project's row as its prompt pre-fills
     /// it — `""` for an unset row, never the `not set` the overlay shows
     /// in its place. Empty for a row that is not typed.
     pub fn text_value(&self, kind: SettingKind) -> String {
@@ -1529,7 +1218,7 @@ impl ProjectSettings {
         }
     }
 
-    /// Write a typed value into a typed PROJECTS TAB row, trimmed. Empty
+    /// Write a typed value into a typed project's row, trimmed. Empty
     /// puts the row back on its default. False for a row that is not a
     /// typed project row — nothing changes.
     pub fn set_text(&mut self, kind: SettingKind, value: &str) -> bool {
@@ -1542,24 +1231,14 @@ impl ProjectSettings {
         true
     }
 
-    /// Step a cycled PROJECTS TAB row; false for any other row. `off` is
-    /// stored as nothing, so a project back on the defaults leaves no
-    /// entry.
-    pub fn cycle(&mut self, kind: SettingKind, delta: i32) -> bool {
-        if kind == SettingKind::TakeawaysLink {
-            self.takeaways = !self.takeaways;
-            return true;
-        }
-        if kind != SettingKind::WorktreeContainers {
-            return false;
-        }
-        let step = if delta == 0 { 1 } else { delta };
-        let next = cycle_choice(self.containers().as_str(), WORKTREE_CONTAINERS, step);
-        self.worktree_containers = match WorktreeContainers::parse(next) {
+    /// Set **On worktree delete** to `word`; one this build doesn't know is
+    /// `off`, which is stored as nothing, so a project back on the defaults
+    /// leaves no entry.
+    pub fn set_containers(&mut self, word: &str) {
+        self.worktree_containers = match WorktreeContainers::parse(word) {
             WorktreeContainers::Off => String::new(),
-            _ => next.to_string(),
+            policy => policy.as_str().to_string(),
         };
-        true
     }
 
     /// Keep `method` as the one this project merges by. Squash, where a
@@ -1661,11 +1340,6 @@ impl BannerWhen {
             BannerWhen::Never => "never",
         }
     }
-}
-
-/// `at` stepped by `step` (±1) round a list of `len`.
-fn step_index(at: usize, len: usize, step: i32) -> usize {
-    (at as i64 + i64::from(step)).rem_euclid(len as i64) as usize
 }
 
 /// `slack` in the config file: which messages are for you.
@@ -1986,7 +1660,7 @@ impl Config {
     /// The effective registry this config reads, every Claude account
     /// named after who it is signed in as — `a@b.co (Work)`
     /// ([`crate::claude_accounts::label`]) — which is the name every
-    /// picker, the Accounts tab, onboarding, presets and **Continue on**
+    /// picker, Settings, onboarding, presets and **Continue on**
     /// show. See [`Config::raw_harness_registry`] for the rows themselves.
     pub fn harness_registry(&self) -> Vec<HarnessDescriptor> {
         let mut all = self.raw_harness_registry();
@@ -2106,7 +1780,7 @@ impl Config {
     /// `(kind, None)` for built-ins and the default Claude account,
     /// `(Claude, Some(id))` for another, `(Custom, Some(id))` for customs.
     /// Disabled and broken entries are out (broken ones surface in the
-    /// Accounts tab with their reason), and so is anything whose program is
+    /// Settings with their reason), and so is anything whose program is
     /// missing from PATH. The daemon stays authoritative at launch: it
     /// re-checks through the login shell, which can see shims PATH misses.
     ///
@@ -2136,7 +1810,7 @@ impl Config {
             .collect()
     }
 
-    /// Whether a preset may launch: its harness's Accounts tab switch,
+    /// Whether a preset may launch: its harness's switch in Settings,
     /// enabled and valid — always, for one that follows the box, which
     /// runs on a harness the box already launches.
     pub fn preset_harness_usable(&self, preset: &crate::agent_presets::AgentPreset) -> bool {
@@ -2197,39 +1871,18 @@ impl Config {
             .collect()
     }
 
-    /// `(id, field)` rows below the Accounts head, in registry order: every
-    /// entry, enabled or not, valid or not (broken rows show their reason
-    /// so they can be fixed); Effort only while the harness offers effort.
-    pub fn agent_rows(&self) -> Vec<(String, HarnessField)> {
-        let mut rows = Vec::new();
-        for entry in self.harness_registry() {
-            rows.push((entry.id.clone(), HarnessField::Enabled));
-            rows.push((entry.id.clone(), HarnessField::Model));
-            if entry.effort.offered {
-                rows.push((entry.id.clone(), HarnessField::Effort));
-            }
+    /// The rows harness `id` has: Effort only while it offers effort.
+    pub fn agent_fields(&self, id: &str) -> &'static [HarnessField] {
+        use HarnessField::*;
+        match self.effective_harness_by_id(id).effort.offered {
+            true => &[Enabled, Model, Effort],
+            false => &[Enabled, Model],
         }
-        rows
     }
 
-    /// The harness row at a tab-local Accounts index, or None while the
-    /// index lands on the static head or the CLAUDE ACCOUNTS section.
-    pub fn agent_row(&self, index: usize) -> Option<(String, HarnessField)> {
-        self.agent_rows()
-            .into_iter()
-            .nth(index.checked_sub(self.agent_rows_from())?)
-    }
-
-    /// The tab-local Accounts index the first harness row sits at: under
-    /// the head and the CLAUDE ACCOUNTS section.
-    pub fn agent_rows_from(&self) -> usize {
-        ACCOUNTS_HEAD.len() + self.account_rows().len()
-    }
-
-    /// The CLAUDE ACCOUNTS section's rows, below the Accounts head — and the
-    /// Claude page of setup: every Claude account in registry order —
-    /// the default one, built-in Claude, first; on or off — then **Add
-    /// account**.
+    /// Every Claude account in registry order — the default one, built-in
+    /// Claude, first; on or off — then **Add account**: the Claude page of
+    /// setup, and the accounts in Settings.
     pub fn account_rows(&self) -> Vec<AccountRow> {
         let mut rows: Vec<AccountRow> = self
             .raw_harness_registry()
@@ -2241,60 +1894,13 @@ impl Config {
         rows
     }
 
-    /// The CLAUDE ACCOUNTS row at a tab-local Accounts index, or None off
-    /// the section.
-    pub fn account_row(&self, index: usize) -> Option<AccountRow> {
-        self.account_rows()
-            .into_iter()
-            .nth(index.checked_sub(ACCOUNTS_HEAD.len())?)
-    }
-
-    /// The Accounts tab's section title for a harness: its label, and for a
-    /// CLAUDE ACCOUNT other than the default one its config dir too, so
-    /// two accounts signed in as one email still head two sections.
-    pub fn section_title(&self, id: &str) -> String {
-        let entry = self.effective_harness_by_id(id);
-        let label = entry.display_label().to_string();
-        match entry.pinned_claude_config_dir() {
-            Some(dir) if entry.is_claude_account() && AgentKind::parse(id).is_none() => {
-                format!("{label} · {}", crate::claude_accounts::tilde(&dir))
-            }
-            _ => label,
-        }
-    }
-
-    /// What a CLAUDE ACCOUNTS row says beside its name, which already says
-    /// who it is signed in as: on or off, the browser its links open in
-    /// once one is picked, its config dir, and the account it shares its
-    /// email with. The **Add account** row says what it asks for.
-    pub fn account_value(&self, row: &AccountRow) -> String {
-        match row {
-            AccountRow::Add => "by its email".into(),
-            AccountRow::Account(id) => match self.account_status(id) {
-                Some((enabled, dir, state)) => {
-                    let mut value = on_off(enabled).to_string();
-                    if let Some(browser) = self.link_browser(id) {
-                        let browser = crate::open_url::label(Some(browser));
-                        value.push_str(&format!(" · links in {browser}"));
-                    }
-                    value.push_str(&format!(" · {dir}"));
-                    if ![SIGNED_IN, SIGNED_OUT].contains(&state.as_str()) {
-                        value.push_str(&format!(" · {state}"));
-                    }
-                    value
-                }
-                None => "n/a".into(),
-            },
-        }
-    }
-
-    /// [`Config::account_value`] without the switch, in two columns —
+    /// What a Claude account's row says beside its name, in two columns —
     /// the config dir and who it is signed in as — for the onboarding
     /// page, which lists the switches a page before. **Add account** says
     /// what it asks for, and has nothing to be signed in as.
     pub fn account_parts(&self, row: &AccountRow) -> (String, String) {
         match row {
-            AccountRow::Add => (self.account_value(row), String::new()),
+            AccountRow::Add => ("by its email".into(), String::new()),
             AccountRow::Account(id) => match self.account_status(id) {
                 Some((_, dir, state)) => (dir, state),
                 None => ("n/a".into(), String::new()),
@@ -2329,7 +1935,7 @@ impl Config {
         Some((entry.enabled, dir, state))
     }
 
-    /// The hint under a CLAUDE ACCOUNTS row: which account it is and where
+    /// The hint under an account: which account it is and where
     /// it lives — the keys line under it says what its keys do.
     pub fn account_hint(&self, row: &AccountRow) -> String {
         let id = match row {
@@ -2362,31 +1968,39 @@ impl Config {
         )
     }
 
-    /// The warning lines under the CLAUDE ACCOUNTS section: a
+    /// The warning lines under the accounts: a
     /// `claude_accounts` entry the registry left out, and why — a hand
     /// edit's — then one block per email two or more accounts are signed
     /// in as.
     pub fn account_notes(&self) -> Vec<String> {
+        let same = crate::claude_accounts::same_account_groups(&self.harness_registry())
+            .into_iter()
+            .flat_map(|(email, dirs)| crate::claude_accounts::same_account_warning(&email, &dirs));
+        self.left_out_accounts().into_iter().chain(same).collect()
+    }
+
+    /// Every `claude_accounts` entry the registry left out, and why: a hand
+    /// edit's.
+    pub fn left_out_accounts(&self) -> Vec<String> {
         let all = self.harness_registry();
-        let left_out = self.claude_accounts.iter().filter_map(|account| {
-            let kept = all.iter().any(|entry| {
-                entry.id == account.id.trim()
-                    && entry.pinned_claude_config_dir() == Some(account.dir())
-            });
-            (!kept).then(|| {
+        self.claude_accounts
+            .iter()
+            .filter(|account| {
+                !all.iter().any(|entry| {
+                    entry.id == account.id.trim()
+                        && entry.pinned_claude_config_dir() == Some(account.dir())
+                })
+            })
+            .map(|account| {
                 let why = account.problem().unwrap_or_else(|| {
                     format!("Claude account id `{}` is taken", account.id.trim())
                 });
                 format!("⚠ claude_accounts: {why} — left out")
             })
-        });
-        let same = crate::claude_accounts::same_account_groups(&all)
-            .into_iter()
-            .flat_map(|(email, dirs)| crate::claude_accounts::same_account_warning(&email, &dirs));
-        left_out.chain(same).collect()
+            .collect()
     }
 
-    /// The value an Accounts harness row shows.
+    /// The value an agent's row shows.
     pub fn agent_value(&self, id: &str, field: HarnessField) -> String {
         let descriptor = self.effective_harness_by_id(id);
         match field {
@@ -2472,65 +2086,54 @@ impl Config {
         hint
     }
 
-    /// The hint for a tab-local Accounts index: the head row's own hint, or
-    /// the harness row's.
-    pub fn agent_hint_by_index(&self, index: usize) -> String {
-        if let Some(spec) = ACCOUNTS_HEAD.get(index) {
-            return spec.hint.to_string();
-        }
-        if let Some(row) = self.account_row(index) {
-            return self.account_hint(&row);
-        }
-        match self.agent_row(index) {
-            Some((id, field)) => self.agent_hint(&id, field),
-            None => String::new(),
+    /// Switch harness `id` on or off.
+    pub fn toggle_harness(&mut self, id: &str) {
+        let enabled = self.effective_harness_by_id(id).enabled;
+        self.set_harness_enabled(id, !enabled);
+    }
+
+    /// What harness `id`'s Model or Effort row can be set to: the rows the
+    /// pickers offer. No efforts while its model has none.
+    pub fn agent_choices(&self, id: &str, field: HarnessField) -> Vec<Choice> {
+        let descriptor = self.effective_harness_by_id(id);
+        match field {
+            HarnessField::Enabled => Vec::new(),
+            HarnessField::Model => model_choices_in(&descriptor)
+                .iter()
+                .map(|m| Choice::new(m, model_row_label(m, descriptor.model.catalog)))
+                .collect(),
+            HarnessField::Effort => effort_choices_in(&descriptor, descriptor.default_model())
+                .iter()
+                .map(|e| Choice::plain(e))
+                .collect(),
         }
     }
 
-    /// Cycle an Accounts harness row: toggle Enabled, step Model / Effort
-    /// through the rows the pickers offer. A composing harness refits its
-    /// effort against the new model, so the row never holds an id the CLI
-    /// would refuse.
-    pub fn cycle_agent_row(&mut self, id: &str, field: HarnessField, delta: i32) {
-        let Some(descriptor) = self
-            .harness_registry()
-            .into_iter()
-            .find(|entry| entry.id == id)
-        else {
-            return;
-        };
-        let step = if delta == 0 { 1 } else { delta };
+    /// Set harness `id`'s Model or Effort row to one of its
+    /// [`Config::agent_choices`]. A composing harness refits its effort
+    /// against the new model, so the row never holds an id the CLI would
+    /// refuse.
+    pub fn choose_agent(&mut self, id: &str, field: HarnessField, word: &str) {
         match field {
-            HarnessField::Enabled => self.set_harness_enabled(id, !descriptor.enabled),
+            HarnessField::Enabled => {}
+            HarnessField::Effort => self.set_harness_effort(id, word.to_string()),
             HarnessField::Model => {
-                let choices = model_choices_in(&descriptor);
-                let next = cycle_owned(&descriptor.model.default, &choices, step);
-                self.set_harness_model(id, next.clone());
+                self.set_harness_model(id, word.to_string());
                 let descriptor = self.effective_harness_by_id(id);
-                if descriptor.compose_model_effort {
-                    let choices = effort_choices_in(&descriptor, Some(&next));
-                    if !fits(&descriptor.effort.default, &choices) {
-                        let fitted = fit_effort_in(&descriptor, Some(&next), None)
-                            .unwrap_or_else(|| DEFAULT_CHOICE.into());
-                        self.set_harness_effort(id, fitted);
-                    }
-                }
-            }
-            HarnessField::Effort => {
-                let choices = effort_choices_in(
-                    &descriptor,
-                    descriptor.default_model().map(str::to_string).as_deref(),
-                );
-                if choices.is_empty() {
+                if !descriptor.compose_model_effort {
                     return;
                 }
-                let next = cycle_owned(&descriptor.effort.default, &choices, step);
-                self.set_harness_effort(id, next);
+                let choices = effort_choices_in(&descriptor, Some(word));
+                if !fits(&descriptor.effort.default, &choices) {
+                    let fitted = fit_effort_in(&descriptor, Some(word), None)
+                        .unwrap_or_else(|| DEFAULT_CHOICE.into());
+                    self.set_harness_effort(id, fitted);
+                }
             }
         }
     }
 
-    /// The Accounts tab's Effort row for harness `id`, set to `effort` —
+    /// The Effort row in Settings for harness `id`, set to `effort` —
     /// what Cycle effort writes as it steps the new-agent box, so the next
     /// box starts where this one was left. Only an effort the harness's
     /// default model offers (a Cursor box on another family steps itself
@@ -2595,7 +2198,7 @@ impl Config {
 
     /// The AGENT KIND the QUICK PROMPT launches: the `quick_prompt_kind`
     /// setting, stepped on to the first enabled kind when that harness has
-    /// been switched off on the AGENTS TAB since it was chosen (an
+    /// been switched off in Settings since it was chosen (an
     /// unreadable name, or a hand-edited config with every harness off,
     /// reads as Claude — the same default the picker starts from).
     pub fn quick_prompt_kind(&self) -> AgentKind {
@@ -2629,9 +2232,9 @@ impl Config {
             .unwrap_or_else(|| (self.quick_prompt_kind(), None))
     }
 
-    /// What the Accounts tab's **New agents on** row cycles through: every built-in
-    /// harness by the name the file stores, with the other CLAUDE
-    /// ACCOUNTS — by registry id — right after `claude`.
+    /// What **New agents on** can name: every built-in harness by the name
+    /// the file stores, with the other CLAUDE ACCOUNTS — by registry id —
+    /// right after `claude`.
     pub fn quick_prompt_choices(&self) -> Vec<String> {
         let accounts: Vec<String> = self
             .raw_harness_registry()
@@ -2801,32 +2404,42 @@ impl Config {
         }
     }
 
-    /// The stored text of a typed PROJECTS TAB row for the project at
+    /// The stored text of a typed project's row for the project at
     /// `repo_path`.
     pub fn project_text_value(&self, repo_path: &Path, kind: SettingKind) -> String {
         self.project(repo_path).text_value(kind)
     }
 
-    /// Write a typed PROJECTS TAB row for the project at `repo_path`.
+    /// Write a typed project's row for the project at `repo_path`.
     /// False for a row that is not a typed project row.
     pub fn set_project_text(&mut self, repo_path: &Path, kind: SettingKind, value: &str) -> bool {
         self.edit_project(repo_path, |settings| settings.set_text(kind, value))
     }
 
-    /// Step a cycled PROJECTS TAB row for the project at `repo_path` —
-    /// what [`Config::cycle_kind`] is for a top-level row. False for a row
-    /// that is not one.
-    pub fn cycle_project(&mut self, repo_path: &Path, kind: SettingKind, delta: i32) -> bool {
-        if kind == SettingKind::Knowledge {
-            // Stored only where it differs from what the checkout implies.
-            let implied = crate::knowledge::harvested_here(repo_path);
-            return self.edit_project(repo_path, |settings| {
-                let next = !settings.knowledge.unwrap_or(implied);
-                settings.knowledge = (next != implied).then_some(next);
-                true
-            });
-        }
-        self.edit_project(repo_path, |settings| settings.cycle(kind, delta))
+    /// Switch a project's on/off row for the project at `repo_path`.
+    pub fn toggle_project(&mut self, repo_path: &Path, kind: SettingKind) {
+        // Stored only where it differs from what the checkout implies.
+        let implied = crate::knowledge::harvested_here(repo_path);
+        self.edit_project(repo_path, |settings| {
+            match kind {
+                SettingKind::Knowledge => {
+                    let next = !settings.knowledge.unwrap_or(implied);
+                    settings.knowledge = (next != implied).then_some(next);
+                }
+                SettingKind::TakeawaysLink => settings.takeaways = !settings.takeaways,
+                _ => return false,
+            }
+            true
+        });
+    }
+
+    /// Set what deleting a worktree of the project at `repo_path` does to
+    /// its containers ([`ProjectSettings::set_containers`]).
+    pub fn set_containers(&mut self, repo_path: &Path, word: &str) {
+        self.edit_project(repo_path, |settings| {
+            settings.set_containers(word);
+            true
+        });
     }
 
     /// Whether **Learn from merged PRs** is on for the project checked out
@@ -2913,7 +2526,7 @@ impl Config {
         });
     }
 
-    /// The overlay's label for `kind`. A PROJECTS TAB row read here shows
+    /// The overlay's label for `kind`. A project's row read here shows
     /// the fallback — the overlay reads the selected project's through
     /// [`Config::project`] instead.
     pub fn value_label(&self, kind: SettingKind) -> String {
@@ -2931,22 +2544,11 @@ impl Config {
             SettingKind::Spotify => on_off(self.spotify).into(),
             SettingKind::Dictation => on_off(self.dictation).into(),
             SettingKind::DictationMic => crate::dictation::mic_or_auto(&self.dictation_mic).into(),
-            // A CLAUDE ACCOUNT — the default one too — reads as the name
-            // it goes by, with its email.
-            SettingKind::QuickPromptKind => match self.quick_prompt_harness() {
-                (_, Some(id)) => self
-                    .effective_harness_by_id(&id)
-                    .display_label()
-                    .to_string(),
-                (AgentKind::Claude, None)
-                    if AgentKind::parse(&self.quick_prompt_kind) == Some(AgentKind::Claude) =>
-                {
-                    self.effective_harness_by_id(AgentKind::Claude.as_str())
-                        .display_label()
-                        .to_string()
-                }
-                _ => self.quick_prompt_kind.clone(),
-            },
+            // An account reads as the name it goes by, with its email.
+            SettingKind::QuickPromptKind => self
+                .effective_harness_by_id(&self.chosen(kind))
+                .display_label()
+                .to_string(),
             // A project row with no project to speak of: what one without
             // an entry would show. The Linear key is the app's to tell
             // (`linear::key_status`), not the file's.
@@ -2974,10 +2576,7 @@ impl Config {
         let away = &self.away;
         match field {
             AwayField::ScreenLock => on_off(away.screen_lock).into(),
-            AwayField::Idle => match away.idle_minutes {
-                0 => "never".into(),
-                m => format!("{m}m"),
-            },
+            AwayField::Idle => idle_label(away.idle_minutes),
             AwayField::ByHand => crate::keymap::Keymap::from_overrides(&self.keybindings)
                 .first(crate::keymap::Action::AwayToggle)
                 .map_or_else(|| "unbound".into(), |chord| chord.display()),
@@ -3049,148 +2648,154 @@ impl Config {
         Ok(())
     }
 
-    /// `delta == 0` means activate (toggle a bool, cycle a choice forward).
-    /// Non-zero delta cycles a choice; bools still toggle. `index` is
-    /// tab-local — the Keys tab has no cyclable values and no-ops here,
-    /// and so does a PROJECTS TAB row, which is one project's
-    /// ([`Config::set_project_text`], [`Config::cycle_project`]). The
-    /// Accounts tab resolves its head rows statically and its harness
-    /// rows through the registry.
-    pub fn cycle(&mut self, tab: usize, index: usize, delta: i32) {
-        if tab == accounts_tab() {
-            if let Some(spec) = ACCOUNTS_HEAD.get(index) {
-                self.cycle_kind(spec.kind, delta);
-            } else if let Some(row) = self.account_row(index) {
-                // An account row's ←/→ is its switch; its Enter signs it
-                // in (`event_loop`), and Add has nothing to cycle.
-                if let AccountRow::Account(id) = row {
-                    self.cycle_agent_row(&id, HarnessField::Enabled, delta);
-                }
-            } else if let Some((id, field)) = self.agent_row(index) {
-                self.cycle_agent_row(&id, field, delta);
-            }
-            return;
-        }
-        let Some(spec) = setting_at(tab, index) else {
-            return;
+    /// Switch an on/off row ([`SettingKind::is_toggle`]), but a project's:
+    /// that is [`Config::toggle_project`].
+    pub fn toggle(&mut self, kind: SettingKind) {
+        let on = match kind {
+            SettingKind::FollowNewSession => &mut self.follow_new_session,
+            SettingKind::Animations => &mut self.animations,
+            SettingKind::Spotify => &mut self.spotify,
+            SettingKind::Dictation => &mut self.dictation,
+            SettingKind::MicrosoftFooterMeeting => &mut self.microsoft.footer_meeting,
+            SettingKind::MicrosoftTakeaways => &mut self.microsoft.takeaways,
+            SettingKind::MicrosoftEveryMeeting => &mut self.microsoft.takeaways_every_meeting,
+            SettingKind::Away(AwayField::ScreenLock) => &mut self.away.screen_lock,
+            SettingKind::Slack(SlackField::Dms) => &mut self.slack.dms,
+            SettingKind::Slack(SlackField::Mentions) => &mut self.slack.mentions,
+            SettingKind::Slack(SlackField::Threads) => &mut self.slack.threads,
+            SettingKind::CodeReviews => &mut self.inbox.code_reviews,
+            SettingKind::LinearMentions => &mut self.inbox.linear_mentions,
+            _ => return,
         };
-        self.cycle_kind(spec.kind, delta);
+        *on = !*on;
     }
 
-    /// Cycle one static setting row. The Accounts tab's harness rows cycle
-    /// through [`Config::cycle_agent_row`] instead.
-    pub(crate) fn cycle_kind(&mut self, kind: SettingKind, delta: i32) {
-        let step = if delta == 0 { 1 } else { delta };
+    /// Everything a row picked from a list can be set to; empty for a row
+    /// that is not one.
+    pub fn choices(&self, kind: SettingKind) -> Vec<Choice> {
+        let plain = |words: &[&str]| words.iter().map(|w| Choice::plain(w)).collect();
         match kind {
-            SettingKind::FollowNewSession => {
-                self.follow_new_session = !self.follow_new_session;
-            }
             SettingKind::OutsideEditor => {
-                let current = crate::outside_editor::Choice::parse(&self.outside_editor);
-                self.outside_editor =
-                    cycle_choice(current.as_str(), crate::outside_editor::CHOICES, step).into();
-                crate::outside_editor::forget_hint_name();
+                let places = crate::outside_editor::Places::here();
+                crate::outside_editor::CHOICES
+                    .iter()
+                    .map(|w| Choice::new(*w, crate::outside_editor::value_label(w, &places)))
+                    .collect()
             }
-            SettingKind::IdleStackStop => {
-                self.stacks.idle_stop =
-                    cycle_choice(&self.stacks.idle_stop, IDLE_STOP_CHOICES, step).into();
-            }
-            SettingKind::DoneSound => {
-                self.done_sound = cycle_choice(&self.done_sound, SOUNDS, step).into();
-            }
-            SettingKind::FeedbackSound => {
-                self.feedback_sound = cycle_choice(&self.feedback_sound, SOUNDS, step).into();
-            }
-            SettingKind::Theme => {
-                self.theme = cycle_choice(&self.theme, crate::theme::THEMES, step).into();
-            }
-            SettingKind::Animations => {
-                self.animations = !self.animations;
-            }
-            SettingKind::Spotify => {
-                self.spotify = !self.spotify;
-            }
-            SettingKind::Dictation => {
-                self.dictation = !self.dictation;
-            }
-            SettingKind::DictationMic => {
-                self.dictation_mic =
-                    cycle_owned(&self.dictation_mic, &crate::dictation::mic_choices(), step);
-            }
-            SettingKind::QuickPromptKind => {
-                self.quick_prompt_kind =
-                    cycle_owned(&self.quick_prompt_kind, &self.quick_prompt_choices(), step);
-            }
-            // One project's, not the file's: see `set_project_text` and
-            // `cycle_project`.
-            SettingKind::BaseBranch
-            | SettingKind::WorktreeContainers
-            | SettingKind::LinearKey
-            | SettingKind::TakeawaysLink
-            | SettingKind::Knowledge
-            | SettingKind::About => {}
-            // Says how a connection stands; nothing to step.
-            SettingKind::Connection(_) => {}
-            SettingKind::MicrosoftFooterMeeting => {
-                self.microsoft.footer_meeting = !self.microsoft.footer_meeting;
-            }
-            SettingKind::MicrosoftTakeaways => {
-                self.microsoft.takeaways = !self.microsoft.takeaways;
-            }
-            SettingKind::MicrosoftEveryMeeting => {
-                self.microsoft.takeaways_every_meeting = !self.microsoft.takeaways_every_meeting;
-            }
-            SettingKind::Away(field) => {
-                let away = &mut self.away;
-                match field {
-                    AwayField::ScreenLock => away.screen_lock = !away.screen_lock,
-                    AwayField::Idle => {
-                        let at = AWAY_IDLE_MINUTES
-                            .iter()
-                            .position(|m| *m == away.idle_minutes)
-                            .unwrap_or(2);
-                        away.idle_minutes =
-                            AWAY_IDLE_MINUTES[step_index(at, AWAY_IDLE_MINUTES.len(), step)];
-                    }
-                    AwayField::Phone => {
-                        let at = PHONE_CHOICES
-                            .iter()
-                            .position(|c| {
-                                c.len() == away.phone.len()
-                                    && c.iter().all(|k| away.phone.contains(k))
-                            })
-                            .unwrap_or(0);
-                        away.phone =
-                            PHONE_CHOICES[step_index(at, PHONE_CHOICES.len(), step)].to_vec();
-                    }
-                    // Typed (`set_text`), or a toggle the app makes.
-                    AwayField::ByHand | AwayField::Quiet => {}
-                }
-            }
-            SettingKind::Slack(field) => {
-                let slack = &mut self.slack;
-                match field {
-                    SlackField::Dms => slack.dms = !slack.dms,
-                    SlackField::Mentions => slack.mentions = !slack.mentions,
-                    SlackField::Threads => slack.threads = !slack.threads,
-                    SlackField::Banner => {
-                        let at = BannerWhen::ALL
-                            .iter()
-                            .position(|b| *b == slack.banner)
-                            .unwrap_or(0);
-                        slack.banner = BannerWhen::ALL[step_index(at, BannerWhen::ALL.len(), step)];
-                    }
-                    SlackField::Channels | SlackField::Keywords => {}
-                }
-            }
-            SettingKind::CodeReviews => {
-                self.inbox.code_reviews = !self.inbox.code_reviews;
-            }
-            SettingKind::LinearMentions => {
-                self.inbox.linear_mentions = !self.inbox.linear_mentions;
-            }
+            SettingKind::IdleStackStop => plain(IDLE_STOP_CHOICES),
+            SettingKind::DoneSound | SettingKind::FeedbackSound => plain(SOUNDS),
+            SettingKind::Theme => plain(crate::theme::THEMES),
+            SettingKind::DictationMic => crate::dictation::mic_choices()
+                .iter()
+                .map(|mic| Choice::plain(mic))
+                .collect(),
+            SettingKind::QuickPromptKind => self
+                .quick_prompt_choices()
+                .iter()
+                .map(|id| (id, self.effective_harness_by_id(id)))
+                .filter(|(_, entry)| entry.enabled)
+                .map(|(id, entry)| Choice::new(id, entry.display_label()))
+                .collect(),
+            SettingKind::WorktreeContainers => WORKTREE_CONTAINERS
+                .iter()
+                .map(|w| Choice::new(*w, containers_label(WorktreeContainers::parse(w))))
+                .collect(),
+            SettingKind::Away(AwayField::Idle) => AWAY_IDLE_MINUTES
+                .iter()
+                .map(|m| Choice::new(m.to_string(), idle_label(*m)))
+                .collect(),
+            SettingKind::Away(AwayField::Phone) => PHONE_CHOICES
+                .iter()
+                .map(|kinds| Choice::plain(&phone_words(kinds)))
+                .collect(),
+            SettingKind::Slack(SlackField::Banner) => BannerWhen::ALL
+                .iter()
+                .map(|when| Choice::plain(when.label()))
+                .collect(),
+            _ => Vec::new(),
         }
     }
+
+    /// The [`Choice::word`] a row picked from a list holds now; a
+    /// project's is its own to tell ([`ProjectSettings::containers`]).
+    pub fn chosen(&self, kind: SettingKind) -> String {
+        match kind {
+            SettingKind::OutsideEditor => {
+                crate::outside_editor::Choice::parse(&self.outside_editor)
+                    .as_str()
+                    .into()
+            }
+            SettingKind::QuickPromptKind => {
+                let (kind, custom) = self.quick_prompt_harness();
+                orion_core::harness::registry_id(kind, custom.as_deref()).into()
+            }
+            SettingKind::Away(AwayField::Idle) => self.away.idle_minutes.to_string(),
+            kind => self.value_label(kind),
+        }
+    }
+
+    /// Set a row picked from a list to one of its [`Config::choices`], by
+    /// its word.
+    pub fn choose(&mut self, kind: SettingKind, word: &str) {
+        match kind {
+            SettingKind::OutsideEditor => {
+                self.outside_editor = word.into();
+                crate::outside_editor::forget_hint_name();
+            }
+            SettingKind::IdleStackStop => self.stacks.idle_stop = word.into(),
+            SettingKind::DoneSound => self.done_sound = word.into(),
+            SettingKind::FeedbackSound => self.feedback_sound = word.into(),
+            SettingKind::Theme => self.theme = word.into(),
+            SettingKind::DictationMic => self.dictation_mic = word.into(),
+            SettingKind::QuickPromptKind => self.quick_prompt_kind = word.into(),
+            SettingKind::Away(AwayField::Idle) => {
+                self.away.idle_minutes = word.parse().unwrap_or(self.away.idle_minutes);
+            }
+            SettingKind::Away(AwayField::Phone) => {
+                if let Some(kinds) = PHONE_CHOICES.iter().find(|k| phone_words(k) == word) {
+                    self.away.phone = kinds.to_vec();
+                }
+            }
+            SettingKind::Slack(SlackField::Banner) => {
+                if let Some(when) = BannerWhen::ALL.iter().find(|w| w.label() == word) {
+                    self.slack.banner = *when;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One thing a row picked from a list can be set to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// What picks it: mostly the word its key in the file holds.
+    pub word: String,
+    /// What it reads as.
+    pub label: String,
+}
+
+impl Choice {
+    pub fn new(word: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            word: word.into(),
+            label: label.into(),
+        }
+    }
+
+    /// One that reads as its word.
+    pub fn plain(word: &str) -> Self {
+        Self::new(word, word)
+    }
+}
+
+/// What `kinds` going to the phone reads as.
+fn phone_words(kinds: &[PhoneKind]) -> String {
+    orion_core::away::AwaySettings {
+        phone: kinds.to_vec(),
+        ..Default::default()
+    }
+    .phone_label()
 }
 
 /// What the TUI plays for a status edge — the `done_sound` or
@@ -3362,10 +2967,6 @@ pub(crate) fn on_off(v: bool) -> &'static str {
     } else {
         "off"
     }
-}
-
-pub(crate) fn cycle_choice<'a>(current: &str, choices: &[&'a str], delta: i32) -> &'a str {
-    choices[cycled_index(current, choices, delta)]
 }
 
 /// The two settings layers merged, `local` over `path`. What this build
@@ -3579,7 +3180,7 @@ pub fn with_config_path<T>(path: PathBuf, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 impl Config {
     /// Harness `id`'s default model or effort, through the write path the
-    /// Accounts tab takes.
+    /// settings take.
     pub fn set_default(&mut self, id: &str, field: HarnessField, value: &str) {
         match field {
             HarnessField::Model => self.set_harness_model(id, value.into()),
@@ -3611,33 +3212,6 @@ impl Config {
 /// that is not this orion's own — a test's, or [`Config::save_to`]'s.
 fn sibling_local_path(path: &Path) -> PathBuf {
     path.with_file_name("config.local.json")
-}
-
-#[cfg(test)]
-/// Where a static setting lives, as `(tab, row)`. The overlay addresses
-/// settings by position, so anything that wants to talk about one by name
-/// — tests, and anything that ever jumps the cursor to a named setting —
-/// goes through here rather than hardcoding an index. Harness rows locate
-/// through [`locate_agent`].
-pub fn locate(kind: SettingKind) -> Option<(usize, usize)> {
-    SETTINGS_TABS.iter().enumerate().find_map(|(t, tab)| {
-        match tab.body {
-            TabBody::Values(settings) | TabBody::Project(settings) => {
-                settings.iter().position(|s| s.kind == kind)
-            }
-            TabBody::Accounts => ACCOUNTS_HEAD.iter().position(|s| s.kind == kind),
-            TabBody::Keys | TabBody::Presets | TabBody::Automations => None,
-        }
-        .map(|i| (t, i))
-    })
-}
-
-/// Index of the Projects tab (`projects_tab`).
-pub fn project_tab() -> usize {
-    SETTINGS_TABS
-        .iter()
-        .position(|t| matches!(t.body, TabBody::Project(_)))
-        .expect("SETTINGS_TABS declares a Projects tab")
 }
 
 #[cfg(test)]
@@ -3736,15 +3310,12 @@ mod tests {
         with_config_path(path, f)
     }
 
-    /// Where an Accounts harness row lives in `cfg`'s own rows, without
-    /// loading anything: [`locate_agent`] reads the live file, which a
-    /// test's in-memory config may have left behind.
-    fn locate_in(cfg: &Config, id: &str, field: HarnessField) -> Option<(usize, usize)> {
-        let tab = accounts_tab();
-        cfg.agent_rows()
-            .iter()
-            .position(|(row_id, row_field)| row_id == id && *row_field == field)
-            .map(|i| (tab, cfg.agent_rows_from() + i))
+    fn words(choices: Vec<Choice>) -> Vec<String> {
+        choices.into_iter().map(|c| c.word).collect()
+    }
+
+    fn labels(choices: Vec<Choice>) -> Vec<String> {
+        choices.into_iter().map(|c| c.label).collect()
     }
 
     /// `base_fetch` reads as a span, `off` as never, and a typo as the
@@ -3937,8 +3508,7 @@ mod tests {
         assert_eq!(saved["done_sound"], "Ping");
         assert_eq!(saved["theme"], "ocean");
 
-        let (t, r) = locate(SettingKind::Spotify).unwrap();
-        cfg.cycle(t, r, 1);
+        cfg.toggle(SettingKind::Spotify);
         cfg.save_to(&path).unwrap();
         assert_eq!(
             read_json_file(&path)["spotify"],
@@ -4034,7 +3604,7 @@ mod tests {
     }
 
     /// A project's **Base branch** is a typed row of its own on the
-    /// PROJECTS TAB, `auto` until typed, kept in that project's entry and
+    /// project's page, `auto` until typed, kept in that project's entry and
     /// nowhere else.
     #[test]
     fn base_branch_is_a_typed_project_row_that_defaults_to_auto() {
@@ -4046,8 +3616,6 @@ mod tests {
             AUTO_CHOICE
         );
         assert!(SettingKind::BaseBranch.is_text() && SettingKind::BaseBranch.is_project());
-        let (tab, _) = locate(SettingKind::BaseBranch).unwrap();
-        assert_eq!(tab, project_tab(), "sits on the Projects tab");
         assert_eq!(
             spec_for(SettingKind::BaseBranch).map(|s| s.label),
             Some("Base branch")
@@ -4199,25 +3767,17 @@ mod tests {
     }
 
     #[test]
-    fn done_sound_defaults_to_bell_cycles_persists_and_resolves() {
+    fn done_sound_defaults_to_glass_persists_and_resolves() {
         let mut cfg = Config::default();
         assert_eq!(cfg.done_sound, "Glass");
         // A config predating the key dings too.
         let old: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.done_sound, "Glass");
 
-        let (tab, row) = locate(SettingKind::DoneSound).unwrap();
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.done_sound, "bell");
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.done_sound, "off");
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.done_sound, "Basso", "the list wraps");
-        cfg.cycle(tab, row, 0);
-        assert_eq!(cfg.done_sound, "off");
-        cfg.cycle(tab, row, 1);
-        cfg.cycle(tab, row, 1);
-        assert_eq!(cfg.done_sound, "Glass");
+        assert_eq!(words(cfg.choices(SettingKind::DoneSound)), SOUNDS);
+        cfg.choose(SettingKind::DoneSound, "bell");
+        assert_eq!(cfg.chosen(SettingKind::DoneSound), "bell");
+        cfg.choose(SettingKind::DoneSound, "Glass");
         assert_eq!(cfg.value_label(SettingKind::DoneSound), "Glass");
 
         let dir = tempfile::tempdir().unwrap();
@@ -4244,7 +3804,7 @@ mod tests {
     }
 
     #[test]
-    fn feedback_sound_defaults_to_sosumi_cycles_persists_and_resolves() {
+    fn feedback_sound_defaults_to_sosumi_persists_and_resolves() {
         let mut cfg = Config::default();
         assert_eq!(cfg.feedback_sound, "Sosumi");
         assert_ne!(
@@ -4259,18 +3819,8 @@ mod tests {
         assert_eq!(old.done_sound, "Ping");
         assert_eq!(old.feedback_sound, "Sosumi");
 
-        // Its row sits right after the done sound on the General tab.
-        let (tab, row) = locate(SettingKind::FeedbackSound).unwrap();
-        assert_eq!(locate(SettingKind::DoneSound).unwrap(), (tab, row - 1));
-        assert_eq!(SETTINGS_TABS[tab].title, "General");
-        cfg.cycle(tab, row, 1);
-        assert_eq!(cfg.feedback_sound, "Basso");
-        cfg.cycle(tab, row, 1);
-        assert_eq!(cfg.feedback_sound, "off", "the list wraps");
-        cfg.cycle(tab, row, -1);
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.feedback_sound, "Sosumi");
-        assert_eq!(cfg.value_label(SettingKind::FeedbackSound), "Sosumi");
+        cfg.choose(SettingKind::FeedbackSound, "Basso");
+        assert_eq!(cfg.value_label(SettingKind::FeedbackSound), "Basso");
         assert_eq!(cfg.done_sound, "Glass", "the done sound is its own row");
 
         let dir = tempfile::tempdir().unwrap();
@@ -4291,15 +3841,37 @@ mod tests {
         );
     }
 
+    /// Every row that is a switch flips, and flips back; every row picked
+    /// from a list takes each thing on it, and says that is what it is.
     #[test]
-    fn cycle_toggles_bools() {
-        let mut cfg = Config::default();
-        let (t, r) = locate(SettingKind::FollowNewSession).unwrap();
-        assert!(cfg.follow_new_session);
-        cfg.cycle(t, r, 0);
-        assert!(!cfg.follow_new_session);
-        cfg.cycle(t, r, 1);
-        assert!(cfg.follow_new_session);
+    fn every_switch_flips_and_every_list_takes_what_it_offers() {
+        with_empty_config(|| {
+            let mut cfg = Config::default();
+            let own = all_settings().filter(|spec| !spec.kind.is_project());
+            for kind in own.map(|spec| spec.kind) {
+                let was = cfg.value_label(kind);
+                if kind.is_toggle() {
+                    cfg.toggle(kind);
+                    assert_ne!(cfg.value_label(kind), was, "{kind:?}");
+                    cfg.toggle(kind);
+                    assert_eq!(cfg.value_label(kind), was, "{kind:?}");
+                }
+                assert!(
+                    kind.is_toggle()
+                        || kind.is_text()
+                        || !cfg.choices(kind).is_empty()
+                        || matches!(
+                            kind,
+                            SettingKind::Connection(_) | SettingKind::Away(AwayField::ByHand)
+                        ),
+                    "{kind:?} can't be changed"
+                );
+                for choice in cfg.choices(kind) {
+                    cfg.choose(kind, &choice.word);
+                    assert_eq!(cfg.chosen(kind), choice.word, "{kind:?}");
+                }
+            }
+        });
     }
 
     /// A `config.json` without a `harnesses` key — `{}`, or a file from
@@ -4336,20 +3908,20 @@ mod tests {
     }
 
     #[test]
-    fn outside_editor_defaults_to_auto_cycles_and_persists() {
+    fn outside_editor_defaults_to_auto_and_persists() {
         let mut cfg = Config::default();
         assert_eq!(cfg.outside_editor, "auto");
-        let (tab, row) = locate(SettingKind::OutsideEditor).unwrap();
-        for next in ["cursor", "vscode", "sublime", "auto"] {
-            cfg.cycle(tab, row, 1);
-            assert_eq!(cfg.outside_editor, next);
-        }
-        cfg.outside_editor = "VSCode".into();
-        cfg.cycle(tab, row, 1);
         assert_eq!(
-            cfg.outside_editor, "sublime",
-            "a hand-typed case still steps on"
+            words(cfg.choices(SettingKind::OutsideEditor)),
+            crate::outside_editor::CHOICES
         );
+        cfg.outside_editor = "VSCode".into();
+        assert_eq!(
+            cfg.chosen(SettingKind::OutsideEditor),
+            "vscode",
+            "a hand-typed case is still its choice"
+        );
+        cfg.choose(SettingKind::OutsideEditor, "sublime");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         cfg.save_to(&path).unwrap();
@@ -4359,17 +3931,13 @@ mod tests {
     }
 
     #[test]
-    fn theme_cycles_through_presets_and_resolves() {
+    fn theme_picks_a_preset_and_resolves() {
         let mut cfg = Config::default();
         assert_eq!(cfg.theme, "default");
         assert_eq!(cfg.theme(), crate::theme::Theme::default());
-        let (tab, theme_row) = locate(SettingKind::Theme).unwrap();
-        cfg.cycle(tab, theme_row, 1);
-        assert_eq!(cfg.theme, "ocean");
+        cfg.choose(SettingKind::Theme, "ocean");
         assert_ne!(cfg.theme(), crate::theme::Theme::default());
-        cfg.cycle(tab, theme_row, -1);
-        assert_eq!(cfg.theme, "default");
-        // Unknown names (hand-edited config) cycle from the start and
+        // Unknown names (hand-edited config)
         // resolve to the default palette rather than erroring.
         cfg.theme = "sparkle".into();
         assert_eq!(cfg.theme(), crate::theme::Theme::default());
@@ -4379,8 +3947,7 @@ mod tests {
     fn animations_default_on_toggle_and_persist() {
         let mut cfg = Config::default();
         assert!(cfg.animations);
-        let (tab, row) = locate(SettingKind::Animations).unwrap();
-        cfg.cycle(tab, row, 0);
+        cfg.toggle(SettingKind::Animations);
         assert!(!cfg.animations);
 
         let dir = tempfile::tempdir().unwrap();
@@ -4516,9 +4083,7 @@ mod tests {
     fn spotify_default_on_toggle_and_persist() {
         let mut cfg = Config::default();
         assert!(cfg.spotify);
-        let (tab, row) = locate(SettingKind::Spotify).unwrap();
-        assert_eq!(SETTINGS_TABS[tab].title, "General");
-        cfg.cycle(tab, row, 0);
+        cfg.toggle(SettingKind::Spotify);
         assert!(!cfg.spotify);
 
         let dir = tempfile::tempdir().unwrap();
@@ -4533,7 +4098,7 @@ mod tests {
         assert!(older.spotify, "a config predating the key turns it on");
     }
 
-    /// FOLLOW NEW SESSION starts on, leads General's Launching rows,
+    /// FOLLOW NEW SESSION starts on,
     /// toggles like any bool and persists under its own key; a config
     /// predating the key reads as on.
     #[test]
@@ -4541,10 +4106,8 @@ mod tests {
         let mut cfg = Config::default();
         assert!(cfg.follow_new_session, "a launch lands on its new card");
         assert_eq!(cfg.value_label(SettingKind::FollowNewSession), "on");
-        let (tab, row) = locate(SettingKind::FollowNewSession).unwrap();
-        assert_eq!((SETTINGS_TABS[tab].title, row), ("General", 0));
 
-        cfg.cycle(tab, row, 0);
+        cfg.toggle(SettingKind::FollowNewSession);
         assert!(!cfg.follow_new_session);
         assert_eq!(cfg.value_label(SettingKind::FollowNewSession), "off");
 
@@ -4638,103 +4201,25 @@ mod tests {
         assert_eq!(cfg.base_branch(Path::new("/nowhere")), "");
     }
 
-    /// A row is on its default until it differs from what a project with
-    /// no entry has.
+    /// A project's **On worktree delete** starts `off`, takes each of the
+    /// four policies for that project alone, each read out in words, and
+    /// saves the word the daemon reads in its entry — `off` as nothing at
+    /// all; a hand edit off the list reads as `off`.
     #[test]
-    fn a_row_knows_whether_it_is_on_its_default() {
-        let repo = Path::new("/tmp/demo");
-        let mut cfg = Config::default();
-        for spec in PROJECT_SETTINGS {
-            assert!(cfg.project(repo).is_default(spec.kind, false), "{spec:?}");
-        }
-        cfg.set_project_text(repo, SettingKind::BaseBranch, "main");
-        cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
-        let own = cfg.project(repo);
-        assert!(!own.is_default(SettingKind::BaseBranch, false));
-        assert!(!own.is_default(SettingKind::TakeawaysLink, false));
-        assert!(own.is_default(SettingKind::WorktreeContainers, false));
-        let learns = ProjectSettings {
-            knowledge: Some(true),
-            ..Default::default()
-        };
-        assert!(!learns.is_default(SettingKind::Knowledge, false));
-        assert!(learns.is_default(SettingKind::Knowledge, true));
-    }
-
-    /// The Projects tab: every project's rows in turn — each of them a
-    /// project row, and no project row anywhere else. A row knows its
-    /// project and setting by index alone.
-    #[test]
-    fn the_project_tab_holds_every_projects_rows() {
-        use SettingsRow::Setting;
-        let tab = project_tab();
-        assert_eq!(SETTINGS_TABS[tab].title, "Projects");
-        assert!(tab < keys_tab());
-        let n = PROJECT_SETTINGS.len();
-        let rows: Vec<_> = (0..2 * n).map(Setting).collect();
-        assert_eq!(settings_rows(tab, 2), rows);
-        assert_eq!(tab_len(tab, 2), 2 * n);
-        let kind = |i| setting_at(tab, i).map(|s| s.kind);
-        assert_eq!(
-            PROJECT_SETTINGS.iter().map(|s| s.kind).collect::<Vec<_>>(),
-            [
-                SettingKind::About,
-                SettingKind::BaseBranch,
-                SettingKind::WorktreeContainers,
-                SettingKind::LinearKey,
-                SettingKind::TakeawaysLink,
-                SettingKind::Knowledge,
-            ]
-        );
-        assert_eq!(kind(n + 1), Some(SettingKind::BaseBranch));
-        assert_eq!(project_at(tab, n - 1), Some(0));
-        assert_eq!(project_at(tab, n), Some(1));
-        assert_eq!(project_at(0, 2), None);
-        assert_eq!(
-            settings_rows(tab, 0),
-            [SettingsRow::Note(NO_PROJECTS.into())]
-        );
-        assert_eq!(tab_len(tab, 0), 0);
-        for (t, _, spec) in all_settings() {
-            assert_eq!(
-                spec.kind.is_project(),
-                t == tab,
-                "{:?} sits on {}",
-                spec.kind,
-                SETTINGS_TABS[t].title
-            );
-        }
-    }
-
-    /// A project's **On worktree delete** is a row of its own on the
-    /// PROJECTS TAB: it starts `off`, cycles the four policies for that
-    /// project alone and saves the word the daemon reads in its entry —
-    /// `off` as nothing at all; a hand edit off the list reads, and steps
-    /// on, as `off`.
-    #[test]
-    fn on_worktree_delete_is_off_by_default_and_cycles_per_project() {
+    fn on_worktree_delete_is_off_by_default_and_kept_per_project() {
         let demo = Path::new("/tmp/demo");
         let mut cfg = Config::default();
-        assert_eq!(
-            cfg.project(demo)
-                .value_label(SettingKind::WorktreeContainers),
-            "off"
-        );
-        assert_eq!(
-            locate(SettingKind::WorktreeContainers).map(|(t, _)| t),
-            Some(project_tab())
-        );
-        let mut seen = Vec::new();
-        for _ in 0..WORKTREE_CONTAINERS.len() {
-            assert!(cfg.cycle_project(demo, SettingKind::WorktreeContainers, 1));
-            seen.push(
-                cfg.project(demo)
-                    .value_label(SettingKind::WorktreeContainers),
-            );
+        let kind = SettingKind::WorktreeContainers;
+        assert_eq!(cfg.project(demo).value_label(kind), "leave them");
+        let choices = cfg.choices(kind);
+        assert_eq!(words(choices.clone()), WORKTREE_CONTAINERS);
+        for choice in choices {
+            cfg.set_containers(demo, &choice.word);
+            assert_eq!(cfg.project(demo).value_label(kind), choice.label);
         }
-        assert_eq!(seen, ["stop", "remove", "remove+volumes", "off"], "wraps");
+        cfg.set_containers(demo, "off");
         assert!(cfg.projects.is_empty(), "off leaves no entry");
-        cfg.cycle_project(demo, SettingKind::WorktreeContainers, -1);
+        cfg.set_containers(demo, "remove+volumes");
         assert_eq!(cfg.project(demo).worktree_containers, "remove+volumes");
         assert_eq!(
             cfg.project(Path::new("/tmp/other")).containers(),
@@ -4753,19 +4238,17 @@ mod tests {
             WorktreeContainers::RemoveVolumes
         );
 
-        let mut cfg: Config =
+        let cfg: Config =
             serde_json::from_str(r#"{"projects": {"/tmp/demo": {"worktree_containers": "nuke"}}}"#)
                 .unwrap();
         assert_eq!(cfg.project(demo).containers(), WorktreeContainers::Off);
-        cfg.cycle_project(demo, SettingKind::WorktreeContainers, 1);
-        assert_eq!(cfg.project(demo).worktree_containers, "stop");
     }
 
-    /// The QUICK PROMPT's harness: one name, cycled over every AGENT KIND,
+    /// The QUICK PROMPT's harness: one name, any AGENT KIND's that is on,
     /// read back through the fallback that steps around a harness switched
     /// off since it was chosen.
     #[test]
-    fn quick_prompt_kind_cycles_every_harness_and_persists() {
+    fn quick_prompt_kind_offers_every_harness_and_persists() {
         let names: Vec<String> = AgentKind::ALL
             .iter()
             .filter(|k| **k != AgentKind::Custom)
@@ -4775,16 +4258,15 @@ mod tests {
 
         let mut cfg = Config::default();
         assert_eq!(cfg.quick_prompt_kind(), AgentKind::Claude);
-        let (tab, row) = locate(SettingKind::QuickPromptKind).unwrap();
-        cfg.cycle(tab, row, 1);
-        assert_eq!(cfg.value_label(SettingKind::QuickPromptKind), "codex");
-        assert_eq!(cfg.quick_prompt_kind(), AgentKind::Codex);
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.quick_prompt_kind(), AgentKind::Claude);
+        let kind = SettingKind::QuickPromptKind;
+        assert_eq!(words(cfg.choices(kind)), names);
+        cfg.toggle_harness("grok");
+        assert!(!words(cfg.choices(kind)).contains(&"grok".into()));
+        cfg.choose(kind, "cursor");
+        assert_eq!(cfg.value_label(kind), "Cursor");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        cfg.cycle(tab, row, 2);
         cfg.save_to(&path).unwrap();
         assert_eq!(load_from(&path).quick_prompt_kind(), AgentKind::Cursor);
 
@@ -4795,7 +4277,7 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"quick_prompt_kind":"gemini"}"#).unwrap();
         assert_eq!(cfg.quick_prompt_kind(), AgentKind::Claude);
 
-        // The chosen harness switched off on the AGENTS TAB steps on to the
+        // The chosen harness switched off in Settings steps on to the
         // first one still enabled.
         let cfg: Config = serde_json::from_str(
             r#"{"quick_prompt_kind":"codex","codex_enabled":false,"claude_enabled":false}"#,
@@ -4819,8 +4301,7 @@ mod tests {
             "a bare Custom kind is never enabled: entries gate themselves"
         );
 
-        let (tab, row) = locate_in(&cfg, "codex", HarnessField::Enabled).unwrap();
-        cfg.cycle(tab, row, 0);
+        cfg.toggle_harness("codex");
         assert!(!cfg.codex_enabled);
         assert!(!cfg.kind_enabled(AgentKind::Codex));
         assert_eq!(
@@ -4837,10 +4318,9 @@ mod tests {
             !cfg.enabled_kinds().contains(&AgentKind::Custom),
             "a bare Custom kind never lists"
         );
-        // ←/→ toggle a bool just like Enter does.
-        cfg.cycle(tab, row, -1);
+        cfg.toggle_harness("codex");
         assert!(cfg.codex_enabled);
-        cfg.cycle(tab, row, 1);
+        cfg.toggle_harness("codex");
         assert!(!cfg.codex_enabled);
 
         let dir = tempfile::tempdir().unwrap();
@@ -4905,16 +4385,10 @@ mod tests {
             let row = AccountRow::Account("claude-b".into());
             cfg.set_link_browser("claude-b", None);
             assert!(!cfg.harnesses.contains_key("claude-b"));
-            assert!(!cfg.account_value(&row).contains("links in"));
             let hint = cfg.account_hint(&row);
             assert!(hint.ends_with("open in the default browser"), "{hint}");
 
             cfg.set_link_browser("claude-b", crate::open_url::parse("Chrome Work"));
-            let value = cfg.account_value(&row);
-            assert!(
-                value.starts_with("on · links in Chrome · Work · "),
-                "{value}"
-            );
             let hint = cfg.account_hint(&row);
             assert!(hint.ends_with("open in Chrome · Work"), "{hint}");
             assert_eq!(cfg.link_browser("claude"), None, "its alone");
@@ -4935,7 +4409,7 @@ mod tests {
         });
     }
 
-    /// A second Claude account's own entry survives the Accounts tab
+    /// A second Claude account's own entry survives Settings
     /// saving its section — the map is written back typed — and the
     /// account is a place a Claude session can be carried to, and back; a
     /// Codex row has nowhere to go.
@@ -5022,9 +4496,7 @@ mod tests {
         let offered = cfg.offered_harnesses();
         assert_eq!(offered.len(), 6);
         assert_eq!(offered[5], (AgentKind::Custom, Some("agy".into())));
-        let rows = cfg.agent_rows();
-        assert!(rows.contains(&("off".to_string(), HarnessField::Enabled)));
-        assert!(rows.contains(&("broken".to_string(), HarnessField::Enabled)));
+        assert_eq!(cfg.agent_value("off", HarnessField::Enabled), "off");
         assert!(
             cfg.agent_hint("broken", HarnessField::Enabled)
                 .contains("broken:"),
@@ -5138,21 +4610,13 @@ mod tests {
         assert_eq!(cfg.default_effort(AgentKind::OpenCode), None);
         assert_eq!(AgentKind::parse("opencode"), Some(AgentKind::OpenCode));
         assert_eq!(AgentKind::OpenCode.cli_program(), "opencode");
-        assert!(locate_in(&cfg, "opencode", HarnessField::Model).is_some());
+        assert!(cfg.agent_fields("opencode").contains(&HarnessField::Model));
         assert!(
-            locate_in(&cfg, "opencode", HarnessField::Effort).is_none(),
+            !cfg.agent_fields("opencode").contains(&HarnessField::Effort),
             "no Effort row"
         );
-        cfg.set_default("claude", HarnessField::Effort, "xhigh");
-        let (tab, row) = locate_in(&cfg, "claude", HarnessField::Effort).unwrap();
-        cfg.cycle(tab, row, 1);
+        cfg.choose_agent("claude", HarnessField::Effort, "max");
         assert_eq!(cfg.agent_value("claude", HarnessField::Effort), "max");
-        cfg.cycle(tab, row, 1);
-        assert_eq!(
-            cfg.agent_value("claude", HarnessField::Effort),
-            DEFAULT_CHOICE,
-            "wraps"
-        );
         cfg.set_default("claude", HarnessField::Effort, DEFAULT_CHOICE);
         // Cursor: the family is the model; the effort only counts when
         // that family ships it.
@@ -5191,69 +4655,42 @@ mod tests {
             Some("high-fast")
         );
 
-        // The settings rows walk the same choice lists the submenus show.
-        let (tab, row) = locate_in(&cfg, "claude", HarnessField::Model).unwrap();
-        cfg.set_default("claude", HarnessField::Model, "default");
-        cfg.cycle(tab, row, 1);
-        assert_eq!(cfg.stored("claude", HarnessField::Model), "fable");
-        cfg.cycle(tab, row, -1);
-        assert_eq!(cfg.stored("claude", HarnessField::Model), "default");
-        let (tab, row) = locate_in(&cfg, "codex", HarnessField::Effort).unwrap();
-        cfg.cycle(tab, row, 0);
+        // Settings offers the same lists the submenus show.
         assert_eq!(
-            cfg.stored("codex", HarnessField::Effort),
-            "xhigh",
-            "activate steps forward from high"
+            words(cfg.agent_choices("claude", HarnessField::Model)),
+            model_choices(AgentKind::Claude, None)
         );
+        cfg.choose_agent("claude", HarnessField::Model, "fable");
+        assert_eq!(cfg.stored("claude", HarnessField::Model), "fable");
     }
 
+    /// Cursor's efforts are its model's: none until one is picked, and a
+    /// new model keeps the effort only when it has it too.
     #[test]
     fn cursor_settings_rows_follow_the_family() {
         let mut cfg = Config::default();
-        let (tab, model_row) = locate_in(&cfg, "cursor", HarnessField::Model).unwrap();
-        let (_, effort_row) = locate_in(&cfg, "cursor", HarnessField::Effort).unwrap();
-        // No family: the effort row is n/a and does not cycle.
+        let efforts = |cfg: &Config| words(cfg.agent_choices("cursor", HarnessField::Effort));
+        let effort = |cfg: &Config| cfg.stored("cursor", HarnessField::Effort);
         assert_eq!(cfg.agent_value("cursor", HarnessField::Effort), "n/a");
-        cfg.cycle(tab, effort_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "default");
-        // default → auto (still no efforts) → claude-fable-5, which has no
-        // bare id, so the effort lands on its fallback at once.
-        cfg.cycle(tab, model_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Model), "auto");
-        assert_eq!(cfg.agent_value("cursor", HarnessField::Effort), "n/a");
-        cfg.cycle(tab, model_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Model), "claude-fable-5");
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "high");
-        cfg.cycle(tab, effort_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "xhigh");
-        cfg.cycle(tab, effort_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "max");
-        // fable-5-thinking has max; Opus 5 doesn't → back to its fallback.
-        cfg.cycle(tab, model_row, 1);
-        assert_eq!(
-            cfg.stored("cursor", HarnessField::Model),
-            "claude-fable-5-thinking"
-        );
-        assert_eq!(
-            cfg.stored("cursor", HarnessField::Effort),
-            "max",
-            "a shared effort survives"
-        );
-        cfg.cycle(tab, model_row, 1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Model), "claude-opus-5");
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "high");
-        cfg.cycle(tab, effort_row, 1);
-        assert_eq!(
-            cfg.stored("cursor", HarnessField::Effort),
-            "high-fast",
+        assert!(efforts(&cfg).is_empty());
+        cfg.choose_agent("cursor", HarnessField::Model, "auto");
+        assert!(efforts(&cfg).is_empty());
+        // No bare id, so the effort lands on its fallback at once.
+        cfg.choose_agent("cursor", HarnessField::Model, "claude-fable-5");
+        assert_eq!(effort(&cfg), "high");
+        cfg.choose_agent("cursor", HarnessField::Effort, "max");
+        cfg.choose_agent("cursor", HarnessField::Model, "claude-fable-5-thinking");
+        assert_eq!(effort(&cfg), "max", "a shared effort survives");
+        // Opus 5 has no max: back to its fallback.
+        cfg.choose_agent("cursor", HarnessField::Model, "claude-opus-5");
+        assert_eq!(effort(&cfg), "high");
+        assert!(
+            efforts(&cfg).contains(&"high-fast".into()),
             "-fast rides in the effort"
         );
-        // A family with a bare id offers default again, and ← wraps onto
-        // its last fast variant.
-        cfg.set_default("cursor", HarnessField::Model, "gpt-5.3-codex");
-        cfg.set_default("cursor", HarnessField::Effort, "default");
-        cfg.cycle(tab, effort_row, -1);
-        assert_eq!(cfg.stored("cursor", HarnessField::Effort), "xhigh-fast");
+        // A family with a bare id offers default again.
+        cfg.choose_agent("cursor", HarnessField::Model, "gpt-5.3-codex");
+        assert!(efforts(&cfg).contains(&DEFAULT_CHOICE.into()));
     }
 
     #[test]
@@ -5498,71 +4935,17 @@ mod tests {
     }
 
     #[test]
-    fn tabs_cover_every_setting_once_and_rows_match() {
-        with_empty_config(|| {
-            // Every SettingKind appears exactly once across the tabs.
-            let mut kinds: Vec<SettingKind> = all_settings().map(|(_, _, s)| s.kind).collect();
-            let total = kinds.len();
-            kinds.sort_by_key(|k| format!("{k:?}"));
-            kinds.dedup();
-            assert_eq!(kinds.len(), total, "a kind repeats across tabs");
-
-            // Each tab's rows walk its own index space, in order.
-            for (t, tab) in SETTINGS_TABS.iter().enumerate() {
-                let indices: Vec<usize> = settings_rows(t, 1)
-                    .into_iter()
-                    .filter_map(|row| row.index())
-                    .collect();
-                assert_eq!(
-                    indices,
-                    (0..tab_len(t, 1)).collect::<Vec<_>>(),
-                    "{} rows",
-                    tab.title
-                );
-            }
-
-            // A value tab carries headers exactly when its rows name
-            // groups; Keys and Accounts always do.
-            for (t, tab) in SETTINGS_TABS.iter().enumerate() {
-                let headers = settings_rows(t, 1)
-                    .into_iter()
-                    .filter(|row| matches!(row, SettingsRow::Header(_)))
-                    .count();
-                match tab.body {
-                    TabBody::Values(settings) | TabBody::Project(settings) => {
-                        let grouped = settings.iter().any(|s| !s.group.is_empty());
-                        assert_eq!(headers > 0, grouped, "{}", tab.title);
-                    }
-                    TabBody::Keys => assert!(headers > 0, "the Keys tab groups its rows"),
-                    TabBody::Accounts => assert!(headers > 0, "the Accounts tab groups its rows"),
-                    TabBody::Presets => assert_eq!(headers, 2, "orion's presets, then yours"),
-                    TabBody::Automations => assert_eq!(
-                        headers,
-                        1 + crate::automations::Automation::ALL.len(),
-                        "the caps, then a section per automation"
-                    ),
-                }
-            }
-        });
+    fn a_setting_is_declared_once() {
+        let mut kinds: Vec<String> = all_settings().map(|s| format!("{:?}", s.kind)).collect();
+        let total = kinds.len();
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(kinds.len(), total, "a kind repeats");
     }
 
-    /// Settings is seven tabs, and General holds what is left of orion's
-    /// own switches under three groups.
+    /// General's rows under their four headings, and a project's.
     #[test]
-    fn settings_is_seven_tabs_and_general_has_four_groups() {
-        let titles: Vec<&str> = SETTINGS_TABS.iter().map(|t| t.title).collect();
-        assert_eq!(
-            titles,
-            [
-                "General",
-                "Accounts",
-                "Projects",
-                "Presets",
-                "Factory",
-                "Connections",
-                "Keys"
-            ]
-        );
+    fn general_has_four_groups_and_a_project_its_rows() {
         let general: Vec<(&str, &str)> = GENERAL_SETTINGS
             .iter()
             .map(|s| (s.group, s.label))
@@ -5570,6 +4953,7 @@ mod tests {
         assert_eq!(
             general,
             [
+                ("Launching", "New agents on"),
                 ("Launching", "Follow new session"),
                 ("Launching", "Open files in"),
                 ("Launching", "Stop idle stacks after"),
@@ -5596,171 +4980,33 @@ mod tests {
         );
     }
 
+    /// A CLI added in config.json has its rows in Settings, but the effort
+    /// it doesn't take, and the picker offers it after the built-ins, all
+    /// with no code change.
     #[test]
-    fn accounts_tab_groups_its_rows_per_harness() {
+    fn a_registry_entry_gets_its_rows_and_its_place_in_the_picker() {
         with_empty_config(|| {
-            let tab = accounts_tab();
-            assert_eq!(SETTINGS_TABS[tab].title, "Accounts");
-            let cfg = Config::load();
-
-            // Read the rows back the way the screen shows them: the head's
-            // rows first, under no header, then a header and the labels
-            // under it, with a blank between sections.
-            let mut sections: Vec<(String, Vec<String>)> = vec![(String::new(), Vec::new())];
-            for row in settings_rows(tab, 1) {
-                match row {
-                    SettingsRow::Header(title) => sections.push((title, Vec::new())),
-                    SettingsRow::Setting(i) => {
-                        let label = match (ACCOUNTS_HEAD.get(i), cfg.account_row(i)) {
-                            (Some(spec), _) => spec.label.to_string(),
-                            (None, Some(AccountRow::Account(id))) => id,
-                            (None, Some(AccountRow::Add)) => "Add account".to_string(),
-                            (None, None) => cfg
-                                .agent_row(i)
-                                .map(|(_, field)| field.label().to_string())
-                                .expect("every Accounts row resolves"),
-                        };
-                        sections.last_mut().unwrap().1.push(label);
-                    }
-                    SettingsRow::Blank => {
-                        assert!(!sections[0].1.is_empty(), "no leading blank")
-                    }
-                    SettingsRow::Hotkey(_) | SettingsRow::Note(_) => unreachable!(),
-                }
-            }
-            assert_eq!(
-                sections,
-                vec![
-                    (String::new(), vec!["New agents on".to_string()]),
-                    (
-                        "Claude accounts".to_string(),
-                        vec!["claude".to_string(), "Add account".to_string()]
-                    ),
-                    (
-                        "Claude".to_string(),
-                        vec![
-                            "Enabled".to_string(),
-                            "Model".to_string(),
-                            "Effort".to_string()
-                        ]
-                    ),
-                    (
-                        "Codex".to_string(),
-                        vec![
-                            "Enabled".to_string(),
-                            "Model".to_string(),
-                            "Effort".to_string()
-                        ]
-                    ),
-                    (
-                        "Cursor".to_string(),
-                        vec![
-                            "Enabled".to_string(),
-                            "Model".to_string(),
-                            "Effort".to_string()
-                        ]
-                    ),
-                    (
-                        "Grok Build".to_string(),
-                        vec![
-                            "Enabled".to_string(),
-                            "Model".to_string(),
-                            "Effort".to_string()
-                        ]
-                    ),
-                    (
-                        "OpenCode".to_string(),
-                        vec!["Enabled".to_string(), "Model".to_string()]
-                    ),
-                ]
-            );
-
-            // One blank line separates the sections and nothing else does.
-            let blanks = settings_rows(tab, 1)
-                .into_iter()
-                .filter(|row| *row == SettingsRow::Blank)
-                .count();
-            assert_eq!(blanks, sections.len() - 1);
-        });
-    }
-
-    /// A new CLI in the registry grows its own Accounts section — model and
-    /// effort rows included — with no code change, and the picker offers
-    /// it in the same order.
-    #[test]
-    fn accounts_tab_grows_a_section_per_registry_entry() {
-        with_empty_config(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("config.json");
-            std::fs::write(
-                &path,
+            let mut cfg: Config = serde_json::from_str(
                 r#"{"harnesses": {
                     "agy": {"model_default": "big-1", "models": [{"id": "big-1"}, {"id": "big-2"}]}
                 }}"#,
             )
             .unwrap();
-            with_config_path(path, || {
-                let tab = accounts_tab();
-                let cfg = Config::load();
-                let sections: Vec<String> = settings_rows(tab, 1)
-                    .into_iter()
-                    .filter_map(|row| match row {
-                        SettingsRow::Header(title) => Some(title),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(
-                    sections,
-                    vec![
-                        "Claude accounts",
-                        "Claude",
-                        "Codex",
-                        "Cursor",
-                        "Grok Build",
-                        "OpenCode",
-                        "agy"
-                    ]
-                );
-                let (_, model_row) =
-                    locate_agent("agy", HarnessField::Model).expect("the newcomer locates");
-                assert_eq!(cfg.agent_value("agy", HarnessField::Model), "big-1");
-                assert!(
-                    locate_agent("agy", HarnessField::Effort).is_none(),
-                    "a CLI added by its name takes no effort"
-                );
-                assert_eq!(
-                    tab_len(tab, 1),
-                    ACCOUNTS_HEAD.len() + cfg.account_rows().len() + cfg.agent_rows().len()
-                );
-                // ... and the picker offers it after the built-ins.
-                let offered = cfg.offered_harnesses();
-                assert_eq!(
-                    offered.last(),
-                    Some(&(AgentKind::Custom, Some("agy".to_string())))
-                );
-                // Cycling its model row walks its own list in the map
-                // entry a save persists.
-                let mut cfg = cfg;
-                cfg.cycle(tab, model_row, 0);
-                assert_eq!(cfg.harnesses["agy"].model_default.as_deref(), Some("big-2"));
-                cfg.cycle(tab, model_row, 0);
-                assert_eq!(
-                    cfg.harnesses["agy"].model_default.as_deref(),
-                    Some("default")
-                );
-            });
-        });
-    }
-
-    #[test]
-    fn every_tab_holds_something() {
-        with_empty_config(|| {
-            assert!(tab_count() >= 2);
-            for (t, tab) in SETTINGS_TABS.iter().enumerate() {
-                assert!(tab_len(t, 1) > 0, "{} is empty", tab.title);
-                assert!(!tab.title.is_empty());
-            }
-            assert_eq!(tab_len(keys_tab(), 1), crate::keymap::ACTIONS.len());
+            assert_eq!(
+                cfg.agent_fields("agy"),
+                [HarnessField::Enabled, HarnessField::Model]
+            );
+            assert_eq!(cfg.agent_value("agy", HarnessField::Model), "big-1");
+            assert_eq!(
+                cfg.offered_harnesses().last(),
+                Some(&(AgentKind::Custom, Some("agy".to_string())))
+            );
+            // What its model row is set to goes to the map entry a save
+            // persists.
+            let models = words(cfg.agent_choices("agy", HarnessField::Model));
+            assert_eq!(models, [DEFAULT_CHOICE, "big-1", "big-2"]);
+            cfg.choose_agent("agy", HarnessField::Model, "big-2");
+            assert_eq!(cfg.harnesses["agy"].model_default.as_deref(), Some("big-2"));
         });
     }
 
@@ -5793,43 +5039,22 @@ mod tests {
         );
     }
 
-    /// Connections is four sections in the design's order: AWAY AND PHONE
-    /// and SLACK with their rows and values (5.2), MICROSOFT 365's status
-    /// row, and GITHUB AND LINEAR's two switches, on.
+    /// What the connections' rows say out of the box.
     #[test]
-    fn connections_is_four_sections_in_order() {
-        let tab = SETTINGS_TABS
-            .iter()
-            .position(|t| t.title == "Connections")
-            .unwrap();
-        let headers: Vec<String> = settings_rows(tab, 1)
-            .into_iter()
-            .filter_map(|row| match row {
-                SettingsRow::Header(title) => Some(title),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            headers,
-            [
-                "AWAY AND PHONE · Slack DM from Orion",
-                "SLACK",
-                "MICROSOFT 365",
-                "GITHUB AND LINEAR · through gh and project keys"
-            ]
-        );
+    fn the_connections_rows_read_as_words() {
         let mut cfg = Config::default();
-        let rows: Vec<(&str, String)> = CONNECTIONS_SETTINGS
+        let rows: Vec<(&str, String)> = AWAY_SETTINGS
             .iter()
-            .filter(|spec| matches!(spec.kind, SettingKind::Away(_) | SettingKind::Slack(_)))
+            .chain(SLACK_SETTINGS)
             .map(|spec| (spec.label, cfg.value_label(spec.kind)))
             .collect();
         let want = [
             ("Away when the screen locks", "on"),
-            ("Away after no keys or mouse", "10m"),
+            ("Away after no keys or mouse", "10 minutes"),
             ("Away by hand", "⌘⇧A"),
             ("Send to your phone while away", "questions, plans, crashes"),
             ("Quiet hours", "22:00 to 07:00"),
+            ("Workspace", NOT_CONNECTED),
             ("Direct messages", "every message"),
             ("Mentions of you", "every channel"),
             ("Threads you're in", "new replies"),
@@ -5838,36 +5063,26 @@ mod tests {
             ("Banner and sound", "DMs and mentions"),
         ];
         assert_eq!(rows, want.map(|(l, v)| (l, v.to_string())).to_vec());
-        for spec in CONNECTIONS_SETTINGS {
-            if let SettingKind::Connection(_) = spec.kind {
-                assert!(spec.kind.is_status());
-                assert_eq!(cfg.value_label(spec.kind), NOT_CONNECTED);
-            } else if matches!(
-                spec.kind,
-                SettingKind::CodeReviews | SettingKind::LinearMentions
-            ) {
-                assert_eq!(cfg.value_label(spec.kind), "on");
-                cfg.cycle_kind(spec.kind, 1);
-                assert_eq!(cfg.value_label(spec.kind), "off");
-            }
+        for spec in GITHUB_LINEAR_SETTINGS {
+            assert_eq!(cfg.value_label(spec.kind), "on");
+            cfg.toggle(spec.kind);
         }
         assert!(!cfg.inbox.code_reviews && !cfg.inbox.linear_mentions);
     }
 
-    /// MICROSOFT 365's two switches sit under its status row, on by
-    /// default, and step `microsoft.footer_meeting` and
-    /// `microsoft.takeaways`.
+    /// MICROSOFT 365's switches sit under its account, the first two on,
+    /// and flip `microsoft.footer_meeting`, `microsoft.takeaways` and
+    /// `microsoft.takeaways_every_meeting`.
     #[test]
     fn microsoft_rows_switch_their_keys() {
-        let rows: Vec<(&str, SettingKind)> = CONNECTIONS_SETTINGS
+        let rows: Vec<(&str, SettingKind)> = MICROSOFT_SETTINGS
             .iter()
-            .filter(|spec| spec.group == "MICROSOFT 365")
             .map(|spec| (spec.label, spec.kind))
             .collect();
         assert_eq!(
             rows,
             [
-                ("Status", SettingKind::Connection(Connection::Microsoft)),
+                ("Account", SettingKind::Connection(Connection::Microsoft)),
                 (
                     "Next meeting in the footer",
                     SettingKind::MicrosoftFooterMeeting
@@ -5884,13 +5099,13 @@ mod tests {
         );
         let mut cfg = Config::default();
         assert_eq!(cfg.value_label(SettingKind::MicrosoftFooterMeeting), "on");
-        cfg.cycle_kind(SettingKind::MicrosoftFooterMeeting, 1);
+        cfg.toggle(SettingKind::MicrosoftFooterMeeting);
         assert!(!cfg.microsoft.footer_meeting);
         assert_eq!(cfg.value_label(SettingKind::MicrosoftFooterMeeting), "off");
-        cfg.cycle_kind(SettingKind::MicrosoftTakeaways, 0);
+        cfg.toggle(SettingKind::MicrosoftTakeaways);
         assert!(!cfg.microsoft.takeaways);
         assert_eq!(cfg.value_label(SettingKind::MicrosoftEveryMeeting), "off");
-        cfg.cycle_kind(SettingKind::MicrosoftEveryMeeting, 0);
+        cfg.toggle(SettingKind::MicrosoftEveryMeeting);
         assert!(cfg.microsoft.takeaways_every_meeting);
     }
 
@@ -5911,7 +5126,7 @@ mod tests {
         assert!(SettingKind::TakeawaysLink.is_project());
 
         let mut cfg = Config::default();
-        assert!(cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1));
+        cfg.toggle_project(repo, SettingKind::TakeawaysLink);
         assert!(cfg.set_project_text(repo, SettingKind::About, "  The web app.  "));
         let web = cfg.project(repo);
         assert!(!web.takeaways);
@@ -5928,7 +5143,7 @@ mod tests {
         assert_eq!(load_from(&path).project(repo), web);
 
         // Back on the defaults, the entry goes.
-        cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
+        cfg.toggle_project(repo, SettingKind::TakeawaysLink);
         cfg.set_project_text(repo, SettingKind::About, "");
         assert!(cfg.projects.is_empty());
     }
@@ -5949,8 +5164,8 @@ mod tests {
         assert!(!cfg.knowledge_on(&plain));
         assert!(cfg.knowledge_on(&harvested));
 
-        assert!(cfg.cycle_project(&plain, SettingKind::Knowledge, 1));
-        assert!(cfg.cycle_project(&harvested, SettingKind::Knowledge, 1));
+        cfg.toggle_project(&plain, SettingKind::Knowledge);
+        cfg.toggle_project(&harvested, SettingKind::Knowledge);
         assert!(cfg.knowledge_on(&plain));
         assert!(!cfg.knowledge_on(&harvested));
         assert_eq!(cfg.project(&plain).knowledge, Some(true));
@@ -5960,25 +5175,25 @@ mod tests {
         cfg.save_to(&path).unwrap();
         assert_eq!(load_from(&path).project(&plain), cfg.project(&plain));
 
-        cfg.cycle_project(&plain, SettingKind::Knowledge, 1);
-        cfg.cycle_project(&harvested, SettingKind::Knowledge, 1);
+        cfg.toggle_project(&plain, SettingKind::Knowledge);
+        cfg.toggle_project(&harvested, SettingKind::Knowledge);
         assert!(cfg.projects.is_empty(), "back on what the checkout implies");
     }
 
     /// DICTATION's **Microphone** opens on auto — the built-in mic when
-    /// paired headphones took the default input — steps through its
+    /// paired headphones took the default input — offers its
     /// standing choices, keeps a device named by hand, and a config from
     /// before it reads as auto.
     #[test]
-    fn dictation_mic_row_defaults_to_auto_and_steps() {
+    fn dictation_mic_row_defaults_to_auto() {
         let mut cfg = Config::default();
         assert_eq!(cfg.value_label(SettingKind::DictationMic), "auto");
-        cfg.cycle_kind(SettingKind::DictationMic, 1);
-        assert_eq!(cfg.dictation_mic, "built-in");
-        cfg.cycle_kind(SettingKind::DictationMic, 1);
+        assert_eq!(
+            words(cfg.choices(SettingKind::DictationMic))[..3],
+            ["auto", "built-in", "system"]
+        );
+        cfg.choose(SettingKind::DictationMic, "system");
         assert_eq!(cfg.dictation_mic, "system");
-        cfg.cycle_kind(SettingKind::DictationMic, 1);
-        assert_eq!(cfg.dictation_mic, "auto");
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
@@ -5991,49 +5206,40 @@ mod tests {
         assert_eq!(load_from(&path).dictation_mic, "auto");
     }
 
-    /// **Stop idle stacks after** opens on 2h, steps its spans round, and
+    /// **Stop idle stacks after** opens on 2h, offers its spans, and
     /// shows a hand-typed one as written.
     #[test]
-    fn idle_stack_stop_row_steps_its_spans() {
+    fn idle_stack_stop_row_offers_its_spans() {
         let mut cfg = Config::default();
         assert_eq!(cfg.value_label(SettingKind::IdleStackStop), "2h");
-        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
-        assert_eq!(cfg.stacks.idle_stop, "4h");
-        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
-        cfg.cycle_kind(SettingKind::IdleStackStop, 1);
         assert_eq!(
-            cfg.value_label(SettingKind::IdleStackStop),
-            "off",
-            "wraps round"
+            words(cfg.choices(SettingKind::IdleStackStop)),
+            IDLE_STOP_CHOICES
         );
+        cfg.choose(SettingKind::IdleStackStop, "4h");
+        assert_eq!(cfg.stacks.idle_stop, "4h");
         cfg.stacks.idle_stop = "90M".into();
         assert_eq!(cfg.value_label(SettingKind::IdleStackStop), "90m");
     }
 
-    /// The AWAY AND PHONE and SLACK rows step and type as their values say.
+    /// The AWAY AND PHONE and SLACK rows pick and type as their values say.
     #[test]
-    fn away_and_slack_rows_step_and_type() {
+    fn away_and_slack_rows_pick_and_type() {
         let mut cfg = Config::default();
-        cfg.cycle_kind(SettingKind::Away(AwayField::Idle), 1);
-        assert_eq!(cfg.away.idle_minutes, 15);
-        cfg.cycle_kind(SettingKind::Away(AwayField::Idle), -1);
-        cfg.cycle_kind(SettingKind::Away(AwayField::Idle), -1);
-        cfg.cycle_kind(SettingKind::Away(AwayField::Idle), -1);
-        assert_eq!(cfg.value_label(SettingKind::Away(AwayField::Idle)), "never");
-        cfg.cycle_kind(SettingKind::Away(AwayField::Phone), 1);
+        let idle = SettingKind::Away(AwayField::Idle);
         assert_eq!(
-            cfg.away.phone_label(),
-            "questions, plans, crashes, finished turns"
+            labels(cfg.choices(idle))[..2],
+            ["never", "5 minutes"].map(String::from)
         );
-        cfg.cycle_kind(SettingKind::Away(AwayField::Phone), -1);
-        cfg.cycle_kind(SettingKind::Away(AwayField::Phone), -1);
-        assert_eq!(cfg.away.phone_label(), "nothing");
-        cfg.cycle_kind(SettingKind::Away(AwayField::ScreenLock), 0);
-        assert!(!cfg.away.screen_lock);
-        cfg.cycle_kind(SettingKind::Slack(SlackField::Banner), 1);
+        cfg.choose(idle, "15");
+        assert_eq!(cfg.away.idle_minutes, 15);
+        let phone = SettingKind::Away(AwayField::Phone);
+        cfg.choose(phone, "questions, plans, crashes, finished turns");
+        assert!(cfg.away.phone.contains(&PhoneKind::Done));
+        cfg.choose(phone, "nothing");
+        assert!(cfg.away.phone.is_empty());
+        cfg.choose(SettingKind::Slack(SlackField::Banner), "every message");
         assert_eq!(cfg.slack.banner, BannerWhen::Every);
-        cfg.cycle_kind(SettingKind::Slack(SlackField::Dms), 0);
-        assert_eq!(cfg.value_label(SettingKind::Slack(SlackField::Dms)), "off");
 
         let quiet = SettingKind::Away(AwayField::Quiet);
         assert!(quiet.is_text() && !quiet.is_project());

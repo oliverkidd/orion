@@ -3,7 +3,7 @@
 <sub>[← README](../README.md) · [Keys](keys.md) · [Commands](commands.md) · [Sessions](sessions.md) · [Configuration](configuration.md) · [How it works](how-it-works.md)</sub>
 
 Every binding below is a default, and every one of them is rebindable by hand in `config.json`'s
-`keybindings`; the SETTINGS OVERLAY's Keys tab (`s` or `⌘,`) lists every action and its chord —
+`keybindings`; Settings › Shortcuts (`s` or `⌘,`) lists every action and its chord —
 see [Configuration](configuration.md#hand-edited). An action with no key at all is
 still one keystroke away: the COMMAND PALETTE (`⌘⇧P`, or `:`) lists every action by name with
 its key, and `Enter` runs it.
@@ -22,11 +22,11 @@ its key, and `Enter` runs it.
   border is too narrow for every key, whole keys drop off its right end, the modal's main verb and
   its way out (`Esc`) last; a key is never cut in half.
 - **A modal's explanation** of the row or setting under its cursor is a dim line inside the frame,
-  right above the keys — in the SETTINGS OVERLAY, the COMMAND PALETTE, setup.
+  right above the keys — in SETTINGS, the COMMAND PALETTE, setup.
 - **One spelling and one colour for every key.** A letter under a modifier is its capital — `⌘K`,
   `^K`, `⌥P`, `⇧A` — and a bare letter is the letter you type (`t`). Every key label is drawn in the
   theme's accent — in the footer, on a modal's border, in the new-agent box's header, the COMMAND
-  PALETTE's key column, Help, the Keys tab — and what it does in dim grey. A key that belongs to an action is always
+  PALETTE's key column, Help, Settings › Shortcuts — and what it does in dim grey. A key that belongs to an action is always
   spelled from the live keymap, so a rebind shows up everywhere at once, and its `⌘` chord is the
   one printed; a modal's own keys come from the same table its key handler reads.
 - **Focus is visible.** With the screen split — the grid and the pane beside or under it — the
@@ -60,7 +60,7 @@ its key, and `Enter` runs it.
   | Key | In a modal |
   |---|---|
   | `Tab` / `⇧Tab` | the keys to the next / the previous panel, round either end — the one holding them wears the accent |
-  | `←` / `→` | sideways inside the panel with the keys: its tabs, the value of the row under the cursor, a span, a fold. Never into another panel |
+  | `←` / `→` | sideways inside the panel with the keys: its tabs, a form field's choices, a span, a fold. Never into another panel |
   | `↑` / `↓` | the rows of the panel with the keys; never off its edge into another panel |
   | `PgUp` / `PgDn`, `Home` / `End` | a page; the first and the last |
   | `Enter` | act on the row; on a list that feeds another panel, that panel takes the keys |
@@ -69,9 +69,8 @@ its key, and `Enter` runs it.
   So in the TODOS MODAL `←`/`→` walk the project tabs and `Tab` goes over to the DONE panel, where
   `←`/`→` turn its span; in the diff viewer `Tab` walks commits, files and diff, and `←`/`→` in
   the diff go nowhere. Where a filter's caret has the plain arrows, `⇧←`/`⇧→` still walk the tabs.
-  A modal of one panel under a tab strip — the SETTINGS OVERLAY, the FILE TABS — has `Tab` as its
-  big move too: the next tab. The overlay's Projects tab is two panels, so there `Tab` goes between
-  them, and `←`/`→` in its list walk the tabs. A form steps its fields on `Tab`; a text box keeps `Tab` for itself
+  A modal of one panel under a tab strip — the FILE TABS — has `Tab` as its big move too: the next
+  tab. A form steps its fields on `Tab`; a text box keeps `Tab` for itself
   (the QUICK PROMPT's harness, a path's completion).
 - **The grid's own keys are few and bare.** Arrows walk the rows; a handful of letters act on the
   row under the cursor (below). Everything else lives behind `⌘O` (open outside orion), the
@@ -89,7 +88,7 @@ Ghostty config.
 | New agent | `⌘N` | the QUICK PROMPT, aimed at the checkout under the cursor (below) |
 | New agent in a new worktree | `⌘⇧N` | the QUICK PROMPT aimed at **+ new worktree** of the project under the cursor, its branch already named: type the task, and `Enter` cuts the worktree and starts the agent in it |
 | Select model | `⌘/` | a searchable model list for the QUICK PROMPT, opening the box first when it isn't up; type to narrow, `Enter` picks |
-| Cycle effort | `⌘Y`, `⌘?` (`⇧⌘/`) | step the effort (`default`, low, high, …) of the model the QUICK PROMPT is set to, shown in its header at once, and the Accounts tab default with it; with no box up, that default alone. macOS keeps `⇧⌘/` for every app's Help menu, so in Ghostty it opens Help and only `⌘Y` arrives; it stays bound for a terminal that lets it through, however that spells the press — `/` with ⇧, `?` with or without it |
+| Cycle effort | `⌘Y`, `⌘?` (`⇧⌘/`) | step the effort (`default`, low, high, …) of the model the QUICK PROMPT is set to, shown in its header at once, and its default in Settings with it; with no box up, that default alone. macOS keeps `⇧⌘/` for every app's Help menu, so in Ghostty it opens Help and only `⌘Y` arrives; it stays bound for a terminal that lets it through, however that spells the press — `/` with ⇧, `?` with or without it |
 | Select worktree | `⌘.` | which checkout the next agent runs in, opening the box first; type to narrow, or **+ new worktree**, or any branch with no checkout yet — a teammate's included |
 | Needs you | `⌘K` | the NEEDS YOU board: everything waiting on you — agents, Linear, code reviews, Slack, meetings — and, as soon as you type, the fuzzy jump across every project, worktree, session, open pull request, open Linear issue and open todo (below); the jump list's last row opens a folder as a project |
 | Go to file | `⌘P` | the FILE FINDER for the selected worktree |
@@ -104,7 +103,7 @@ Ghostty config.
 | Automations | `⌘J` | the AUTOMATIONS overview: what orion runs on its own — the PR fixer, the bug fixer, week in review and the rest — and what each is doing now; they are set up in Settings › Factory ([Sessions](sessions.md#automations)) |
 | Toggle pane | `⌘⇧J` | fold the pane beside the grid away or bring it back, from the grid or from inside the pane |
 | Full-screen session | `⌘F` | give the session in the pane the whole screen, or bring it back down |
-| Settings | `⌘,`, `s` | the SETTINGS OVERLAY |
+| Settings | `⌘,`, `s` | [SETTINGS](#settings) |
 | Away by hand | `⌘⇧A` | nothing opens: you count as away until your next key in any orion, so a session that starts waiting or crashes goes to your phone as a Slack DM ([phone bridge](how-it-works.md#phone-bridge)), and this Mac [stays awake](how-it-works.md#stay-awake), its lid shut too; the footer says when it is safe to shut. Archive is `⌘⇧X` |
 | Home | `⌘G` | HOME: orion's animation over the grid — the hunter, the name small in his chest, and one line under the sky, `Enter to begin`; `Esc`, `Enter` or an arrow comes back to the grid exactly as it was. With a newer release waiting that line reads `⇡ vX.Y.Z available · Enter to upgrade` on the upgrade's green, and `Enter` asks to install it — once: turned down, it begins again. A click on the footer's `vX.Y.Z` does the same |
 | Restart orion | `⌘⇧R` | stop the DAEMON and every session in it, then start orion again, behind a confirm; agents resume, terminals start a new shell. In the pull requests modal and the PR review `⌘⇧R` is theirs (review, submit) |
@@ -152,7 +151,7 @@ The actions with no key of their own — **New agent — choose harness** (the N
 **Clean unused worktrees**, **Copy linked Linear issues**, **Run setup**, **Run week in review now**,
 **Review rules** (the RULE REVIEW, while rules wait on your sign-off),
 **Keyboard shortcuts**, **Open a folder as a project**, **Claude accounts**, **Connections**
-(Settings on its Connections tab),
+(Settings on its connections),
 **Open skills folder** (your Claude Code skills, `~/.claude/skills`, in the TREE BROWSER) — are
 in the COMMAND PALETTE and, where they apply to a row, its right-click menu. Bind any of them in
 `config.json`'s `keybindings`.
@@ -304,7 +303,7 @@ connected). Three columns:
    to review them, your projects' and any other repo's.
 3. **SLACK** — the Slack conversations waiting on you, once Slack is connected: direct messages,
    mentions of you, new replies in threads you've posted in, every message in the channels you
-   list, and messages with your keywords (Settings › Connections › SLACK). A card reads the
+   list, and messages with your keywords (Settings › Connections › Slack). A card reads the
    sender's name and the message's first line, then `direct message` or `#channel · mentions you`;
    a conversation's later messages move its one card on. It goes by itself when you post there
    later, in the same thread or at the top of the same DM or channel — over the **CALENDAR**. Under
@@ -341,7 +340,7 @@ waiting for you`, and so on — and nothing else.
 
 The grid's header carries the NEEDS YOU COUNT at its right end, `⌘K 4` in the waiting red —
 nothing at zero — and a click on it opens the board. What the LINEAR and CODE REVIEWS sections ask for is
-Settings › Connections › GITHUB AND LINEAR's ([Configuration](configuration.md#connections)).
+Settings › Connections › GitHub and Linear's ([Configuration](configuration.md#connections)).
 
 ### Replying to a Slack card
 
@@ -740,42 +739,37 @@ the whole thing. Each list's keys are on its bottom border — on a harness `? s
 COMMAND PALETTE says what the row under its
 cursor does on the line above them.
 
-In the SETTINGS OVERLAY, `Tab`/`⇧Tab`, `[`/`]` and the digits move between tabs, `↑`/`↓` move down
-the rows, and `←`/`→` cycle the selected row's value. The Keys tab lists every action and its
-chord, with nothing to edit: a binding changes in `config.json`'s `keybindings`, by hand. `⇧R`
-resets every setting, the bindings included (with a confirmation). The Projects tab is the projects
-on the left and the settings of the one under the cursor on the right: `↑`/`↓` pick a project,
-`Enter` or `Tab` goes to its settings, `Tab` or `Esc` back to the list, and `←`/`→` in the list walk
-the settings tabs. It opens on the project in hand; **Project settings** in a project tab's
-right-click menu goes straight to its settings. On the
-Accounts tab's **Claude accounts** rows, `Enter` signs the account in (asking for the email first),
-`r` gives it a nickname, `b` picks the browser and profile its links open in (type to narrow the
-list), `c` steps its ACCOUNT CHIP's colour, `g` gives the chip a letter or glyph of your own, `←`/`→`
-switch it on or off and `⌫` signs it out and removes it (the default account is only signed out);
-`Enter` on **Add account** asks for an email and signs it in ([Configuration](configuration.md#claude-accounts)). On the
-Connections tab's **Status** rows, `c` (or `Enter`) connects and `o` disconnects; MICROSOFT 365's
-`c` first asks for the organisation's client and tenant IDs when it has none, and a second `o`,
-signed out, clears them ([Configuration](configuration.md#connections)). On a project's
-**What it is**, `Enter` edits the line and `^R` writes it again. On the
-Presets tab the keys follow the row, and the frame names only the ones that work there: on one of
-orion's presets (**Used by orion**) `Enter` edits it and `^R` puts back orion's text while it holds
-yours, after a confirmation — it can't be deleted or renamed, so its row has neither; on one of
-**Yours** `Enter` edits, `^N` makes a new one and `^D` deletes it (with a confirmation); `Enter` on
-**+ New preset** makes one ([Sessions](sessions.md#agent-presets)). On the Factory tab — the
-factory's own rows, then a section per automation — `←`/`→` change **Agents working at once** (the
-one cap) and the **Factory account** (moving the factory's sessions there), `Enter` edits the row — **Extra steer** and
-week in review's **When** in a prompt, **Labels** in a pick of your Linear workspace's labels
-(`Space` ticks, `Enter` keeps them), **Whose** switches, **Preset** opens it on the Presets tab —
-`Space` turns the section's automation on or off, and `⌘U` (`^X`) picks another preset for it, `Esc`
-there coming back unchanged ([Sessions](sessions.md#automations)). In the editor of one of orion's,
-`^R` puts orion's text in its box — hinted only while the box holds something else. On a row whose
-program isn't on PATH — a Claude account, a harness's **Enabled** row, **Open files in** naming an
-app that isn't installed —
-`i` puts the command that installs it where the row's explanation was, `Enter` runs it in the editor
-modal and anything else leaves it unrun ([Installing editors and agent
+<a id="settings"></a>SETTINGS (`s` or `⌘,`) is one window in two panels: the menu on the left, the page it is on at
+the right. The menu has a page for everything, under five headings: **Orion** (General, Presets,
+Shortcuts), **Accounts** (each Claude account, each other agent, **+ Add account**), **Projects** (one
+each), **Factory** (limits, then one per automation) and **Connections** (Away and phone, Slack,
+Microsoft 365, GitHub and Linear). What the row under the cursor does is written along the bottom.
+
+| Key | What it does |
+|---|---|
+| `↑` / `↓` | the rows of the panel with the keys; `PgUp` / `PgDn` and `Home` / `End` go further |
+| `Tab` / `⇧Tab` | the other panel |
+| `Enter` | in the menu, go to the page; on a row, change it: a switch flips, a choice (`▾`) opens its list, and a line is typed where it stands. `Space` does the same on a page |
+| `←` / `→` | the page's tabs, on Presets and Shortcuts; `⇧←` / `⇧→` from the menu too |
+| `⌘↑` / `⌘↓` | the menu's previous / next heading |
+| any letter | search: every setting whose name matches, its page beside it as you move down the results; `Enter` goes to it |
+| `Esc` | back a step (a list, the search, the page, the menu), then close |
+
+No setting has a key of its own. What can be done to something is a row on its page: **Sign out** and
+**Remove account** on an account's, **Disconnect** on a connection's, **Reset all settings** at the foot of
+General. Those that take something away ask first, in place: `Enter` does it, `Esc` keeps it. In an
+open list a letter narrows it, `Enter` takes the row and `Esc` leaves it as it was. A program that isn't
+on this machine (an agent's CLI, a browser, an editor) has an **Install** row that names the command and
+runs it in the editor modal ([Installing editors and agent
 CLIs](configuration.md#installing-editors-and-agent-clis)). The installer's own output is the
 modal: `^Q` stops it, and when it exits the title says whether the program is on PATH now and
-`Enter` closes it.
+`Enter` closes it. In a narrow terminal one panel shows at a time.
+
+Settings opens where you left it for a minute after you close it. **Project settings** in a project
+tab's right-click menu goes straight to that project's page, and `⌘,` in Automations to the selected
+automation's. In the editor of one of orion's presets, `^R` puts orion's text in its box, hinted only
+while the box holds something else; **Delete this preset**, at the foot of the editor, is on your own
+alone.
 
 FIRST-RUN SETUP (**Orion setup**, while `onboarded` is unset, and from **Run setup** or `orion
 setup`) is the same kind of modal, five pages — Welcome · Claude · First project · Permissions (on a

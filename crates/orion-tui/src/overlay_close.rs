@@ -68,16 +68,16 @@ pub(crate) fn click_is_outside(overlay: &Overlay, pos: Position) -> bool {
 
 /// Dismiss the open overlay after a click landed outside it — "exactly as
 /// Esc would", which for half of them means running Esc itself: a CONFIRM
-/// DIALOG cancels and lands back in the SETTINGS OVERLAY it came from, a
+/// DIALOG cancels and lands back in SETTINGS it came from, a
 /// PROMPT DIALOG restores the warm slot's spec, the
 /// AGENT PRESETS list in QUICK PROMPT picker mode hands the box back with
 /// its text, and the PRESET EDITOR backs out to Settings → Presets.
 pub(crate) fn click_outside(app: &mut App, out: &mut Vec<ClientRequest>) {
     match &app.overlay {
         None => {}
-        // Closing the SETTINGS OVERLAY stamps the row to reopen on, however
+        // Closing SETTINGS stamps the row to reopen on, however
         // it closes.
-        Some(Overlay::Settings(_)) => crate::event_loop::close_settings(app),
+        Some(Overlay::Settings(_)) => crate::settings::close(app),
         // A menu clicked away from goes outright rather than backing out one
         // submenu level at a time — but a picker opened from the QUICK
         // PROMPT still owes that box back.
@@ -169,7 +169,7 @@ pub(crate) fn force_close(app: &mut App) -> bool {
     // the box itself and from a picker still holding it.
     let parked = quick_draft(overlay);
     match overlay {
-        Overlay::Settings(_) => crate::event_loop::close_settings(app),
+        Overlay::Settings(_) => crate::settings::close(app),
         Overlay::Onboard(_) => crate::onboard::dismiss(app),
         Overlay::WhatsNew(_) => crate::whats_new::dismiss(app),
         Overlay::RuleReview(_) => crate::rule_review::dismiss(app),
@@ -202,10 +202,6 @@ fn close_menu(app: &mut App) {
     // The return trip is pinned to the root picker's rows, so walk up first.
     while let Some(parent) = menu.parent.take() {
         *menu = *parent;
-    }
-    // The list of browsers stood in for Settings.
-    if menu.link_browser_of().is_some() {
-        return crate::event_loop::reopen_settings(app);
     }
     let back = crate::event_loop::menu_quick_return(menu).filter(|back| back.from_box);
     app.overlay = None;

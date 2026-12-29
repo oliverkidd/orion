@@ -5,7 +5,7 @@
 //! RUNNING) and what it did before (PAST RUNS, REVIEWS, MEETINGS, IDEAS),
 //! newest first and however long ago. The header says how many automation
 //! sessions are running against the overall cap. Everything they are set
-//! up by lives in Settings › Factory ([`super::settings_tab`]).
+//! up by lives in Settings › Factory (`crate::settings`).
 //!
 //! Keys, as the pull requests modal has them, one an action: `↑`/`↓` move
 //! in the side with the keys, `Tab`/`⇧Tab` move the keys between the list
@@ -30,7 +30,7 @@ use crate::app::{App, Overlay};
 use crate::hints::{Hint, Key};
 use crate::text_input::TextInput;
 use crate::theme::Theme;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use orion_core::{AgentId, ClientRequest};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -110,10 +110,8 @@ pub struct AutomationsView {
     /// What the page is filtered by.
     pub filter: TextInput,
     /// **Labels** in Settings › Factory: the labels pick, the whole
-    /// modal, back on [`Self::back`] once it is done.
+    /// modal, back in Settings once it is done.
     pub labels: Option<super::linear_builder::LabelPick>,
-    /// The Settings › Factory row the labels pick goes back to.
-    pub back: usize,
     /// A word about the last thing tried, over the explanation.
     pub notice: Option<String>,
     /// The modal's rect and its rows', written back as it draws.
@@ -122,15 +120,6 @@ pub struct AutomationsView {
 }
 
 impl AutomationsView {
-    /// The modal standing in for Settings › Factory while a runner's own
-    /// editor (the labels pick) is up, back on row `at` after.
-    pub fn editing_from(at: usize) -> Self {
-        Self {
-            back: at,
-            ..Self::default()
-        }
-    }
-
     /// The automation under the cursor.
     pub fn automation(&self) -> Automation {
         Automation::ALL[self.selected.min(Automation::ALL.len() - 1)]
@@ -287,12 +276,6 @@ fn rows_of(app: &App, view: &AutomationsView) -> Vec<PageRow> {
     page_rows(&Engine::panel(app, view.automation()), view.filter.as_str())
 }
 
-/// A key that starts a filter from the list: a character with no
-/// modifier but shift.
-fn starts_filter(key: &KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Char(_)) && (key.modifiers - KeyModifiers::SHIFT).is_empty()
-}
-
 pub fn handle_key(app: &mut App, key: KeyEvent, out: &mut Vec<ClientRequest>) {
     let Some(Overlay::Automations(view)) = &mut app.overlay else {
         return;
@@ -302,10 +285,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent, out: &mut Vec<ClientRequest>) {
     // Picking labels: the pick has the keys, and its Enter or Esc goes
     // back to Settings › Factory.
     if view.labels.is_some() {
-        let back = view.back;
         super::linear_builder::pick_key(app, key);
         if matches!(&app.overlay, Some(Overlay::Automations(v)) if v.labels.is_none()) {
-            super::settings_tab::reopen_at(app, back);
+            crate::settings::reopen(app);
         }
         return;
     }
@@ -324,7 +306,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent, out: &mut Vec<ClientRequest>) {
     }
     if keys::SETTINGS.matches(&key) {
         close(app);
-        super::settings_tab::open_at(app, Some(which));
+        let (page, side) = (
+            crate::settings::Page::Automation(which),
+            crate::settings::Side::Page,
+        );
+        crate::settings::open_at(app, page, side, None);
         return;
     }
     if crate::nav::panel(&key).is_some() {
@@ -338,13 +324,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent, out: &mut Vec<ClientRequest>) {
     }
     match side {
         Side::List => match key.code {
-            _ if keys::TOGGLE.matches(&key) => super::settings_tab::toggle(app, which),
+            _ if keys::TOGGLE.matches(&key) => super::toggle(app, which),
             _ if keys::ROWS.matches(&key) => {
                 let down = key.code == KeyCode::Down;
                 select(app, step(selected, down, Automation::ALL.len()));
             }
             _ if keys::OPEN.matches(&key) => to_page(app),
-            _ if starts_filter(&key) => with_view(app, |v| {
+            _ if crate::nav::types(&key) => with_view(app, |v| {
                 v.side = Side::Page;
                 v.filter.handle_key(&key);
                 v.put_row(0);
@@ -1136,15 +1122,11 @@ mod tests {
 
             open(&mut app);
             press(&mut app, KeyCode::Char(','), KeyModifiers::SUPER);
-            let Some(Overlay::Settings(s)) = &app.overlay else {
-                panic!("Settings: {:?}", app.overlay)
-            };
-            assert_eq!(s.tab, crate::config::automations_tab());
             assert_eq!(
-                super::super::settings_tab::entry(s.selected),
-                Some(super::super::settings_tab::Entry::Row(
-                    Automation::BugFixer,
-                    super::super::SettingRow::On
+                crate::settings::place(&app),
+                Some((
+                    crate::settings::Page::Automation(Automation::BugFixer),
+                    crate::settings::Side::Page
                 ))
             );
         });

@@ -16,7 +16,7 @@
 //! * The note older releases kept a project (`reviews/p-<id>/note.txt`)
 //!   becomes the extra steer, once ([`migrate_notes`]).
 
-use super::config::{Schedule, Whose};
+use super::config::Schedule;
 use super::{Automation, Dot, Panel, PanelList, PanelRow, Runner, SettingRow, Tone};
 use crate::app::App;
 use crate::hints::Key;
@@ -378,21 +378,6 @@ impl Runner for WeekReview {
                 rows,
             }],
         }
-    }
-
-    /// Enter on **Whose**: just yours, or the whole team's.
-    fn edit(&mut self, app: &mut App, row: SettingRow) -> bool {
-        if row != SettingRow::Whose {
-            return false;
-        }
-        super::view::change_settings(app, |s| {
-            let own = s.of_mut(Automation::WeekReview);
-            own.whose = match own.whose {
-                Whose::JustMe => Whose::WholeTeam,
-                Whose::WholeTeam => Whose::JustMe,
-            };
-        });
-        true
     }
 
     fn text_of(&self, app: &App, row: SettingRow) -> Option<String> {

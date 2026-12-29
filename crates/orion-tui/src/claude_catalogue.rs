@@ -92,7 +92,7 @@ fn state() -> &'static RwLock<State> {
     })
 }
 
-/// The MODEL choices for Claude, as the pickers, the AGENTS TAB and the
+/// The MODEL choices for Claude, as the pickers, Settings and the
 /// PRESET EDITOR list them.
 pub fn models() -> &'static [&'static str] {
     state()

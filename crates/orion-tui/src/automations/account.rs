@@ -137,16 +137,6 @@ pub fn label(cfg: &Config) -> String {
     )
 }
 
-/// The setting a step along [`choices`] from where it is.
-pub fn stepped(cfg: &Config, step: i8) -> Option<String> {
-    let all = choices(cfg);
-    let now = chosen(cfg).map(|entry| entry.id);
-    let at = all.iter().position(|c| *c == now).unwrap_or(0);
-    let len = all.len() as isize;
-    let next = (at as isize + isize::from(step.signum())).rem_euclid(len.max(1));
-    all.get(next as usize).cloned().flatten()
-}
-
 /// The harness a factory session launches on under a preset that
 /// follows: the factory account's, else the default agent's.
 pub fn harness(cfg: &Config) -> (AgentKind, Option<String>) {
@@ -696,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_steps_through_the_default_agent_and_every_account() {
+    fn the_setting_offers_the_default_agent_and_every_account() {
         in_config(|_| {
             let cfg = Config::load();
             assert_eq!(
@@ -708,9 +698,6 @@ mod tests {
             assert_eq!(choices(&cfg)[0], None);
             assert_eq!(label(&cfg), DEFAULT_AGENT);
             assert_eq!(chosen(&cfg), None);
-            let next = stepped(&cfg, 1);
-            assert!(next.is_some());
-            assert_eq!(stepped(&cfg, -1), choices(&cfg).last().cloned().flatten());
             save_choice(Some("claude-work"));
             let cfg = Config::load();
             assert_eq!(chosen(&cfg).map(|e| e.id).as_deref(), Some("claude-work"));

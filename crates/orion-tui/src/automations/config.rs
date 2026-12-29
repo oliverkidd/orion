@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 /// The most automation sessions running at once, out of the box. A saved
 /// `max_running` is kept as it is, whatever this says.
 pub const DEFAULT_MAX_RUNNING: u8 = 3;
-/// The overall cap `←`/`→` step through in Settings › Factory.
+/// The overall caps offered in Settings › Factory.
 pub const MAX_RUNNING_RANGE: RangeInclusive<u8> = 1..=20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -62,14 +62,6 @@ impl LocalE2e {
         match self {
             LocalE2e::Never => "never, CI runs them",
             LocalE2e::Covering => "only the specs that cover the change",
-        }
-    }
-
-    /// The other choice: there are two.
-    pub fn next(self) -> Self {
-        match self {
-            LocalE2e::Never => LocalE2e::Covering,
-            LocalE2e::Covering => LocalE2e::Never,
         }
     }
 
@@ -175,17 +167,4 @@ impl AutomationsSettings {
     pub fn cap(&self) -> usize {
         usize::from(self.max_running.max(*MAX_RUNNING_RANGE.start()))
     }
-
-    /// `←`/`→` on **Agents working at once**: the overall cap a step down
-    /// or up, kept in [`MAX_RUNNING_RANGE`].
-    pub fn step_cap(&mut self, step: i8) {
-        self.max_running = stepped(self.max_running, step, &MAX_RUNNING_RANGE);
-    }
-}
-
-/// `value` a `step` down or up, kept in `range`.
-pub fn stepped(value: u8, step: i8, range: &RangeInclusive<u8>) -> u8 {
-    value
-        .saturating_add_signed(step)
-        .clamp(*range.start(), *range.end())
 }

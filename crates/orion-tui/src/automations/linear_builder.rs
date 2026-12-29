@@ -2697,13 +2697,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         crate::agent_presets::with_presets_path(dir.path().join("presets.json"), || {
             crate::config::with_config_path(dir.path().join("config.json"), || {
-                use super::super::settings_tab;
+                use crate::settings::{open_at, place, Page, Set, Side};
+                let page = || Page::Automation(Automation::BugFixer);
                 let mut app = App::new();
-                // Settings › Automations, Enter on the bug fixer's Labels.
-                let labels = settings_tab::row_of(Automation::BugFixer, Some(SettingRow::Labels));
+                // Settings › Factory, Enter on the bug fixer's Labels.
                 let open_pick = |app: &mut App| {
-                    settings_tab::open_at(app, None);
-                    settings_tab::run(app, settings_tab::Cmd::Open(labels));
+                    let labels = Set::Automation(SettingRow::Labels);
+                    open_at(app, page(), Side::Page, Some(labels));
+                    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+                    crate::settings::handle_key(app, enter);
                 };
                 open_pick(&mut app);
                 let opened = pick(&app).expect("the pick is up");
@@ -2766,7 +2768,7 @@ mod tests {
                 // Enter keeps the ticks, back on the Labels row.
                 press(&mut app, KeyCode::Enter);
                 assert!(pick(&app).is_none());
-                assert!(matches!(&app.overlay, Some(Overlay::Settings(v)) if v.selected == labels));
+                assert_eq!(place(&app), Some((page(), Side::Page)));
                 let saved = crate::config::Config::load().automations;
                 assert_eq!(
                     saved.of(Automation::BugFixer).labels,
@@ -4548,11 +4550,11 @@ mod tests {
                     card(&app, "setup:p").card.body[0],
                     "*web* has no tools list."
                 );
-                // Through Settings › Factory's Space, as the user does it.
+                // Through the switch in Settings, as the user does it.
                 app.factory_cards.clear();
                 app.automations.linear_builder.setup_carded.clear();
                 app.automations.settings.of_mut(Automation::BugFixer).on = Some(false);
-                super::super::settings_tab::toggle(&mut app, Automation::BugFixer);
+                super::super::toggle(&mut app, Automation::BugFixer);
                 assert!(app.automations.is_on(Automation::BugFixer));
                 assert_eq!(app.factory_cards.len(), 1);
             })

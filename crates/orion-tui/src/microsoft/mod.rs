@@ -1,4 +1,4 @@
-//! MICROSOFT 365: the Connections tab's sign-in, the calendar behind the
+//! MICROSOFT 365: Settings' sign-in, the calendar behind the
 //! footer's next meeting, and the Graph reads meeting takeaways build on.
 //!
 //! - [`auth`]: the device-code sign-in and the access token after it.
@@ -8,7 +8,7 @@
 //!
 //! Sign-in needs the organisation's Entra app: `microsoft.client_id` (and
 //! `tenant`) in `config.json`. Until it is there the status row says so
-//! ([`NEEDS_APP_ID`]), nothing calls Microsoft, and `c` asks for the two
+//! ([`NEEDS_APP_ID`]), nothing calls Microsoft, and connecting asks for the two
 //! IDs ([`ask_app_id`]) and saves them there. Signed in, the refresh
 //! token and the email sit in the Keychain under `dev.orion.microsoft`.
 //!
@@ -34,9 +34,9 @@ pub const REFRESH: &str = "refresh";
 pub const EMAIL: &str = "email";
 
 /// The status row with no Entra app to sign in through.
-pub const NEEDS_APP_ID: &str = "needs your organisation's app id · c to add it";
+pub const NEEDS_APP_ID: &str = "not set up";
 
-/// The two IDs `c` asks for with no app, in order: the Entra app's
+/// The two IDs connecting asks for with no app, in order: the Entra app's
 /// Overview page lists both.
 pub const APP_IDS: [&str; 2] = ["Application (client) ID", "Directory (tenant) ID"];
 
@@ -76,7 +76,7 @@ pub struct State {
     /// Who is signed in; None while nobody is.
     pub email: Option<String>,
     pub sign_in: SignIn,
-    /// The running sign-in, so `o` or another `c` can stop it.
+    /// The running sign-in, so disconnecting or another connect can stop it.
     pub sign_in_task: Option<tokio::task::AbortHandle>,
     /// The calendar from now to twelve hours on, start order: the footer's
     /// next meeting, and the meetings takeaways watch end.
@@ -127,15 +127,15 @@ pub fn status(app: &App, ms: &MicrosoftSettings) -> String {
     }
 }
 
-/// `c` on the status row: start a sign-in. With no app to sign in
+/// Start a sign-in. With no app to sign in
 /// through, or already signed in, it says so instead. The answer is the
-/// line the settings overlay shows.
+/// line Settings shows.
 pub fn connect(app: &mut App, ms: &MicrosoftSettings) -> String {
     if !has_app(ms) {
         return NEEDS_APP_ID.into();
     }
     if let Some(email) = &app.microsoft.email {
-        return format!("signed in as {email} · o signs out");
+        return format!("already signed in as {email}");
     }
     let Some(tx) = app.microsoft.tx.clone() else {
         return "Microsoft 365 can't be reached from here".into();
@@ -147,27 +147,50 @@ pub fn connect(app: &mut App, ms: &MicrosoftSettings) -> String {
     "asking Microsoft for a sign-in code…".into()
 }
 
-/// `o` on the status row: sign out — or stop a sign-in under way. With
-/// nobody signed in and nothing under way, the app's IDs go from the
-/// config instead, so `c` asks for them again.
-pub fn disconnect(app: &mut App, ms: &MicrosoftSettings) -> String {
+/// What [`disconnect`] undoes next, a step at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayOut {
+    SignOut,
+    /// The sign-in under way.
+    Stop,
+    /// Signed out: the app's IDs, so connecting asks for them again.
+    ForgetApp,
+}
+
+/// None with nothing set up.
+pub fn way_out(app: &App, ms: &MicrosoftSettings) -> Option<WayOut> {
     let signing_in = !matches!(app.microsoft.sign_in, SignIn::Idle | SignIn::Failed(_));
-    if app.microsoft.email.is_none() && !signing_in && has_app(ms) {
+    if signing_in {
+        Some(WayOut::Stop)
+    } else if app.microsoft.email.is_some() {
+        Some(WayOut::SignOut)
+    } else {
+        has_app(ms).then_some(WayOut::ForgetApp)
+    }
+}
+
+/// Sign out, stop the sign-in under way, or forget the app's IDs:
+/// whichever [`way_out`] says is next. The answer is the line Settings
+/// shows.
+pub fn disconnect(app: &mut App, ms: &MicrosoftSettings) -> String {
+    let way = way_out(app, ms);
+    if way == Some(WayOut::ForgetApp) {
         return forget_app(app);
     }
+    let signing_in = way == Some(WayOut::Stop);
     let was = app.microsoft.email.take();
     stop_sign_in(app);
     app.microsoft.sign_in = SignIn::Idle;
     app.microsoft.events.clear();
     std::thread::spawn(auth::forget);
     match (was, signing_in) {
-        (Some(email), _) => format!("signed out {email} · o again clears the app IDs"),
+        (Some(email), _) => format!("signed out {email}"),
         (None, true) => "sign-in stopped".into(),
         (None, false) => crate::config::NOT_CONNECTED.into(),
     }
 }
 
-/// A second `o`: `microsoft.client_id` and `tenant` back to their
+/// `microsoft.client_id` and `tenant` back to their
 /// defaults in the config, the last failed sign-in forgotten.
 fn forget_app(app: &mut App) -> String {
     app.microsoft.sign_in = SignIn::Idle;
@@ -175,7 +198,7 @@ fn forget_app(app: &mut App) -> String {
     match save_app(&defaults.client_id, &defaults.tenant) {
         Ok(ms) => {
             app.microsoft.settings = ms;
-            "app IDs cleared · c adds them again".into()
+            "the app's IDs are forgotten".into()
         }
         Err(why) => format!("the app IDs were not cleared: {why}"),
     }
@@ -245,7 +268,7 @@ pub fn read_ids(client_id: Option<&str>, value: &str) -> Typed {
     }
 }
 
-/// `c` (or Enter) on the status row with no app: the first ID's box.
+/// Connecting with no app to sign in through: the first ID's box.
 pub fn ask_app_id(app: &mut App) {
     crate::event_loop::open_prompt(app, PromptKind::MicrosoftAppId { client_id: None });
 }
@@ -272,7 +295,7 @@ pub fn app_id_prompt_text(client_id: Option<&str>) -> (String, String) {
 /// not an ID keeps the box up, as typed, with why; empty saves nothing.
 pub fn submit_app_id(app: &mut App, client_id: Option<String>, value: &str) {
     let note = match read_ids(client_id.as_deref(), value) {
-        Typed::Cancel => return crate::event_loop::reopen_settings(app),
+        Typed::Cancel => return crate::settings::reopen(app),
         Typed::Bad(why) => {
             app.flash = Some(crate::flash::Flash::failed(why));
             crate::event_loop::open_prompt(app, PromptKind::MicrosoftAppId { client_id });
@@ -297,7 +320,7 @@ pub fn submit_app_id(app: &mut App, client_id: Option<String>, value: &str) {
             Err(why) => format!("the IDs were not saved: {why}"),
         },
     };
-    crate::event_loop::reopen_settings(app);
+    crate::settings::reopen(app);
     if let Some(Overlay::Settings(view)) = &mut app.overlay {
         view.info(note);
     }

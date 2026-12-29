@@ -93,7 +93,7 @@
 //!   `{task}`, its text orion's own rules
 //!   ([`PRESET_TEXT`]) while it holds none of the user's, and the
 //!   automation's extra steer after it ([`super::compose`]). `⌘U` in
-//!   Settings › Automations can put another preset in that one's place
+//!   Settings › Factory can put another preset in that one's place
 //!   ([`super::preset_of`]). Every one is tagged `pr_fixer`.
 //! * **Standing down.** Another session live on the branch — mid-turn, or
 //!   waiting on the user — does not hold the agent back. It is told where

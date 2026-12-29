@@ -333,8 +333,8 @@ fn explanation(app: &App, cfg: &Config, view: &OnboardView) -> String {
     }
     match view.current() {
         Page::Welcome | Page::Ready => String::new(),
-        Page::Permissions => "Only for links that open in a Safari profile (b on an account in \
-                              Settings → Accounts): without it they open in the profile used last. You \
+        Page::Permissions => "Only for links that open in a Safari profile (Links open in, on an \
+                              account's page in Settings): without it they open in the profile used last. You \
                               can turn it on later"
             .into(),
         Page::Claude => match claude_rows(cfg).get(view.row) {
@@ -1172,7 +1172,7 @@ fn account_step_key(app: &mut App, key: KeyEvent) {
             view.account = AccountStep::Rows;
             persist(|cfg| {
                 if !cfg.effective_harness_by_id(&id).enabled {
-                    cfg.cycle_agent_row(&id, crate::config::HarnessField::Enabled, 0);
+                    cfg.toggle_harness(&id);
                 }
             });
             crate::claude_accounts::sign_in(app, &id, Some(&email));
@@ -1219,7 +1219,7 @@ fn toggle(app: &mut App, out: &mut Vec<ClientRequest>) {
             if let Some(ClaudeRow::Account(AccountRow::Account(id))) =
                 claude_rows(&Config::load()).into_iter().nth(row)
             {
-                persist(|cfg| cfg.cycle_agent_row(&id, crate::config::HarnessField::Enabled, 0));
+                persist(|cfg| cfg.toggle_harness(&id));
             }
         }
         Page::Project if row == 0 => next_project(app, out),

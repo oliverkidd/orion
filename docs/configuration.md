@@ -14,18 +14,17 @@ for what only makes sense on this machine. Create it by hand with the keys to pi
 save writes a key it holds back into it. `onboarded`, `seen_version` and `linear_assignee_email`
 are always written there.
 
-The SETTINGS OVERLAY (`s` or `⌘,`) writes the file, and hand edits are fine: the TUI and the DAEMON
+SETTINGS (`s` or `⌘,`) writes the file, and hand edits are fine: the TUI and the DAEMON
 both read it fresh on every use, so a change applies without a restart. No key is required. A
 missing file is all defaults, a value this build can't read costs only that key (it takes its
 default and stays in the file as written), and a malformed file is logged and ignored.
 
 ## Every setting
 
-The overlay has six tabs: **General · Accounts · Projects · Presets · Connections · Keys**.
-`Tab` / `⇧Tab`, `[` / `]` or `1`–`6` change tab; `Enter` or `Space` toggles a row, `←` / `→` cycle it, and a typed
-row opens a prompt prefilled with its value (empty puts the default back). `⇧R` puts every setting
-back to its default, after a confirm, and removes `config.local.json`. **Presets** is the
-[presets screen](#presets), kept in its own file; **Keys** lists every action and its chords and
+[Settings](keys.md#settings) has a page for each group below, and typing in it finds any setting by
+name. A line left empty puts its default back. **Reset all settings**, at the foot of General, puts
+every setting back to its default and removes `config.local.json`, once you confirm. **Presets** are
+[below](#presets), kept in a file of their own; **Shortcuts** lists every action and its chords and
 edits nothing (rebinding is [`keybindings`](#hand-edited)).
 
 The DAEMON reads `harnesses`, `claude_accounts`, `quick_prompt_kind`,
@@ -37,9 +36,9 @@ The DAEMON reads `harnesses`, `claude_accounts`, `quick_prompt_kind`,
 | Key | Default | Row | What it does |
 |---|---|---|---|
 | `follow_new_session` | `true` | Launching → **Follow new session** | A QUICK PROMPT launch puts the cursor on the new session's row and the pane on it, without entering it. Off, the cursor stays where it was and the footer names where the session went. |
-| `outside_editor` | `"auto"` | **Open files in** | The app `⌘O` opens a file or checkout in: `auto`, `cursor`, `vscode` or `sublime`. `auto` is the first installed of Cursor, VS Code and Sublime Text, else macOS's `open`. `i` on the row installs a missing app (`brew install --cask cursor`, `visual-studio-code`, `sublime-text`). Over ssh a file opens in the BUILT-IN EDITOR. |
-| `stacks.idle_stop` | `"2h"` | Launching → **Stop idle stacks after** | How long a dev stack may sit idle before the DAEMON stops it; ←/→ steps off, 30m, 1h, 2h, 4h, 8h. Any span typed in the file (`"90m"`, `"2h30m"`) works too. See [Starting the app](#starting-the-app). |
-| `done_sound` | `"Glass"` | Sounds → **Turn finished** | Rung when a turn you haven't seen finishes: `off`, `bell`, or a macOS system sound (`Glass`, `Ping`, `Pop`, `Hero`, …). `←` / `→` play each. While the window is in the background the finish is also a desktop notification; `off` silences both. |
+| `outside_editor` | `"auto"` | **Open files in** | The app `⌘O` opens a file or checkout in: `auto`, `cursor`, `vscode` or `sublime`. `auto` is the first installed of Cursor, VS Code and Sublime Text, else macOS's `open`. An **Install** row installs one that is missing (`brew install --cask cursor`, `visual-studio-code`, `sublime-text`). Over ssh a file opens in the BUILT-IN EDITOR. |
+| `stacks.idle_stop` | `"2h"` | Launching → **Stop idle stacks after** | How long a dev stack may sit idle before the DAEMON stops it; off, 30m, 1h, 2h, 4h, 8h. Any span typed in the file (`"90m"`, `"2h30m"`) works too. See [Starting the app](#starting-the-app). |
+| `done_sound` | `"Glass"` | Sounds → **Turn finished** | Rung when a turn you haven't seen finishes: `off`, `bell`, or a macOS system sound (`Glass`, `Ping`, `Pop`, `Hero`, …). Moving through the list plays each. While the window is in the background the finish is also a desktop notification; `off` silences both. |
 | `feedback_sound` | `"Sosumi"` | Sounds → **Needs you** | The same, for a turn that stops to ask you or a CLI that dies mid-turn. Never rung for the pane you are typing in. |
 | `theme` | `"default"` | Look → **Theme** | The accent: `default`, `ocean`, `forest`, `rose`, `amber`, `lavender`, `coral`, `slate`, `sand`, `mono`. Status colours are the same in every theme. |
 | `animations` | `true` | Look → **Animations** | The unread shimmer, the one-shot sweep, the working spinner and the splash's motion. Off means fewer repaints. |
@@ -71,16 +70,15 @@ cursor rests on a worktree, its most recently active agent boots too, so opening
 | Key | Default | Row | What it does |
 |---|---|---|---|
 | `quick_prompt_kind` | `"claude"` | **New agents on** | What `⌘N` starts: `claude`, `codex`, `cursor`, `grok`, `opencode`, or a Claude account's id (`claude-2`). A harness or account that is off is stepped around; one at its usage limit is too, and the box says so. |
-| `claude_accounts` | `[]` | **Claude accounts** | Claude accounts beyond the default one: `[{"id": "claude-2", "config_dir": "~/.claude-2"}]`. See [Claude accounts](#claude-accounts). |
-| `account_tags` | `{}` | `c` / `g` on an account | The ACCOUNT MARK each account's rows wear, and its chip in Settings and Account usage, by account id (`claude` for the default): `{"claude-2": {"icon": "★", "tint": 2}}`. `icon` replaces the letter; `tint` picks one of six tints. Without an entry an account gets the first letter of its name or email no other mark uses. Marks show only with more than one account. |
+| `claude_accounts` | `[]` | a page each | Claude accounts beyond the default one: `[{"id": "claude-2", "config_dir": "~/.claude-2"}]`. See [Claude accounts](#claude-accounts). |
+| `account_tags` | `{}` | **Letter** and **Colour** on an account's page | The ACCOUNT MARK each account's rows wear, and its chip in Settings and Account usage, by account id (`claude` for the default): `{"claude-2": {"icon": "★", "tint": 2}}`. `icon` replaces the letter; `tint` picks one of six tints. Without an entry an account gets the first letter of its name or email no other mark uses. Marks show only with more than one account. |
 | `claude_enabled`, `codex_enabled`, `cursor_enabled`, `opencode_enabled` | `false` | **Enabled** | Whether the pickers offer that harness. Sessions that exist keep attaching and resuming. A harness whose CLI isn't installed is never offered. |
-| `harnesses` | `{"grok": {"enabled": false}}` | **Enabled**, **Model**, **Effort**, and `r` and `b` on an account | What is yours of each harness and each Claude account, by id. See [The harness registry](#the-harness-registry). |
+| `harnesses` | `{"grok": {"enabled": false}}` | **Enabled**, **Model**, **Effort**, and an account's **Nickname** and **Links open in** | What is yours of each harness and each Claude account, by id. See [The harness registry](#the-harness-registry). |
 
-The tab opens on **New agents on**, then **Claude accounts**, then one section per harness and
-account with its **Enabled**, **Model** and **Effort** rows. `i` on a harness whose CLI is missing
-installs it.
+**New agents on** is on General. Each Claude account and each other agent has a page of its own, with its
+**Enabled**, **Model** and **Effort** rows, and an **Install** row while its CLI is missing.
 
-`b` on an account's row picks the browser links from its sessions open in: a link ⌥- or ^-clicked in
+**Links open in** on an account's page picks the browser links from its sessions open in: a link ⌥- or ^-clicked in
 a session's pane, and the pull request `⇧V` or a card's menu opens from its card. The list has the
 default browser, then the ones in your Applications folders, each followed by its profiles once it
 has more than one: Chrome, Brave, Edge and Vivaldi by the names they show for them, Firefox and Zen by
@@ -89,8 +87,8 @@ macOS's **Accessibility** permission it names every profile; without it, the one
 and macOS asks once to let orion's terminal control Safari. Type to narrow the list. **Type a browser
 and profile…** at its end takes any other: `Safari Work`, `Chrome Work` or `Chrome Profile 1` (the
 profile's folder), `Firefox work`, or any app's name, with no profile. Several accounts can share one
-browser on separate profiles. An account's row says what it has, marked `not installed` for a browser
-that isn't there; `i` runs its Homebrew cask (`brew install --cask vivaldi`).
+browser on separate profiles. A browser that isn't there reads `not installed`,
+with a row that runs its Homebrew cask (`brew install --cask vivaldi`).
 
 The choice is stored as `harnesses.<id>.browser`, `{"app": "Chrome", "profile": "Work"}`. Every other
 link goes to the default browser, as does a URL ⌘-clicked in the pane, which your terminal opens
@@ -117,8 +115,7 @@ gh split `BROWSER` on, orion leaves `BROWSER` unset and those links go to the de
 
 ### Projects
 
-The projects on the left, the settings of the one under the cursor on the right; a value on its
-default is dim. Each row reads and writes that project's entry in `projects`, keyed by its repo path:
+A page each; a value on its default is dim. Each row reads and writes that project's entry in `projects`, keyed by its repo path:
 
 ```json
 { "projects": { "/Users/me/src/app": {
@@ -139,7 +136,7 @@ default is dim. Each row reads and writes that project's entry in `projects`, ke
 
 orion writes **What it is** when you add a project, from its README and its last 20 merged PRs. It
 asks the default Claude account once, at haiku and low effort. A project added before this release
-gets its line the first time something needs it. `Enter` edits the line and `^R` writes it again.
+gets its line the first time something needs it. `Enter` edits the line and **Write it again** does.
 Edit it if takeaways land in the wrong place.
 
 A project with no entry reads as the defaults, and an entry that only repeats them is dropped on
@@ -147,14 +144,13 @@ save. A key inside an entry this build doesn't know is kept.
 
 ### Connections
 
-What orion reaches outside itself through, a section each (**Connections** in the command palette
-opens Settings here): **AWAY AND PHONE**, **SLACK**,
-**MICROSOFT 365** and **GITHUB AND LINEAR**. `←→` changes a row, `Enter` edits it, `Tab` goes on
-to the next tab and `Esc` closes. SLACK and MICROSOFT 365 each have a status row: `c` (or `Enter`)
-connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A section whose rows haven't arrived yet reads
-`not connected`, and its keys below are read as they are written.
+What orion reaches outside itself through, a page each (**Connections** in the command palette
+opens Settings here): **Away and phone**, **Slack**, **Microsoft 365** and **GitHub and Linear**. On
+Slack's and Microsoft 365's the first row says how the connection stands: `Enter` on it connects,
+and **Disconnect** or **Sign out**, at the foot of the page while there is something to undo, takes
+it away once you confirm.
 
-**AWAY AND PHONE · Slack DM from Orion** — when you count as away, and what reaches your phone then
+**Away and phone** — when you count as away, and what reaches your phone then
 (see [How it works](how-it-works.md#phone-bridge)):
 
 | Row | Default | What it does |
@@ -162,7 +158,7 @@ connects it and `o` disconnects it. GITHUB AND LINEAR is two switches (below). A
 | Away when the screen locks | `on` | The screen locking counts as away. |
 | Away after no keys or mouse | `10m` | `never`, `5m`, `10m`, `15m`, `30m` or `60m` with no keys or mouse. |
 | Away by hand | `⌘⇧A` | Says which key does it; `Enter` here does it too. It also keeps this Mac [awake](how-it-works.md#stay-awake), lid shut too. Your next key, in any orion, clears it. |
-| Send to your phone while away | `questions, plans, crashes` | `←→` steps through every mix of the three, down to `nothing`. |
+| Send to your phone while away | `questions, plans, crashes` | Which of the three go: any mix of them, down to `nothing`. |
 | Quiet hours | `22:00 to 07:00` | Nothing goes to your phone between them; a question or plan still waiting as they end goes then. `Enter` types them (`22:00 to 07:00`, `22:00-07:00`); empty is `off`. |
 
 `Send to your phone while away` also offers `questions, plans, crashes, finished`: a session that
@@ -175,13 +171,13 @@ The software factory's Slack cards follow the same rule: a card to you goes to S
 are away and outside quiet hours. At the desk it shows in orion instead, and goes to Slack, once, if
 it is still open when you go away.
 
-**SLACK** — the **Workspace** row says which workspace orion is signed in to, `connecting…`, what
-is wrong, or `not connected`. `c` on it asks for the three tokens of the Orion Slack app in turn —
+**Slack** — the **Workspace** row says which workspace orion is signed in to, `connecting…`, what
+is wrong, or `not connected`. `Enter` on it asks for the three tokens of the Orion Slack app in turn —
 the app-level token (`xapp-…`), the bot token (`xoxb-…`) and the user token (`xoxp-…`) — and saves
-them in the Keychain as `dev.orion.slack` / `app`, `bot` and `user`; `o` forgets them. Make the
+them in the Keychain as `dev.orion.slack` / `app`, `bot` and `user`; **Disconnect** forgets them. Make the
 app once from `docs/2026-11-07-needs-you/slack-manifest.json` (api.slack.com/apps › Create New App ›
 From a manifest), install it, and create its app-level token with `connections:write`. The rest of
-the section is what counts as a Slack message for you in Needs you: **Direct messages** (`every
+the page is what counts as a Slack message for you in Needs you: **Direct messages** (`every
 message` / `off`), **Mentions of you** (`every channel` / `off`), **Threads you're in** (`new
 replies` / `off`), **Channels, every message** and **Keywords** (typed, comma-separated), and
 **Banner and sound** (`DMs and mentions`, `every message`, `never`). Those messages are the SLACK
@@ -199,22 +195,22 @@ read a direct message: add them under OAuth & Permissions and reinstall. The fac
 (a PR's pictures in its card's thread); phone messages work without them, and the first card that
 needs one says to reinstall the app.
 
-**MICROSOFT 365.**
-- **Status:** the email you signed in as.
-  - It reads `needs your organisation's app id · c to add it` until the Entra app's two IDs are
-    set. `c` (or `Enter`) then asks for the **Application (client) ID** and then the **Directory
+**Microsoft 365.**
+- **Account:** the email you signed in as.
+  - It reads `not set up` until the Entra app's two IDs are
+    set. `Enter` then asks for the **Application (client) ID** and then the **Directory
     (tenant) ID**, both on the app's Overview page in Entra (your admin can send them). Both
     pasted on one line, apart by a space, comma or line break, skip the second box. Each must be
     a GUID (`8-4-4-4-12` hex digits, either case); anything else keeps the box up and says so.
     `Esc` or an empty box saves nothing. After the second, both are saved to `config.json` as
     `microsoft.client_id` and `microsoft.tenant`, and the sign-in starts. Writing them into
     `config.json` by hand works too.
-  - `c` asks Microsoft for a sign-in code, copies it, and opens microsoft.com/devicelogin in your
+  - `Enter` asks Microsoft for a sign-in code, copies it, and opens microsoft.com/devicelogin in your
     default browser. Paste the code there and sign in. The row reads `enter <code> in the browser`
     until you do.
   - orion keeps the refresh token and your email in the Keychain, under `dev.orion.microsoft`.
-  - `o` signs out, and stops a sign-in that is still waiting. It leaves the two IDs alone; `o`
-    again, with nobody signed in, clears them from `config.json`, so `c` asks for them again.
+  - **Sign out** signs out, and stops a sign-in that is still waiting. It leaves the two IDs alone:
+    with nobody signed in the row is **Forget the app's IDs**, which clears them from `config.json`.
 - **Next meeting in the footer** (`microsoft.footer_meeting`): see
   [Your next meeting](sessions.md#your-next-meeting).
 - **Takeaways from Teams transcripts** (`microsoft.takeaways`): off, [meeting takeaways](sessions.md#meeting-takeaways)
@@ -226,8 +222,8 @@ needs one says to reinstall the app.
 orion signs in with these delegated permissions: `User.Read`, `Calendars.Read`,
 `OnlineMeetings.Read`, `OnlineMeetingTranscript.Read.All` and `offline_access`.
 
-**GITHUB AND LINEAR** `· through gh and project keys` says what the [Needs you board](keys.md#needs-you-k)
-lists, two switches `←`/`→` or `Enter` turn on and off:
+**GitHub and Linear** says what the [Needs you board](keys.md#needs-you-k)
+lists, two switches:
 
 - **Code reviews asked of you** (`inbox.code_reviews`): open pull requests that ask you to review
   them — your projects' own, as their open lists say, and every other repo's, through one
@@ -260,7 +256,7 @@ lists, two switches `←`/`→` or `Enter` turn on and off:
 | `slack.banner` | `"dms_and_mentions"` | Which messages bring a banner and a sound: `every`, `dms_and_mentions` or `never`. |
 | `microsoft.client_id`, `microsoft.tenant` | `""`, `"organizations"` | The Entra app orion signs in to Microsoft 365 through. Not secret, so a team can share them. |
 | `microsoft.footer_meeting`, `microsoft.takeaways` | `true` | The next meeting in the footer, and takeaways from Teams transcripts. |
-| `inbox.code_reviews`, `inbox.linear_mentions` | `true` | Code reviews asked of you, and your live Linear tickets and mentions, show in Needs you (GITHUB AND LINEAR's two rows). |
+| `inbox.code_reviews`, `inbox.linear_mentions` | `true` | Code reviews asked of you, and your live Linear tickets and mentions, show in Needs you (GitHub and Linear's two rows). |
 
 A key left out of a section keeps its default, the others as written. Tokens are never in the
 file: orion keeps them in the macOS Keychain, under services named `dev.orion.<service>`.
@@ -345,16 +341,16 @@ An account goes by the email it is signed in as, read from its `.claude.json`: `
 card, a list row and the quick prompt, short of room, say the nickname alone, else the email. Signing
 an account in as someone else changes the email everywhere; its sessions, nickname and settings stay.
 
-On the Accounts tab's **Claude accounts** rows:
+On an account's page:
 
-| Key | Action |
+| Row | What it does |
 |---|---|
-| `Enter` | sign in, or sign in as someone else (`claude auth login`, the email asked first), in the editor modal. On a Mac the login page opens in a private browser window, so it can't silently sign in as the account the browser already holds |
-| `r` | give it a nickname (`harnesses.<id>.label`); empty takes it away |
-| `b` | pick the browser and profile its links open in (`harnesses.<id>.browser`), as above |
-| `c` / `g` | the chip's tint / its letter or glyph (`account_tags.<id>`) |
-| `←` / `→` | switch it on or off |
-| `⌫` | sign it out and remove it, behind a confirm that names the sessions still on it. Its dir keeps its settings and history; adding the same email again brings it back, sessions and all. The default account stays on the list, so there `⌫` only signs it out |
+| **Signed in as** | sign in, or sign in as someone else (`claude auth login`, the email asked first), in the editor modal. On a Mac the login page opens in a private browser window, so it can't silently sign in as the account the browser already holds |
+| **Nickname** | a short name for it (`harnesses.<id>.label`); empty takes it away |
+| **Links open in** | the browser and profile its links open in (`harnesses.<id>.browser`), as above |
+| **Enabled**, **Model**, **Effort** | whether the pickers offer it, and what new sessions on it start with |
+| **Letter**, **Colour** | its badge (`account_tags.<id>`), once there are two accounts |
+| **Remove account** | sign it out and remove it, once you confirm; the question names the sessions still on it. Its dir keeps its settings and history; adding the same email again brings it back, sessions and all. The default account stays on the list, so its row is **Sign out** |
 
 **Add account** asks for an email and opens the sign-in for it; an empty answer leaves the email to the
 browser. orion picks the id and the dir (`you@example.com` makes `claude-you-example-com` in
@@ -382,7 +378,7 @@ CLI):
 | `effort_default` | the effort new sessions get (Claude `--effort`, Codex `model_reasoning_effort`, Cursor a model suffix, Grok `--effort`); `"default"` passes none |
 | `models` | the model rows its pickers offer: `[{"id": "big-1", "hint": "the big one"}]` |
 | `env` | environment variables for its CLI, exported after your login shell's profile runs; a leading `~/` is expanded, `null` clears it |
-| `browser` | the browser a Claude account's links open in (`b` on its row): `{"app": "Chrome", "profile": "Work"}`; absent is the default browser. Read by orion's window and by `orion open-link`, which each session's `BROWSER` runs |
+| `browser` | the browser a Claude account's links open in (**Links open in** on its page): `{"app": "Chrome", "profile": "Work"}`; absent is the default browser. Read by orion's window and by `orion open-link`, which each session's `BROWSER` runs |
 
 An id no built-in or account holds adds a CLI by the name of its program: `"agy": {}` launches
 `agy` with `--model`, the first prompt as its last argument, and status from the process. A broken
@@ -415,13 +411,13 @@ of what the agent will get.
 | **Blue sky builder** | what the blue sky builder tells the agent it starts on an idea | the box's agent |
 
 A system preset always has text: empty, it shows orion's built-in text greyed and uses it. It can't
-be renamed or deleted. On it `Enter` edits and `^R` puts orion's text back. On one of yours, under
-**Yours**, `Enter` edits, `^N` makes a new one and `^D` deletes it.
+be renamed or deleted. `Enter` edits it, and `^R` in the editor puts orion's text back. Under
+**Yours**, `Enter` edits one of your own, **+ New preset** makes one, and **Delete this preset** at the foot
+of the editor deletes it, once you confirm.
 
 Presets are picked elsewhere: `⌘U` / `^X` in the QUICK PROMPT — the box `Enter` opens on a Linear
-issue or a todo — `⌘U` over an agent's locked pane, which pastes the text in at the caret, and `⌘U`
-in Settings › Factory, which picks the preset an automation is told by in place of its system
-preset. Each of those pickers edits too: `⌘E` (`^E`) opens the preset editor on the row under the
+issue or a todo — `⌘U` over an agent's locked pane, which pastes the text in at the caret. An automation's **Preset**, in Settings › Factory, lists
+the ones it can be told by in place of its system preset. The two pickers edit too: `⌘E` (`^E`) opens the preset editor on the row under the
 cursor, over the picker, and `Esc` or `Enter` (save) lands back on it with the box or pane still
 behind it. Presets are made and deleted only here.
 
@@ -533,7 +529,7 @@ footer's memory readout.
 
 Each project's `LINEAR_API_KEY` is read from its checkout's `.env.local`, then `.env`, then orion's
 own environment. Only that variable is read, and it goes only to `api.linear.app`, on `curl`'s
-standard input. The Projects tab's **Linear key** row says where it was found (`found in .env.local`,
+standard input. The **Linear key** row on the project's page says where it was found (`found in .env.local`,
 `not found`); `Enter` asks Linear whose key it is (`✓ Jane Doe · jane@acme.dev` or `✗ <why>`). A
 pull request a `⌘L` launch opens is attached to its issues as a closing link.
 
@@ -571,9 +567,9 @@ config, so in a Ghostty window of your own Ghostty keeps its ⌘ chords.
 ## Installing editors and agent CLIs
 
 `install.sh` makes sure of git (it stops without it), fresh, gh and Ghostty; `--no-deps` or
-`ORION_NO_DEPS=1` skips that. Inside orion, `i` on a row whose program is missing (setup's Claude
-page, **Open files in**, a harness's **Enabled** row, the footer's note that fresh is missing) runs
-its installer in the editor modal. `orion doctor` names the same commands without running them.
+`ORION_NO_DEPS=1` skips that. Inside orion, the **Install** row in Settings, where a program is
+missing (an agent's CLI, an editor, a browser), runs its installer in the editor modal, as does `i` on
+setup's Claude page. `orion doctor` names the same commands without running them.
 
 | Program | Command |
 |---|---|
@@ -768,5 +764,5 @@ and unset mean the same.
 
 ## Compatibility
 
-A key this build doesn't know is left in the file as it is, and survives every save. (`⇧R`, reset
-all, is the one thing that drops it.)
+A key this build doesn't know is left in the file as it is, and survives every save. (**Reset all settings**
+is the one thing that drops it.)

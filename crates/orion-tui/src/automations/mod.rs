@@ -3,7 +3,7 @@
 //! blue sky builder — and the one engine they all plug into.
 //!
 //! * **The registry.** [`Automation`] names every one, with what
-//!   Settings › Automations ([`settings_tab`]) and the running overview
+//!   Settings › Factory (`crate::settings`) and the running overview
 //!   (`⌘J`, [`view`]) say about it and the SYSTEM PRESET it is told by. Each one that does anything has a [`Runner`]
 //!   in [`Engine`], which the loop's `Automations` CHORE drives ([`tick`]).
 //! * **Tagged sessions.** Every session an automation starts carries its
@@ -29,7 +29,6 @@ pub mod limit;
 pub mod linear_builder;
 pub mod meeting_takeaways;
 pub mod pr_fixer;
-pub mod settings_tab;
 pub mod view;
 pub mod week_review;
 
@@ -38,7 +37,7 @@ use crate::app::{AgentLaunchDraft, App};
 use orion_core::{Agent, AgentId, AgentStatus, ClientRequest};
 use std::collections::HashMap;
 
-/// Every automation, in the order Settings › Automations and the overview
+/// Every automation, in the order Settings › Factory and the overview
 /// list them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Automation {
@@ -78,7 +77,7 @@ impl Automation {
         orion_core::automation::ALL[self as usize].1
     }
 
-    /// What it does: the line under **On** in Settings › Automations, its
+    /// What it does: the line under **On** in Settings › Factory, its
     /// keys `{token}`s the keymap spells (`hints::expand`).
     pub const fn description(self) -> &'static str {
         match self {
@@ -135,22 +134,22 @@ pub fn kind_of(agent: &Agent) -> Option<Automation> {
     agent.automation.as_deref().and_then(Automation::from_id)
 }
 
-/// A row of an automation's section in Settings › Automations.
+/// A row of an automation's section in Settings › Factory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingRow {
-    /// Space or Enter: on or off.
+    /// On or off.
     On,
     /// The Linear labels a ticket needs (the bug fixer's, the feature
     /// builder's): Enter is the runner's ([`Runner::edit`]).
     Labels,
-    /// When it runs (week in review's): Enter is the runner's.
+    /// When it runs (week in review's): the runner's to read and write
+    /// ([`Runner::text_of`], [`Runner::set_text`]).
     When,
-    /// Whose work it covers (week in review's): Enter is the runner's.
+    /// Whose work it covers (week in review's).
     Whose,
-    /// The preset it is told by: Enter opens it in Settings › Presets,
-    /// `⌘U` picks another.
+    /// The preset it is told by.
     Preset,
-    /// Enter edits the line appended to every prompt it sends.
+    /// The line appended to every prompt it sends.
     ExtraSteer,
 }
 
@@ -243,9 +242,8 @@ pub trait Runner {
     fn tick(&mut self, _app: &mut App, _out: &mut Vec<ClientRequest>) {}
     /// Its dot, state and lists, as of now.
     fn panel(&self, app: &App) -> Panel;
-    /// Enter on a row Settings › Automations has no editor for of its own
-    /// ([`SettingRow::Labels`], [`SettingRow::When`],
-    /// [`SettingRow::Whose`]). True when it did something.
+    /// Enter on the row Settings › Factory has no editor for of its own,
+    /// [`SettingRow::Labels`]. True when it did something.
     fn edit(&mut self, _app: &mut App, _row: SettingRow) -> bool {
         false
     }
@@ -338,7 +336,7 @@ impl Engine {
         self.settings.is_on(which)
     }
 
-    fn runner(&self, which: Automation) -> Option<&dyn Runner> {
+    pub(crate) fn runner(&self, which: Automation) -> Option<&dyn Runner> {
         self.runners
             .iter()
             .find(|r| r.automation() == which)
@@ -620,6 +618,33 @@ pub fn past_sessions(app: &App, which: Automation) -> PanelList {
     }
 }
 
+/// Turn `which` on or off — and, switched on, check the factory's setup
+/// once ([`linear_builder::setup::on_enable`]).
+pub(crate) fn toggle(app: &mut App, which: Automation) {
+    let on = !app.automations.is_on(which);
+    view::change_settings(app, |s| s.of_mut(which).on = Some(on));
+    if on {
+        linear_builder::setup::on_enable(app, which);
+    }
+}
+
+/// Write `text` as `which`'s `row`: the extra steer as it is, any other
+/// row through its runner. Err says why it was refused.
+pub(crate) fn write_text(
+    app: &mut App,
+    which: Automation,
+    row: SettingRow,
+    text: &str,
+) -> Result<String, String> {
+    if row == SettingRow::ExtraSteer {
+        view::change_settings(app, |s| s.of_mut(which).extra_steer = text.trim().into());
+        return Ok(String::new());
+    }
+    with_runner(app, which, |runner, app| runner.set_text(app, row, text))
+        .unwrap_or_else(|| Err(format!("{} can't be written here", row.label())))
+        .map(|()| String::new())
+}
+
 /// The preset `which` is told by: the one `⌘U` picked while the list
 /// still has it, else its SYSTEM PRESET — as stored, its text blank while
 /// it is orion's ([`compose`] fills it in).
@@ -735,7 +760,6 @@ mod tests {
         );
         assert!(never.rule().contains("never run end-to-end"));
         assert!(LocalE2e::Covering.rule().contains("only the e2e specs"));
-        assert_eq!(never.next(), LocalE2e::Covering);
         // A saved choice reads back, and a config without one is never.
         let saved: AutomationsSettings =
             serde_json::from_str(r#"{"local_e2e": "covering"}"#).unwrap();
@@ -940,20 +964,6 @@ mod tests {
             .unwrap()
             .at_ms -= CARD_COUNTS_MS + 1;
         assert_eq!(attention(&app), 3);
-    }
-
-    #[test]
-    fn the_cap_steps_within_its_range() {
-        let mut s = config::AutomationsSettings::default();
-        assert_eq!(s.max_running, 3);
-        s.step_cap(1);
-        assert_eq!(s.max_running, 4);
-        s.max_running = 1;
-        s.step_cap(-1);
-        assert_eq!(s.max_running, 1);
-        s.max_running = 20;
-        s.step_cap(1);
-        assert_eq!(s.max_running, 20);
     }
 
     #[test]

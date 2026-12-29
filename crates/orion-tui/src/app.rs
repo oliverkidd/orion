@@ -232,10 +232,6 @@ pub const OLD_DEFAULT_DIFF_FILES_W: u16 = 34;
 pub const DEFAULT_TREE_FILES_W: u16 = 34;
 /// The diff modal's file list can't be dragged narrower than this.
 pub const MIN_DIFF_FILES_W: u16 = 16;
-/// How long the settings overlay remembers its tab / row / strip-vs-list
-/// after closing. Reopened within this, it lands where you left it; later
-/// than this the memory is stale and it opens fresh on the tab strip.
-pub const SETTINGS_MEMORY_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// The diff pane always keeps at least this much width.
 pub const MIN_DIFF_PANE_W: u16 = 24;
 
@@ -286,14 +282,6 @@ pub fn clamp_files_width(area: Rect, boundary_x: i32) -> Option<u16> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     Attach(SessionRef),
-    /// `b` on a CLAUDE ACCOUNTS row: open account `id`'s links in
-    /// `browser`; None is the default one.
-    SetLinkBrowser {
-        id: String,
-        browser: Option<orion_core::harness::LinkBrowser>,
-    },
-    /// The same list's last row: type account `id`'s browser instead.
-    TypeLinkBrowser(String),
     RestartAgent(AgentId),
     RenameAgent(AgentId),
     ArchiveAgent(AgentId),
@@ -640,17 +628,6 @@ impl ContextMenu {
         !self.filter_query().is_empty()
     }
 
-    /// The CLAUDE ACCOUNT whose browser this list picks (`b` on its row in
-    /// Settings), which the overlay goes back to. None on any other menu.
-    pub fn link_browser_of(&self) -> Option<&str> {
-        self.items.iter().find_map(|item| match &item.action {
-            MenuAction::SetLinkBrowser { id, .. } | MenuAction::TypeLinkBrowser(id) => {
-                Some(id.as_str())
-            }
-            _ => None,
-        })
-    }
-
     /// Is this the LAUNCHER VIEW's PROJECT DROPDOWN? Its rows are
     /// OpenProject, and it gates its footer hint.
     pub fn is_project_picker(&self) -> bool {
@@ -713,29 +690,10 @@ pub enum PendingAction {
     },
     RemoveProject(ProjectId),
     DeleteLink(LinkId),
-    /// `^D` on one of the user's presets in Settings → Presets: drop the
-    /// preset at `index` of the list, then the tab again.
+    /// **Delete this preset** in the PRESET EDITOR: drop the preset at
+    /// `index` of the list, then Settings → Presets again.
     DeletePreset {
         index: usize,
-    },
-    /// `^R` on a system preset in Settings → Presets: drop the user's
-    /// text from the preset at `index`, so it says orion's again.
-    RestorePresetText {
-        index: usize,
-    },
-    /// `R` in the settings overlay: rewrite config.json from the defaults
-    /// (every setting and every hotkey), then reopen the overlay on them.
-    ResetSettings,
-    /// `⌫` on the default account's row: `claude auth logout` for account
-    /// `id`, in the editor modal over the settings overlay.
-    SignOutClaude {
-        id: String,
-    },
-    /// `⌫` on an added account's row: sign it out and take it out of
-    /// config.json, its config dir kept. Every answer reopens the settings
-    /// overlay.
-    RemoveClaudeAccount {
-        id: String,
     },
     Quit,
     /// **Restart orion** (`⌘⇧R`): quit, stop the daemon and every session
@@ -773,17 +731,10 @@ impl PendingAction {
         )
     }
 
-    /// Whether the dialog stands in for the settings overlay, which every
+    /// Whether the dialog stands in for Settings, which every
     /// answer — Esc too — puts back.
     pub fn from_settings(&self) -> bool {
-        matches!(
-            self,
-            PendingAction::ResetSettings
-                | PendingAction::SignOutClaude { .. }
-                | PendingAction::RemoveClaudeAccount { .. }
-                | PendingAction::DeletePreset { .. }
-                | PendingAction::RestorePresetText { .. }
-        )
+        matches!(self, PendingAction::DeletePreset { .. })
     }
 }
 
@@ -864,66 +815,11 @@ pub enum PromptKind {
     RenameProject {
         id: ProjectId,
     },
-    /// A typed SETTINGS OVERLAY row (`SettingKind::is_text`), opened by
-    /// Enter on it: the one-line prompt stands in for the overlay while the
-    /// value is typed, and both Enter and Esc put the overlay back on the
-    /// row it left. An empty value is the row's default, not a cancel.
-    /// `project` is the repo path of the project a PROJECT TAB row
-    /// (`SettingKind::is_project`) was opened on, so the value lands in
-    /// that project's entry even if the selection moves meanwhile; None
-    /// for a top-level row.
-    SettingText {
-        kind: crate::config::SettingKind,
-        project: Option<std::path::PathBuf>,
-    },
     /// Rewrite a pinned link's URL.
     EditLink {
         id: LinkId,
     },
-    /// Enter on a CLAUDE ACCOUNTS row (Settings → Accounts): the email to
-    /// sign account `id` in as, which fills Claude's login page — empty
-    /// leaves the choice to the browser. Enter runs `claude auth login` in
-    /// the editor modal over the settings overlay; Esc puts the overlay
-    /// back.
-    ClaudeSignIn {
-        id: String,
-    },
-    /// Enter on **Add account**: the email to add — empty to choose it in
-    /// the browser. Enter adds the account and signs it in; Esc puts the
-    /// overlay back.
-    AddClaudeAccount,
-    /// `r` on a CLAUDE ACCOUNTS row: account `id`'s nickname, prefilled
-    /// with the one it has. Enter saves it — empty takes it away — and Esc
-    /// keeps it; both put the overlay back on the row. The id and the dir
-    /// never change.
-    RenameClaudeAccount {
-        id: String,
-    },
-    /// `g` on a CLAUDE ACCOUNTS row: the letter or glyph account `id`'s
-    /// ACCOUNT CHIP shows, prefilled with the one it was given. Enter
-    /// saves its first character — empty puts orion's letter back — and
-    /// Esc keeps it; both put the overlay back on the row.
-    AccountChipMark {
-        id: String,
-    },
-    /// **Type a browser and profile…** in the list `b` opens on an
-    /// account's row: the browser, then a profile after it (`Chrome Work`),
-    /// prefilled with the one it has. Enter saves it — empty puts the
-    /// default browser back — and Esc keeps it; both put the overlay back
-    /// on the row.
-    LinkBrowser {
-        id: String,
-    },
-    /// Enter on a Settings › Automations row written as a line — an
-    /// automation's **Extra steer**, week in review's **When**. Enter
-    /// writes it (`automations::settings_tab::write_text`) — an empty
-    /// extra steer is none — and Esc keeps it; both put the overlay back
-    /// on the row.
-    AutomationText {
-        which: crate::automations::Automation,
-        row: crate::automations::SettingRow,
-    },
-    /// `c` on Settings › Connections › SLACK: token `step` of the three
+    /// Connecting Slack in Settings: token `step` of the three
     /// (`phone::TOKENS`), the ones typed before it carried along. Enter
     /// asks for the next, and after the third saves all three; Esc and an
     /// empty box put the overlay back with nothing saved.
@@ -931,7 +827,7 @@ pub enum PromptKind {
         step: usize,
         tokens: Vec<String>,
     },
-    /// `c` on Settings › Connections › MICROSOFT 365 with no app in the
+    /// Connecting Settings › Connections › Microsoft 365 with no app in the
     /// config: the Application (client) ID, then — `client_id` carried
     /// along — the Directory (tenant) ID; both on one line skip the
     /// second. After both, they are saved to the config and the sign-in
@@ -2379,70 +2275,6 @@ pub enum NoticeLevel {
     Warn,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SettingsView {
-    /// Index into [`crate::config::SETTINGS_TABS`].
-    pub tab: usize,
-    /// Cursor row *within the current tab*.
-    pub selected: usize,
-    /// The tab strip itself has the cursor: ←/→ walk the tabs, ↓ drops
-    /// back into the list. Stepping up off the top row is what puts it
-    /// here, so arrows can steer tabs without ever fighting the ←/→ that
-    /// cycles a setting's value. An overlay opened for the first time
-    /// starts here (see [`App::settings_on_tabs`]).
-    pub on_tabs: bool,
-    /// On the Projects tab, the selected project's settings have the keys;
-    /// else the list of projects has (`projects_tab`).
-    pub in_project: bool,
-    /// What a click on the Projects tab's panels lands on, written during
-    /// draw.
-    pub project_hits: Vec<(Rect, crate::projects_tab::Hit)>,
-    /// Set during draw for click hit-testing.
-    pub area: Rect,
-    /// Screen x-range of each tab label, written during draw so clicks on
-    /// the strip land on the right tab.
-    pub tab_hits: Vec<(u16, u16)>,
-    /// Body rect and the first body row visible in it, written during draw
-    /// so click hit-testing agrees with what's actually on screen.
-    pub body_area: Rect,
-    pub first_row: usize,
-    /// Transient line under the body: a failed write, a note on the row.
-    pub notice: Option<(String, NoticeLevel)>,
-    /// The install `i` asked about on a row whose program isn't on PATH
-    /// (`install`): Enter runs it in the editor modal, anything else
-    /// leaves it.
-    pub install: Option<crate::install::Plan>,
-}
-
-impl SettingsView {
-    /// `tab`/`selected`/`on_tabs` are the remembered cursor position
-    /// (`App::settings_tab` / `App::settings_selected` /
-    /// `App::settings_on_tabs`), the tab clamped in case the list shrank
-    /// between builds — the row is [`App::settings_row`]'s to clamp, it
-    /// knowing how many projects the Project tab lists.
-    pub fn new(tab: usize, selected: usize, on_tabs: bool) -> Self {
-        let tab = tab.min(crate::config::tab_count().saturating_sub(1));
-        Self {
-            tab,
-            selected,
-            on_tabs,
-            ..Self::default()
-        }
-    }
-
-    pub fn is_hotkeys(&self) -> bool {
-        self.tab == crate::config::keys_tab()
-    }
-
-    pub fn warn(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), NoticeLevel::Warn));
-    }
-
-    pub fn info(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), NoticeLevel::Info));
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Overlay {
     Menu(ContextMenu),
@@ -2453,7 +2285,7 @@ pub enum Overlay {
     Confirm(ConfirmDialog),
     Prompt(PromptDialog),
     Help(HelpView),
-    Settings(SettingsView),
+    Settings(crate::settings::SettingsView),
     Diff(DiffView),
     Palette(Palette),
     Files(FileFinder),
@@ -2488,7 +2320,7 @@ pub enum Overlay {
     Autofix(Box<crate::automations::pr_fixer::AutofixForm>),
     /// `⌘J`: AUTOMATIONS — what each one is doing and its live sessions
     /// (`crate::automations::view`); it also hosts the labels pick for
-    /// Settings › Automations.
+    /// Settings › Factory.
     Automations(crate::automations::view::AutomationsView),
     /// `⌘I`: the TODOS MODAL — the selected project's own todo list.
     Todos(crate::todos::TodoView),
@@ -4119,7 +3951,7 @@ pub struct App {
     /// the rest of the run, the footer having said once where to allow it.
     pub spotify_denied: bool,
     /// The **Spotify in footer** setting. Mirrors the config, refreshed at
-    /// startup and when the settings overlay applies a change; off here
+    /// startup and when Settings applies a change; off here
     /// until startup applies it.
     pub spotify_enabled: bool,
     /// The sessions at work in checkouts that aren't their own, as the
@@ -4141,7 +3973,7 @@ pub struct App {
     /// How the daemon's Slack connection stands (`ServerEvent::SlackStatus`).
     pub slack_status: orion_core::SlackStatus,
     /// Requests queued by a handler that has no request list to hand —
-    /// the settings overlay's — sent with the loop's own on its next turn.
+    /// Settings' — sent with the loop's own on its next turn.
     pub outbox: Vec<orion_core::ClientRequest>,
     /// Every factory card posted and where it stands (`factory::cards`),
     /// for Needs you to mirror the open ones — kept on disk, so it
@@ -4425,24 +4257,8 @@ pub struct App {
     /// last left a viewer (`diff_tree_view` in config.json, mirrored by
     /// `apply_config`).
     pub diff_tree: bool,
-    /// Selected tab of the settings modal, remembered across opens.
-    pub settings_tab: usize,
-    /// Cursor row of the settings modal, one per tab, remembered across
-    /// opens so switching tabs and coming back lands where you left.
-    pub settings_selected: Vec<usize>,
-    /// Where the settings cursor was parked when the overlay last closed:
-    /// on the tab strip, or down in the list. True until the first visit
-    /// puts it somewhere, so a fresh overlay opens with the strip focused
-    /// and ←/→ immediately mean "walk the tabs".
-    pub settings_on_tabs: bool,
-    /// Whether the Projects tab's settings, not its list, had the keys
-    /// ([`SettingsView::in_project`]).
-    pub settings_in_project: bool,
-    /// When the settings overlay was last closed. The remembered position
-    /// above is only worth restoring while it's still fresh in the user's
-    /// head: a reopen more than [`SETTINGS_MEMORY_TTL`] after this forgets
-    /// it and starts over like a first open. `None` until the first close.
-    pub settings_closed_at: Option<std::time::Instant>,
+    /// Where the cursor is in Settings, remembered across opens.
+    pub settings: crate::settings::Place,
     /// Hotkeys as the panels dispatch them: `config.keymap()`, cached here
     /// because a keymap lookup happens on every single key press. The
     /// event loop refreshes it at startup and whenever a binding changes.
@@ -4467,7 +4283,7 @@ pub struct App {
     /// into typing at, window focused, is never queued — that prompt, or
     /// that error, is already in front of them.
     pub pending_feedback: Vec<FeedbackAlert>,
-    /// A sound the settings overlay just stepped `done_sound` or
+    /// A sound Settings just stepped `done_sound` or
     /// `feedback_sound` onto: the main loop plays it once, so picking one
     /// is hearing it.
     pub pending_sound_preview: Option<crate::config::Sound>,
@@ -4813,7 +4629,7 @@ pub struct App {
     pub welcome_on_screen: bool,
     /// The `animations` setting: master switch for the status-text sweep
     /// and the splash's motion (off = fewer repaints). Mirrors the config,
-    /// refreshed at startup and when the settings overlay applies a change.
+    /// refreshed at startup and when Settings applies a change.
     pub animations: bool,
     /// ROUND CAPS: the terminal draws Powerline's half-circle glyphs
     /// itself, so a short filled piece — a chip, a tab, a keycap — can
@@ -4941,11 +4757,7 @@ impl App {
             term_file_links: Vec::new(),
             diff_files_width: DEFAULT_DIFF_FILES_W,
             diff_tree: false,
-            settings_tab: 0,
-            settings_selected: vec![0; crate::config::tab_count()],
-            settings_on_tabs: true,
-            settings_in_project: false,
-            settings_closed_at: None,
+            settings: Default::default(),
             keymap: crate::keymap::Keymap::default(),
             pointer_shape: PointerShape::default(),
             pending_clipboard: None,
@@ -5045,73 +4857,6 @@ impl App {
             animations: true,
             round_caps: false,
             rows_memo: RowsMemo::default(),
-        }
-    }
-
-    /// Remembered cursor row for a settings tab, clamped to what that tab
-    /// currently holds.
-    pub fn settings_row(&self, tab: usize) -> usize {
-        self.settings_selected
-            .get(tab)
-            .copied()
-            .unwrap_or(0)
-            .min(self.settings_len(tab).saturating_sub(1))
-    }
-
-    /// A settings tab's rows, the Projects tab's every project's in turn.
-    pub fn settings_rows(&self, tab: usize) -> Vec<crate::config::SettingsRow> {
-        crate::config::settings_rows(tab, self.tree.projects.len())
-    }
-
-    /// How many selectable rows a settings tab holds.
-    pub fn settings_len(&self, tab: usize) -> usize {
-        crate::config::tab_len(tab, self.tree.projects.len())
-    }
-
-    /// The project a Project tab row edits — in tree order, which a
-    /// project's recent use never reshuffles under the cursor.
-    pub fn settings_project(&self, tab: usize, index: usize) -> Option<&Project> {
-        self.tree
-            .projects
-            .get(crate::config::project_at(tab, index)?)
-    }
-
-    /// Record where the settings cursor is parked, so the next open lands
-    /// in the same place.
-    pub fn remember_settings_focus(&mut self, on_tabs: bool) {
-        self.settings_on_tabs = on_tabs;
-    }
-
-    /// Stamp the moment the settings overlay went away, starting the
-    /// [`SETTINGS_MEMORY_TTL`] clock on the remembered position.
-    pub fn note_settings_closed(&mut self) {
-        self.settings_closed_at = Some(std::time::Instant::now());
-    }
-
-    /// The remembered settings position has gone stale: the overlay was
-    /// closed more than [`SETTINGS_MEMORY_TTL`] ago. Never true before the
-    /// first close — there's nothing to forget yet.
-    pub fn settings_memory_expired(&self) -> bool {
-        self.settings_closed_at
-            .is_some_and(|closed| closed.elapsed() >= SETTINGS_MEMORY_TTL)
-    }
-
-    /// Drop the remembered settings position so the next open looks like
-    /// the very first one: first tab, top row, cursor on the tab strip.
-    pub fn forget_settings_focus(&mut self) {
-        self.settings_tab = 0;
-        self.settings_selected = vec![0; crate::config::tab_count()];
-        self.settings_on_tabs = true;
-        self.settings_in_project = false;
-        self.settings_closed_at = None;
-    }
-
-    pub fn remember_settings_row(&mut self, tab: usize, row: usize) {
-        if self.settings_selected.len() < crate::config::tab_count() {
-            self.settings_selected.resize(crate::config::tab_count(), 0);
-        }
-        if let Some(slot) = self.settings_selected.get_mut(tab) {
-            *slot = row;
         }
     }
 
