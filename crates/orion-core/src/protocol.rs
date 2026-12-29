@@ -426,8 +426,7 @@ pub enum ClientRequest {
         id: TerminalId,
     },
     /// `⌘⇧S` on a worktree: start `command` — the app the TUI found in the
-    /// checkout and you picked (`run_targets`), else the project's
-    /// `run_command` from an older config — in the worktree's RUN
+    /// checkout and you picked (`run_targets`) — in the worktree's RUN
     /// TERMINAL, a login shell running that line and nothing else. An
     /// exited run's row is reused; a run still going is left alone and
     /// named in the reply, so a second client's press never starts a

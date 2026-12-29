@@ -101,7 +101,8 @@ pub(super) fn submit(
             );
 
             // `base: None` is the project's **Base branch** (the DAEMON reads it),
-            // else its fetched `origin/HEAD` (`git::add_worktree_off_default`)
+            // else origin's fetched `dev`, else its `origin/HEAD`
+            // (`git::add_worktree_off_default`)
             // — never this checkout's HEAD. An `existing` branch (a WORKTREE
             // PICKER branch row) is checked out as it is instead. The launch
             // rides along, so the DAEMON can hand it the project's SPARE

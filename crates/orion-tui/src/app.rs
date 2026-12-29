@@ -396,6 +396,8 @@ pub enum MenuAction {
     /// Retitle a project's row. Display only — the folder keeps its name and
     /// stays visible under the new one.
     RenameProject(ProjectId),
+    /// The project's own settings, in Settings → Projects.
+    ProjectSettings(ProjectId),
     /// PROJECT DROPDOWN row (the `+` after the LAUNCHER VIEW's
     /// PROJECT TABS): open this project — its sessions, and a tab for it
     /// first, next to the `+`, if it had none.
@@ -2414,6 +2416,12 @@ pub struct SettingsView {
     /// cycles a setting's value. An overlay opened for the first time
     /// starts here (see [`App::settings_on_tabs`]).
     pub on_tabs: bool,
+    /// On the Projects tab, the selected project's settings have the keys;
+    /// else the list of projects has (`projects_tab`).
+    pub in_project: bool,
+    /// What a click on the Projects tab's panels lands on, written during
+    /// draw.
+    pub project_hits: Vec<(Rect, crate::projects_tab::Hit)>,
     /// Set during draw for click hit-testing.
     pub area: Rect,
     /// Screen x-range of each tab label, written during draw so clicks on
@@ -3379,9 +3387,9 @@ impl Tree {
         self.project_at_path(path).map(|p| p.repo_path.clone())
     }
 
-    /// The **Base branch** (Settings → Projects) of the project the
-    /// checkout at `path` belongs to, read fresh from the file — for a
-    /// one-off press; a beat reads it off the loop
+    /// The branch the project of the checkout at `path` works from — its
+    /// **Base branch** (Settings → Projects), or what `auto` picks — read
+    /// fresh from the file, for a one-off press; a beat reads it off the loop
     /// ([`crate::config::base_branch_of`]).
     pub fn base_branch_at(&self, path: &std::path::Path) -> String {
         crate::config::base_branch_of(self.repo_of(path).as_deref())
@@ -4443,6 +4451,9 @@ pub struct App {
     /// puts it somewhere, so a fresh overlay opens with the strip focused
     /// and ←/→ immediately mean "walk the tabs".
     pub settings_on_tabs: bool,
+    /// Whether the Projects tab's settings, not its list, had the keys
+    /// ([`SettingsView::in_project`]).
+    pub settings_in_project: bool,
     /// When the settings overlay was last closed. The remembered position
     /// above is only worth restoring while it's still fresh in the user's
     /// head: a reopen more than [`SETTINGS_MEMORY_TTL`] after this forgets
@@ -4942,6 +4953,7 @@ impl App {
             settings_tab: 0,
             settings_selected: vec![0; crate::config::tab_count()],
             settings_on_tabs: true,
+            settings_in_project: false,
             settings_closed_at: None,
             keymap: crate::keymap::Keymap::default(),
             pointer_shape: PointerShape::default(),
@@ -5054,7 +5066,7 @@ impl App {
             .min(self.settings_len(tab).saturating_sub(1))
     }
 
-    /// A settings tab's rows, the Project tab's a block per project.
+    /// A settings tab's rows, the Projects tab's every project's in turn.
     pub fn settings_rows(&self, tab: usize) -> Vec<crate::config::SettingsRow> {
         crate::config::settings_rows(tab, self.tree.projects.len())
     }
@@ -5098,6 +5110,7 @@ impl App {
         self.settings_tab = 0;
         self.settings_selected = vec![0; crate::config::tab_count()];
         self.settings_on_tabs = true;
+        self.settings_in_project = false;
         self.settings_closed_at = None;
     }
 

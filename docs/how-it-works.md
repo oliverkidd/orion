@@ -80,17 +80,18 @@
   row.
 - **Projects → worktrees → sessions.** All work happens in the main checkout or a git worktree.
   Worktrees are real (`git worktree add/remove`), created under
-  `<repo>/../<repo-name>-worktrees/<branch>` and branched from the freshly fetched `origin/HEAD`
+  `<repo>/../<repo-name>-worktrees/<branch>` and branched from origin's freshly
+  fetched `dev` when it has one, else its default branch (`origin/HEAD`),
   unless `orion worktree --base` names another start — a branch origin has means origin's fetched
   copy, so `--base main` is `origin/main` and never the checkout's local `main` (no `origin`, or a
   fetch that fails: the checkout's HEAD). A project's **Base branch** (Settings → Projects)
-  is a standing `--base` for its every worktree nobody names one for — `dev`, or `master` for a repo whose
-  default branch is not what origin says, or that has no origin — resolved the same way, and
+  is a standing `--base` for its every worktree nobody names one for, for the odd repo where that is
+  the wrong branch, or that has no origin — resolved the same way, and
   falling back to `origin/HEAD` in a repo that has no branch of that name.
 - **A branch reads as what it added — the COMMIT LIST.** The DIFF VIEWER (`⌘E`) lists the
   checkout's own commits, newest first: `git log --first-parent --no-merges <merge-base>..HEAD`,
   measured against the base worktrees are cut from — the project's **Base branch**
-  (origin's copy first), else `origin/HEAD`, else the branch the ROOT WORKTREE is on — as the
+  (origin's copy first), else origin's `dev`, else `origin/HEAD`, else the branch the ROOT WORKTREE is on — as the
   checkout last fetched it, since the list never fetches. First parents walk the line the branch was
   committed on and never into a merged branch's history; `--no-merges` drops the merges themselves:
   a branch that merged `main` in to keep up lists only its own work. HEAD is all it needs, so a
@@ -173,8 +174,8 @@
   holding again if HEAD has moved. A branch that tracks nothing is published to origin with
   `--set-upstream`; a fork's pull request checkout, on its read-only `refs/pull/N/head`, pulls but is
   never pushed.
-- **A new worktree sets itself up — the SETUP COMMAND.** The Projects tab holds a `setup` command per
-  project too. Each worktree the DAEMON creates — `orion worktree`, the QUICK PROMPT's fresh worktree,
+- **A new worktree sets itself up — the SETUP COMMAND.** A project's `setup_command`, written into its
+  `projects` entry by hand (no row sets it). Each worktree the DAEMON creates — `orion worktree`, the QUICK PROMPT's fresh worktree,
   a PR SESSION's checkout — runs it once, after its `.env` links, in a SETUP TERMINAL: a terminal row
   in its band (`TerminalTab.setup`) spawned through the same `$SHELL -l -i -c` as a run, with no time
   cap and nothing waiting on it but **Start stack**. Its row reads `setting up…`, goes on a clean exit,
@@ -206,8 +207,7 @@
 - **A worktree runs its own project — the RUN COMMAND.** The TUI finds what there is to start in
   the checkout itself (`run_targets`: a Justfile's `start` recipes, its modules' among them, then
   `package.json` workspaces' `dev` scripts, a Makefile, a compose file — small text files, no
-  process) and, with several, asks which; the Projects tab holds only an `open` command per
-  project. `⌘⇧S`, or **Start stack** in a row's, a band's or the project tab's right-click menu,
+  process) and, with several, asks which; no setting names one. `⌘⇧S`, or **Start stack** in a row's, a band's or the project tab's right-click menu,
   sends the pick as `StartRun`'s `command`, and the DAEMON starts it — once the worktree's setup,
   if any, has finished — in a RUN TERMINAL — a terminal row
   that carries its command and spawns `$SHELL -l -i -c '<run>'` instead of an interactive shell — so the
@@ -692,8 +692,8 @@ for consolidating topics. Where it all lives:
   project, `<data_dir>/knowledge/<project id>/repo` — `git clone --shared` of the main checkout, its
   origin the same; not a linked worktree, which the DAEMON would adopt as a row. Each write fetches
   your branch, `orion/knowledge-<gh login>`, and rebases it on the project's base branch: the
-  **Base branch** setting when this machine sets one, else the branch most of the repo's last 30
-  merged pull requests went into — so everyone's knowledge lands where the work does (`dev`, say, in
+  **Base branch** setting when this machine sets one, else origin's `dev`, else the branch most of the repo's last 30
+  merged pull requests went into — so everyone's knowledge lands where the work does (`develop`, say, in
   a repo whose default is a release `main`) whether or not they set it — else origin's default. A
   knowledge pull request found open on another branch is moved to it. A rebase that conflicts is given up and the pages
   rebuilt from `entries.jsonl` on top of the base. The change is committed on this machine

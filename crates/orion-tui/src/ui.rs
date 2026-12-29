@@ -1779,7 +1779,13 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             // EXPLANATION's two rows below it. The keys are on the bottom
             // border, the config file's path on the top one.
             const CHROME: u16 = 2 + 3;
-            let want = rows.len() as u16 + CHROME + 2;
+            // Settings → Projects lays its two panels out itself.
+            let projects = tab == crate::config::project_tab();
+            let body_rows = match projects {
+                true => crate::projects_tab::rows_wanted(app),
+                false => rows.len(),
+            };
+            let want = body_rows as u16 + CHROME + 2;
             let height = want.min(f.area().height.saturating_sub(2)).max(CHROME + 3);
             let area = centered_rect(f.area(), SETTINGS_W, height);
             f.render_widget(Clear, area);
@@ -1841,7 +1847,8 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                 .fold(28, usize::max);
             // Settings → Automations draws its own rows too.
             let automations = tab == crate::config::automations_tab();
-            for row in rows.iter().skip(first_row).take(body_h) {
+            let shown = if projects { &[][..] } else { &rows[..] };
+            for row in shown.iter().skip(first_row).take(body_h) {
                 match row {
                     _ if automations => {
                         let selected = (!view.on_tabs).then_some(view.selected);
@@ -1873,30 +1880,10 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                             Style::default().fg(th.warn),
                         )));
                     }
-                    crate::config::SettingsRow::Project(p) => {
-                        // A project's heading: its name, and its repo
-                        // path dim beside it.
-                        let (name, path) = app
-                            .tree
-                            .projects
-                            .get(*p)
-                            .map(|p| (p.name.as_str(), p.repo_path.display().to_string()))
-                            .unwrap_or_default();
-                        let name = format!(" {name}");
-                        let room = (inner.width as usize).saturating_sub(name.chars().count());
-                        lines.push(Line::from(vec![
-                            Span::styled(
-                                name,
-                                Style::default().fg(th.muted).add_modifier(Modifier::BOLD),
-                            ),
-                            Span::styled(truncate(&format!("  {path}"), room), dim),
-                        ]));
-                    }
                     crate::config::SettingsRow::Setting(i) => {
                         // The Accounts tab resolves its harness rows through
                         // the registry; every other values tab reads its
-                        // static spec, and a PROJECT TAB row reads the
-                        // entry of the project whose block it is in.
+                        // static spec.
                         let (label, value, tag) = if tab == crate::config::accounts_tab() {
                             match (crate::config::ACCOUNTS_HEAD.get(*i), cfg.account_row(*i)) {
                                 (Some(spec), _) => {
@@ -1933,46 +1920,21 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                         } else {
                             let spec = crate::config::setting_at(tab, *i)
                                 .expect("settings_rows indexes this tab's settings");
-                            // A PROJECTS TAB row is its project's; the
-                            // Linear key's status is the app's to say,
-                            // never the file's.
-                            let value = match app.settings_project(tab, *i) {
-                                Some(p) if spec.kind.is_status() => {
-                                    crate::linear::key_status(app, &p.repo_path)
-                                }
-                                Some(p) if spec.kind == crate::config::SettingKind::About => {
-                                    crate::projects::label(app, &cfg, &p.repo_path)
-                                }
-                                Some(p) if spec.kind == crate::config::SettingKind::Knowledge => {
-                                    crate::config::on_off(cfg.knowledge_on(&p.repo_path)).into()
-                                }
-                                None if spec.kind
-                                    == crate::config::SettingKind::Connection(
-                                        crate::config::Connection::Microsoft,
-                                    ) =>
-                                {
+                            use crate::config::{Connection, SettingKind};
+                            let value = match spec.kind {
+                                SettingKind::Connection(Connection::Microsoft) => {
                                     crate::microsoft::status(app, &cfg.microsoft)
                                 }
-                                Some(p) => cfg.project(&p.repo_path).value_label(spec.kind),
-                                None if spec.kind.is_project() => "n/a".into(),
-                                None if spec.kind
-                                    == crate::config::SettingKind::Connection(
-                                        crate::config::Connection::Slack,
-                                    ) =>
-                                {
+                                SettingKind::Connection(Connection::Slack) => {
                                     crate::phone::status_label(&app.slack_status)
                                 }
-                                None if spec.kind
-                                    == crate::config::SettingKind::Connection(
-                                        crate::config::Connection::Remote,
-                                    ) =>
-                                {
+                                SettingKind::Connection(Connection::Remote) => {
                                     crate::remote_access::label(
                                         crate::remote_access::current(app.remote_wake.as_ref())
                                             .as_ref(),
                                     )
                                 }
-                                None => cfg.value_label(spec.kind),
+                                kind => cfg.value_label(kind),
                             };
                             (spec.label.to_string(), value, None)
                         };
@@ -2045,6 +2007,9 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                     crate::hints::expand(
                         &match &presets {
                             Some(screen) => screen.explain(view.selected),
+                            None if projects && !view.in_project => {
+                                crate::projects_tab::EXPLAIN.into()
+                            }
                             None => crate::config::hint_at(tab, view.selected),
                         },
                         &app.keymap,
@@ -2059,16 +2024,23 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                 ..inner
             };
             crate::hints::draw_explain_as(f, explain, &explanation, explain_style);
+            let body = Rect {
+                x: inner.x,
+                y: inner.y + 2,
+                width: inner.width,
+                height: body_h as u16,
+            }
+            .intersection(inner);
+            let project_hits = match projects {
+                true => crate::projects_tab::draw(f, app, &view, &cfg, body, th),
+                false => Vec::new(),
+            };
             if let Some(Overlay::Settings(v)) = &mut app.overlay {
                 v.area = area;
                 v.tab_hits = hits;
                 v.first_row = first_row;
-                v.body_area = Rect {
-                    x: inner.x,
-                    y: inner.y + 2,
-                    width: inner.width,
-                    height: body_h as u16,
-                };
+                v.body_area = body;
+                v.project_hits = project_hits;
             }
         }
         Overlay::Diff(view) => diff_view::draw(f, app, &view, th),
@@ -3164,6 +3136,10 @@ pub(crate) fn settings_hints(
         return hints;
     }
     let tail = [RESET_ALL.hint(), CLOSE.hint()];
+    let in_projects_body = !view.on_tabs && view.tab == crate::config::project_tab();
+    if in_projects_body && !view.in_project {
+        return crate::projects_tab::list_hints();
+    }
     let kind = crate::config::setting_at(view.tab, view.selected).map(|s| s.kind);
     let mut hints = if view.on_tabs {
         let digits = crate::keymap::KeyChord::parse("1")
@@ -3243,6 +3219,10 @@ pub(crate) fn settings_hints(
     };
     if !view.on_tabs && installable(view) {
         hints.push(INSTALL.hint());
+    }
+    if in_projects_body {
+        hints.extend(crate::projects_tab::panel_hints());
+        return hints;
     }
     hints.push(NEXT_TAB.hint());
     hints.extend(tail);

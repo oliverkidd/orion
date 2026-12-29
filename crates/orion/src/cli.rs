@@ -133,7 +133,7 @@ pub(crate) enum Command {
         /// gets a random `<adj>-<noun>-<verb>` one.
         name: Vec<String>,
         /// Start point for a new branch (default: the project's Base branch,
-        /// else origin's default branch, fetched).
+        /// else origin's dev, else its default branch, fetched).
         ///
         /// A branch name origin has means origin's copy of it, fetched first:
         /// `main` is `origin/main`, never this checkout's local branch. A tag,
@@ -182,7 +182,8 @@ pub(crate) enum Command {
         #[arg(long, value_name = "NAME")]
         worktree: Option<String>,
         /// Start point for a new --worktree branch (default: the
-        /// project's Base branch, else origin's default branch).
+        /// project's Base branch, else origin's dev, else its default
+        /// branch).
         #[arg(long, value_name = "REF", requires = "worktree")]
         base: Option<String>,
         /// Start the session in this orion project instead — another repo —

@@ -33,7 +33,7 @@ pub struct Config {
     /// rest, keyed by the project's repo path as the store holds it. The
     /// TUI's Projects tab owns the map; the daemon reads the keys in it
     /// that are its to act on ([`Config::base_branch`],
-    /// [`Config::setup_command`], [`Config::run_command`],
+    /// [`Config::setup_command`],
     /// [`Config::worktree_containers`]).
     pub projects: BTreeMap<PathBuf, ProjectConfig>,
     /// The harness `⌘N` launches on (the TUI's **New agents on**): a
@@ -53,27 +53,29 @@ pub struct Config {
 /// `stacks` in the config file, shared with the TUI, which edits it.
 pub use orion_core::stack::StackSettings;
 
-/// One project's entry under `projects`, of which the daemon reads four
+/// One project's entry under `projects`, of which the daemon reads three
 /// keys. The rest are the TUI's, or retired, and pass through unread.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
     /// The branch the project's new WORKTREES start from when nobody
     /// named a base — a bare `orion worktree`, the QUICK PROMPT's **+ new
-    /// worktree**. Empty (the default) means origin's own default branch,
-    /// `origin/HEAD` as freshly fetched; a name (`dev`, `master`) means
+    /// worktree**. Empty (the default, `auto`) means origin's `dev` when it
+    /// has one, else its own default branch, `origin/HEAD`, as freshly
+    /// fetched (`git::default_base`); a name (`dev`, `master`) means
     /// origin's fetched copy of that branch when origin has one, else the
     /// checkout's local ref of that name, else — a repo with no such
-    /// branch at all — the default again, with a warning in the daemon
+    /// branch at all — `origin/HEAD`, with a warning in the daemon
     /// log. Read through [`Config::base_branch`].
     pub base_branch: String,
     /// The SETUP COMMAND run once in each worktree orion creates for this
     /// project, in a setup row in its band — set by hand in `config.json`,
     /// as no row sets it any more. Empty means there is none.
     pub setup_command: String,
-    /// The RUN COMMAND from a config written before `⌘⇧S` found the
-    /// checkout's apps itself (`ClientRequest::StartRun`'s `command`): a
-    /// start that names none falls back on it. Empty means there is none.
+    /// The RUN COMMAND of the start in hand: the app that was picked
+    /// ([`Config::with_run_command`]). Never read from the file — an older
+    /// orion's `run_command` there is retired. Empty means there is none.
+    #[serde(skip)]
     pub run_command: String,
     /// ON WORKTREE DELETE: what a deleted worktree's docker compose
     /// projects get — empty or `off` (the default), `stop`, `remove`, or
@@ -168,7 +170,7 @@ impl Config {
     }
 
     /// The BASE BRANCH set for the project checked out at `repo_path`, or
-    /// None for the default (origin's own default branch). Whitespace is
+    /// None for `auto` (origin's `dev`, else its default). Whitespace is
     /// trimmed and a leading `origin/` dropped: `origin/master` means the
     /// same as `master` — origin's fetched copy when it has one — and
     /// spelling it out must not turn into a branch that tracks
@@ -231,14 +233,14 @@ impl Config {
     }
 
     /// The RUN COMMAND for the project checked out at `repo_path` — a
-    /// start's picked app, or an older config's — trimmed; None when the
-    /// project has no entry or it is empty.
+    /// start's picked app ([`Config::with_run_command`]) — trimmed; None
+    /// when none was picked.
     pub fn run_command(&self, repo_path: &Path) -> Option<&str> {
         self.command_line(repo_path, |p| &p.run_command)
     }
 
     /// This config with `command` as the RUN COMMAND of the project at
-    /// `repo_path`: the app picked for one start, over the setting.
+    /// `repo_path`: the app picked for one start.
     pub fn with_run_command(mut self, repo_path: &Path, command: &str) -> Self {
         self.projects
             .entry(repo_path.to_path_buf())
@@ -303,8 +305,8 @@ mod tests {
         assert!(!cfg.claude_accounts[0].enabled, "the account switched off");
         assert_eq!(
             cfg.run_command(Path::new("/Users/me/src/app")),
-            Some("npm run dev"),
-            "the project's run command reads"
+            None,
+            "the retired run command is not read"
         );
     }
 
@@ -465,40 +467,39 @@ mod tests {
         assert_eq!(cfg.run_command(Path::new("/tmp/other")), None);
     }
 
-    /// An older config's `run_command`, under the project's repo path:
-    /// trimmed, blank is unset, and the entry's other rows — the TUI's —
-    /// don't stop the daemon reading it.
+    /// An older config's `run_command` is not read, whatever it holds; and
+    /// the entry's other rows — the TUI's — don't stop the daemon reading
+    /// its own.
     #[test]
-    fn run_command_is_read_per_project_and_blank_means_the_file() {
-        assert_eq!(Config::default().run_command(Path::new("/tmp/demo")), None);
+    fn a_run_command_in_the_file_is_not_read() {
         let cfg: Config = serde_json::from_str(
             r#"{"projects": {
                 "/tmp/demo": { "open_command": "open http://localhost:3000", "run_command": "  npm run dev " },
-                "/tmp/blank": { "run_command": "   " },
+                "/tmp/list": { "run_command": ["npm", "run", "dev"], "base_branch": "main" },
                 "/tmp/other": { "hide_root_worktree": false, "future_row": 1 }
             }}"#,
         )
         .unwrap();
-        assert_eq!(cfg.run_command(Path::new("/tmp/demo")), Some("npm run dev"));
-        assert_eq!(cfg.run_command(Path::new("/tmp/blank")), None);
-        assert_eq!(cfg.run_command(Path::new("/tmp/other")), None);
-        assert_eq!(cfg.run_command(Path::new("/tmp/unknown")), None);
+        for repo in cfg.projects.keys() {
+            assert_eq!(cfg.run_command(repo), None, "{}", repo.display());
+        }
+        assert_eq!(cfg.base_branch(Path::new("/tmp/list")), Some("main"));
         // A `projects` this build can't read costs the map, not the rest.
         let obj = serde_json::json!({
-            "projects": { "/tmp/demo": { "run_command": ["npm", "run", "dev"] } },
+            "projects": { "/tmp/demo": { "setup_command": ["npm", "run", "dev"] } },
             "quick_prompt_kind": "codex",
         });
         let (cfg, skipped) =
             orion_core::settings::parse_lenient::<Config>(obj.as_object().unwrap());
-        assert_eq!(cfg.run_command(Path::new("/tmp/demo")), None);
+        assert_eq!(cfg.setup_command(Path::new("/tmp/demo")), None);
         assert_eq!(cfg.quick_prompt_kind, "codex");
         assert_eq!(skipped.into_iter().collect::<Vec<_>>(), ["projects"]);
     }
 
-    /// The Projects tab's `setup_command` reads as `run_command` does, and
-    /// apart from it.
+    /// A project's `setup_command` reads under its repo path, trimmed;
+    /// blank is unset.
     #[test]
-    fn setup_command_is_read_per_project_apart_from_the_run_command() {
+    fn setup_command_is_read_per_project() {
         assert_eq!(
             Config::default().setup_command(Path::new("/tmp/demo")),
             None
@@ -513,7 +514,6 @@ mod tests {
         .unwrap();
         let demo = Path::new("/tmp/demo");
         assert_eq!(cfg.setup_command(demo), Some("just setup-worktree"));
-        assert_eq!(cfg.run_command(demo), Some("just start"));
         assert_eq!(cfg.setup_command(Path::new("/tmp/run-only")), None);
         assert_eq!(cfg.setup_command(Path::new("/tmp/blank")), None);
     }

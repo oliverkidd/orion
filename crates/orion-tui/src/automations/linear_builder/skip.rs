@@ -304,7 +304,7 @@ impl Outside for Live {
             .find(|(_, p, b, _)| *p == project.0 && b == branch)?;
         let base = self
             .repo(project)
-            .map(|repo| crate::config::Config::load().project(repo).base_branch)
+            .map(|repo| crate::config::Config::load().base_branch(repo))
             .unwrap_or_default();
         Some((WorktreeId(id.clone()), path.clone(), base))
     }

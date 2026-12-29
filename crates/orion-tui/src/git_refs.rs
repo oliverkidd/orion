@@ -96,9 +96,14 @@ pub fn head_sha(dirs: &GitDirs) -> Option<String> {
 /// The branch HEAD is on, by its short name (`main`), read from its file.
 /// None for a detached HEAD.
 pub fn head_branch(dirs: &GitDirs) -> Option<String> {
-    let head = std::fs::read_to_string(dirs.gitdir.join("HEAD")).ok()?;
-    let name = head.trim().strip_prefix("ref:")?.trim();
-    name.strip_prefix("refs/heads/").map(str::to_string)
+    symref_branch(&dirs.gitdir.join("HEAD"), "refs/heads/")
+}
+
+/// The branch the symbolic ref in `file` points at, without `prefix`.
+fn symref_branch(file: &Path, prefix: &str) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let name = text.trim().strip_prefix("ref:")?.trim();
+    name.strip_prefix(prefix).map(str::to_string)
 }
 
 /// The sha a short branch name reads as, the way `git rev-parse` reads
@@ -108,6 +113,18 @@ pub fn branch_sha(dirs: &GitDirs, name: &str) -> Option<String> {
     ["refs/heads/", "refs/remotes/"]
         .iter()
         .find_map(|prefix| ref_sha(dirs, &format!("{prefix}{name}")))
+}
+
+/// Whether origin has a branch `name`, as last fetched.
+pub fn origin_has(dirs: &GitDirs, name: &str) -> bool {
+    ref_sha(dirs, &format!("refs/remotes/origin/{name}")).is_some()
+}
+
+/// Origin's default branch by its short name (`main`), as `origin/HEAD`
+/// records it. None when nothing recorded it.
+pub fn origin_default(dirs: &GitDirs) -> Option<String> {
+    let head = dirs.common.join("refs/remotes/origin/HEAD");
+    symref_branch(&head, "refs/remotes/origin/")
 }
 
 /// How many `ref:` links a ref may go through before it reads as None:

@@ -88,6 +88,7 @@ pub mod pr_work;
 pub mod preset_overlays;
 pub mod presets_tab;
 pub mod projects;
+pub mod projects_tab;
 pub mod pull_request;
 pub mod quick_prompt;
 pub mod recent_files;

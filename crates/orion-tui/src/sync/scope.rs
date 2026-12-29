@@ -157,7 +157,7 @@ fn is_base_branch(app: &App, w: &Worktree) -> bool {
     else {
         return false;
     };
-    crate::config::base_branch_of(Some(repo)) == w.branch
+    crate::config::is_base_branch(repo, &w.branch)
 }
 
 #[cfg(test)]

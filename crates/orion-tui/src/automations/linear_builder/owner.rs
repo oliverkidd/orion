@@ -804,7 +804,7 @@ fn remove_worktree(app: &mut App, entry: &Entry) {
         return;
     };
     let base = repo_of_project(app, &w.project_id)
-        .map(|repo| crate::config::Config::load().project(&repo).base_branch)
+        .map(|repo| crate::config::Config::load().base_branch(&repo))
         .unwrap_or_default();
     match app.automations.tx.clone() {
         Some(tx) => {
@@ -843,7 +843,7 @@ fn delete_left_branch(app: &App, entry: &Entry) {
     let Some(repo) = repo_of_project(app, &entry.project) else {
         return;
     };
-    let base = crate::config::Config::load().project(&repo).base_branch;
+    let base = crate::config::Config::load().base_branch(&repo);
     if branch.is_empty() || checked_out || *branch == base {
         return;
     }

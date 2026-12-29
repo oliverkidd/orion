@@ -177,9 +177,9 @@ pub(crate) fn docs_path_ok(path: &str) -> bool {
 }
 
 /// The branch the knowledge pull request goes to: the project's **Base
-/// branch** when this machine sets one that origin (or the checkout) has;
-/// else the branch most of the repo's recent merged pull requests went
-/// into ([`most_merged_into`]) — where its work lands, and so what its
+/// branch** when this machine sets one that origin (or the checkout) has,
+/// or origin's `dev` on `auto`; else the branch most of the repo's recent
+/// merged pull requests went into ([`most_merged_into`]) — where its work lands, and so what its
 /// agents read, though origin's default may be a release branch nobody
 /// merges into; else origin's default, else `main`. Asking GitHub, not
 /// a setting, is what puts every engineer's knowledge pull request on

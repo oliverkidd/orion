@@ -99,18 +99,18 @@ gh split `BROWSER` on, orion leaves `BROWSER` unset and those links go to the de
 
 ### Projects
 
-One block per project in the tree, each row reading and writing that project's entry in
-`projects`, keyed by its repo path:
+The projects on the left, the settings of the one under the cursor on the right; a value on its
+default is dim. Each row reads and writes that project's entry in `projects`, keyed by its repo path:
 
 ```json
 { "projects": { "/Users/me/src/app": {
-    "base_branch": "dev",
+    "base_branch": "release",
     "worktree_containers": "remove" } } }
 ```
 
 | Key | Default | Row | What it does |
 |---|---|---|---|
-| `base_branch` | `""` (`auto`) | **Base branch** | Where the project's new worktrees start. Empty is `origin/HEAD`, freshly fetched; a name (`dev`) is origin's copy of that branch, else a local branch of that name, else `origin/HEAD` with a line in `daemon.log`. A leading `origin/` is dropped. The grid's ahead/behind counts, the commit list and the background base fetch measure against it, and a merge never deletes it. `orion worktree --base` wins over it. |
+| `base_branch` | `""` (`auto`) | **Base branch** | Where the project's new worktrees start. Leave it on `auto`: origin's `dev` when it has one, else its default branch (`origin/HEAD`), freshly fetched; the row says which (`auto · dev`). Any other name is origin's copy of that branch, else a local branch of that name, else `origin/HEAD` with a line in `daemon.log`. A leading `origin/` is dropped. The grid's ahead/behind counts, the commit list and the background base fetch measure against it, and a merge never deletes it. `orion worktree --base` wins over it. |
 | `setup_command` | `""` | — | Hand-edited only: run once in each worktree orion creates for the project. See [Setup command](#setup-command). |
 | `worktree_containers` | `""` (`off`) | **On worktree delete** | What deleting a worktree does to the docker compose projects started in it. See [Worktree containers](#worktree-containers). |
 | `merge_method` | `""` (squash) | — | The method the project's last merge took; its next merge form opens on it. |
@@ -439,7 +439,7 @@ Worktrees made outside orion run nothing.
   localhost ports it prints (`:3000 :5173`, each a link; `⌘O` → **Open app** opens the first).
   `⌘⇧S` again sends it `^C`; the line counts down `stopping… 1:52` and a further press, or two
   minutes, kills it. **Restart stack** stops it and starts the same app again. One run per
-  worktree. A `run_command` left in `config.json` from before is kept through a save, unused.
+  worktree. A `run_command` left in `config.json` from before does nothing, and the next save drops it.
   A stack is always up, starting, stopping or down, worked out by the DAEMON from what is true:
   orion's run, the checkout's compose containers, and what listens on a port from inside the
   checkout — so it is right however the stack was started or stopped. When the run ends with
@@ -458,8 +458,8 @@ Worktrees made outside orion run nothing.
   recipe, a foreground `docker compose up`, `docker compose stop` — is turned away with the
   `orion run …` that does the same.
 The apps are looked for fresh at every press. There is no open command: `⌘O` → **Open app**
-opens the first localhost address the run printed. An `open_command` left in `config.json` is kept
-through a save, unused.
+opens the first localhost address the run printed. An `open_command` left in `config.json`
+does nothing, and the next save drops it.
 
 ## Worktree containers
 

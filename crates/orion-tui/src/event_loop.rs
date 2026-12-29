@@ -4706,7 +4706,7 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
             };
             let hint = match kind {
                 crate::config::SettingKind::BaseBranch => {
-                    "branch this project's new worktrees start from (empty = auto: origin's default branch)"
+                    "branch this project's new worktrees start from (empty = auto: origin's dev, else its default branch)"
                 }
                 _ => "value (empty = default)",
             };
@@ -8546,7 +8546,8 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
 /// keeps arrows working for tabs *and* for cycling a setting's value:
 /// which one a press means is decided by where the cursor is, not by a
 /// mode the user has to remember. Tab / ⇧Tab / `[` / `]` / 1-9 switch tabs
-/// from anywhere and never mean anything else.
+/// from anywhere — but Tab / ⇧Tab on the Projects tab, which walk its two
+/// panels ([`crate::projects_tab::key_cmd`]).
 fn handle_settings_key(app: &mut App, key: KeyEvent) {
     let Some(view) = settings(app) else {
         return;
@@ -8588,6 +8589,24 @@ fn handle_settings_key(app: &mut App, key: KeyEvent) {
             if key_of.matches(&key) {
                 return run_settings_cmd(app, SettingsCmd::Connection(c, connect));
             }
+        }
+    }
+
+    // Settings → Projects is two panels: the keys that walk them first.
+    if !on_tabs && tab == crate::config::project_tab() {
+        use crate::projects_tab::{key_cmd, Cmd};
+        let projects = app.tree.projects.len();
+        if let Some(cmd) = key_cmd(view.in_project, selected, projects, &key) {
+            let cmd = match cmd {
+                Cmd::Side(in_project) => SettingsCmd::ProjectSide(in_project),
+                Cmd::Move(i) => SettingsCmd::Move(i),
+                Cmd::Tab(way) => {
+                    SettingsCmd::Tab((tab as i32 + way).rem_euclid(tabs as i32) as usize)
+                }
+                Cmd::Strip => SettingsCmd::FocusTabs,
+                Cmd::Nothing => return,
+            };
+            return run_settings_cmd(app, cmd);
         }
     }
 
@@ -8672,8 +8691,10 @@ fn run_settings_cmd(app: &mut App, cmd: SettingsCmd) {
         SettingsCmd::Close => close_settings(app),
         SettingsCmd::Tab(next) => {
             app.settings_tab = next;
+            app.settings_in_project = false;
             let row = app.settings_row(next);
             if let Some(view) = settings_mut(app) {
+                view.in_project = false;
                 view.tab = next;
                 view.selected = row;
                 view.notice = None;
@@ -8690,6 +8711,13 @@ fn run_settings_cmd(app: &mut App, cmd: SettingsCmd) {
             app.remember_settings_focus(false);
             if let Some(view) = settings_mut(app) {
                 view.on_tabs = false;
+            }
+        }
+        SettingsCmd::ProjectSide(in_project) => {
+            app.settings_in_project = in_project;
+            if let Some(view) = settings_mut(app) {
+                view.in_project = in_project;
+                view.notice = None;
             }
         }
         SettingsCmd::Move(i) => {
@@ -8836,6 +8864,9 @@ enum SettingsCmd {
     Tab(usize),
     FocusTabs,
     EnterList,
+    /// Settings → Projects: the keys to the selected project's settings
+    /// (true), or back to the list.
+    ProjectSide(bool),
     Move(usize),
     Apply(usize, i32),
     /// `i` on a row whose program isn't on PATH.
@@ -8928,8 +8959,8 @@ fn apply_setting_at(app: &mut App, tab: usize, index: usize, delta: i32) {
         return;
     }
     if let Some(spec) = crate::config::setting_at(tab, index) {
-        // A PROJECTS TAB row edits the entry of the project whose block
-        // it is in. With no project to edit — an empty tree — say so
+        // A PROJECTS TAB row edits the entry of the project it
+        // belongs to. With no project to edit — an empty tree — say so
         // rather than open a prompt with nowhere to write.
         let project = if spec.kind.is_project() {
             let Some(path) = app
@@ -9127,10 +9158,36 @@ fn reset_settings(app: &mut App) {
 /// strip-vs-list is restored only while it's fresh: closed more than
 /// [`crate::app::SETTINGS_MEMORY_TTL`] ago, it's forgotten and the overlay
 /// comes up like a first open — first tab, top row, cursor on the strip.
+///
+/// Whenever nothing is remembered, the Projects tab's cursor is on the
+/// project in hand.
 fn open_settings(app: &mut App) {
     if app.settings_memory_expired() {
         app.forget_settings_focus();
     }
+    if app.settings_closed_at.is_none() {
+        if let Some(id) = app.selected_project().map(|p| p.id.clone()) {
+            park_on_project(app, &id);
+        }
+    }
+    reopen_settings(app);
+}
+
+/// The Projects tab's cursor on project `id`'s first setting.
+fn park_on_project(app: &mut App, id: &orion_core::ProjectId) {
+    if let Some(at) = app.tree.projects.iter().position(|p| &p.id == id) {
+        let row = crate::config::project_row(at, 0);
+        app.remember_settings_row(crate::config::project_tab(), row);
+    }
+}
+
+/// The settings overlay on project `id`'s own settings. **Project
+/// settings** in a project tab's menu.
+fn open_project_settings(app: &mut App, id: &orion_core::ProjectId) {
+    park_on_project(app, id);
+    app.settings_tab = crate::config::project_tab();
+    app.settings_on_tabs = false;
+    app.settings_in_project = true;
     reopen_settings(app);
 }
 
@@ -9394,6 +9451,10 @@ pub(crate) fn reopen_settings(app: &mut App) {
         app.settings_row(tab),
         app.settings_on_tabs,
     )));
+    let in_project = app.settings_in_project;
+    if let Some(view) = settings_mut(app) {
+        view.in_project = in_project;
+    }
 }
 
 /// Take the settings overlay down and start the clock on its remembered
@@ -10024,6 +10085,7 @@ fn run_menu_action(app: &mut App, action: MenuAction, out: &mut Vec<ClientReques
         }
         MenuAction::AddProject => crate::open_repo::start(app),
         MenuAction::RenameProject(id) => open_prompt(app, PromptKind::RenameProject { id }),
+        MenuAction::ProjectSettings(id) => open_project_settings(app, &id),
         MenuAction::OpenProject(id) => launcher::open_project(app, &id, out),
         MenuAction::AskCloseProjectTab(id) => launcher::ask_close_tab(app, &id),
         MenuAction::CloseProjectTab(id) => launcher::close_cursor_tab(app, &id, out),
@@ -12419,6 +12481,30 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, out: &mut Vec<ClientRequest>) 
                     app.dirty = true;
                     return;
                 }
+            }
+            // Settings → Projects: a project is the cursor on it, in the
+            // list; a setting is as a row of any other tab.
+            if tab == crate::config::project_tab() {
+                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                let hit = view.project_hits.iter().find(|(r, _)| r.contains(at));
+                let was_in = view.in_project && !view.on_tabs;
+                let Some((_, hit)) = hit.copied() else {
+                    return;
+                };
+                use crate::projects_tab::Hit;
+                let each = crate::config::PROJECT_SETTINGS.len();
+                let (index, in_project) = match hit {
+                    Hit::Project(p) => (crate::config::project_row(p, selected % each), false),
+                    Hit::Setting(i) => (i, true),
+                };
+                run_settings_cmd(app, SettingsCmd::Move(index));
+                run_settings_cmd(app, SettingsCmd::EnterList);
+                run_settings_cmd(app, SettingsCmd::ProjectSide(in_project));
+                if in_project && was_in && selected == index {
+                    run_settings_cmd(app, activate::settings_row_cmd(hotkeys, index));
+                }
+                app.dirty = true;
+                return;
             }
             if body.height > 0 && mouse.row >= body.y && mouse.row < body.y + body.height {
                 let row = first_row + (mouse.row - body.y) as usize;
@@ -27786,6 +27872,7 @@ mod tests {
             let (tab, row) = crate::config::locate(SettingKind::LinearKey).unwrap();
             assert_eq!(crate::config::SETTINGS_TABS[tab].title, "Projects");
             open_settings_on(&mut app, tab, &mut out);
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
             for _ in 0..row {
                 press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
             }
@@ -27977,6 +28064,7 @@ mod tests {
             let mut out = Vec::new();
             let (tab, row) = crate::config::locate(BaseBranch).unwrap();
             open_settings_on(&mut app, tab, &mut out);
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE, &mut out);
             for _ in 0..row {
                 press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
             }
@@ -34691,8 +34779,8 @@ mod tests {
             .collect()
     }
 
-    /// **Base branch** on the PROJECT TAB, which lists every project
-    /// whichever is selected: Enter opens a prompt titled with the row's
+    /// **Base branch** on the PROJECT TAB, in the settings of the project
+    /// its list has the cursor on: Enter opens a prompt titled with the row's
     /// project, pre-filled with its stored branch; Enter there writes
     /// `base_branch` into that project's entry (and nothing else), the
     /// row reads it back, the next project's row still reads `auto`;
@@ -34704,11 +34792,6 @@ mod tests {
     fn the_project_tab_base_branch_is_typed_into_each_projects_entry() {
         use crate::config::SettingKind::BaseBranch;
         use orion_core::{Entity, Project, ProjectId};
-        let draw_to_string = |app: &mut App, w: u16, h: u16| {
-            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            terminal.draw(|f| ui::draw(f, app)).unwrap();
-            buffer_text(&terminal)
-        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let saved = |path: &std::path::Path| -> serde_json::Value {
@@ -34737,12 +34820,23 @@ mod tests {
                 let digit = char::from_digit(tab as u32 + 1, 10).unwrap();
                 press(app, KeyCode::Char(digit), KeyModifiers::NONE, out);
                 // Wherever the jump left the cursor — the strip, or the
-                // row the overlay remembered — climb to the strip and
-                // walk down to the row.
-                for _ in 0..app.settings_len(tab) {
+                // row the overlay remembered — climb the list to the strip,
+                // walk down to the row's project, and in to the row.
+                for _ in 0..=app.tree.projects.len() {
                     press(app, KeyCode::Up, KeyModifiers::NONE, out);
                 }
-                for _ in 0..=row {
+                let each = crate::config::PROJECT_SETTINGS.len();
+                for _ in 0..=row / each {
+                    press(app, KeyCode::Down, KeyModifiers::NONE, out);
+                }
+                if app.tree.projects.is_empty() {
+                    return;
+                }
+                press(app, KeyCode::Enter, KeyModifiers::NONE, out);
+                for _ in 0..each {
+                    press(app, KeyCode::Up, KeyModifiers::NONE, out);
+                }
+                for _ in 0..row % each {
                     press(app, KeyCode::Down, KeyModifiers::NONE, out);
                 }
                 let view = settings(app).expect("settings open");
@@ -34754,8 +34848,12 @@ mod tests {
             let screen = draw_to_string(&mut app, 100, 40);
             assert!(screen.contains("Base branch"), "{screen}");
             assert!(
-                screen.contains("demo") && screen.contains("/tmp/other"),
-                "every project has its block: {screen}"
+                screen.contains("other") && screen.contains("/tmp/demo"),
+                "every project is listed, the selected one's settings beside: {screen}"
+            );
+            assert!(
+                !screen.contains("/tmp/other"),
+                "one project's settings at a time: {screen}"
             );
             assert!(screen.contains("[auto]"), "unset: {screen}");
 
@@ -34816,6 +34914,9 @@ mod tests {
             );
             let view = settings_view(&app);
             assert_eq!((view.tab, view.selected), (tab, row));
+            // Back to the list, then out.
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+            assert!(!settings_view(&app).in_project);
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
 
             // The other project's block reads its own (unset) value, and
@@ -34829,6 +34930,7 @@ mod tests {
                 panic!("expected the base branch prompt, got {:?}", app.overlay);
             };
             assert_eq!(prompt.title, "Base branch · other");
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
 
@@ -34846,7 +34948,8 @@ mod tests {
                 "unset: {:?}",
                 view.notice
             );
-            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+            press(&mut app, KeyCode::Char('q'), KeyModifiers::NONE, &mut out);
+            assert!(app.overlay.is_none(), "q closes from either panel");
 
             // No project at all: no prompt, and the row says why.
             let mut app = App::new();
@@ -34861,6 +34964,180 @@ mod tests {
             let screen = draw_to_string(&mut app, 100, 40);
             assert!(screen.contains("no projects yet"), "{screen}");
             assert_eq!(saved(&path)["projects"], serde_json::json!({}), "untouched");
+        });
+    }
+
+    /// The screen drawn `w` × `h`, as text.
+    fn draw_to_string(app: &mut App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| ui::draw(f, app)).unwrap();
+        buffer_text(&terminal)
+    }
+
+    /// `demo`, and `more` projects after it.
+    fn many_projects(more: usize) -> App {
+        use orion_core::{Entity, Project};
+        let mut app = App::new();
+        seed_tree(&mut app);
+        for n in 1..=more {
+            hse(
+                &mut app,
+                ServerEvent::EntityUpserted {
+                    entity: Entity::Project(Project {
+                        id: ProjectId(format!("extra{n}")),
+                        name: format!("extra-{n}"),
+                        repo_path: format!("/tmp/extra-{n}").into(),
+                        sort_order: n as i64,
+                    }),
+                },
+            );
+        }
+        app.set_sel_project(0);
+        app
+    }
+
+    /// Settings → Projects is walked as every two-panel modal is: `Tab`
+    /// either way between the list and the settings, `←`/`→` the settings
+    /// tabs from the list and the value in a row, Esc a level at a time.
+    #[test]
+    fn the_projects_tab_is_walked_by_the_modal_keys() {
+        with_default_config(|| {
+            let none = KeyModifiers::NONE;
+            let tab = crate::config::project_tab();
+            let n = crate::config::PROJECT_SETTINGS.len();
+            let mut app = many_projects(2);
+            let mut out = Vec::new();
+            open_settings_on(&mut app, tab, &mut out);
+            let at = |app: &App| {
+                let v = settings_view(app);
+                (v.tab, v.selected, v.in_project)
+            };
+            assert_eq!(at(&app), (tab, 0, false), "the list first");
+            press(&mut app, KeyCode::Down, none, &mut out);
+            assert_eq!(at(&app), (tab, n, false), "a project down");
+            press(&mut app, KeyCode::Tab, none, &mut out);
+            assert_eq!(at(&app), (tab, n, true));
+            press(&mut app, KeyCode::Up, none, &mut out);
+            assert_eq!(at(&app), (tab, n, true), "never off the panel's edge");
+            for _ in 0..n + 2 {
+                press(&mut app, KeyCode::Down, none, &mut out);
+            }
+            assert_eq!(at(&app), (tab, 2 * n - 1, true));
+            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
+            assert_eq!(at(&app), (tab, 2 * n - 1, false));
+
+            // A setting's keys do nothing from the list.
+            press(&mut app, KeyCode::Char(' '), none, &mut out);
+            assert!(crate::config::Config::load().projects.is_empty());
+            // In the settings, → is the value of that project's row alone.
+            press(&mut app, KeyCode::Enter, none, &mut out);
+            press(&mut app, KeyCode::Right, none, &mut out);
+            let cfg = crate::config::Config::load();
+            assert!(cfg.knowledge_on(std::path::Path::new("/tmp/extra-1")));
+            assert_eq!(cfg.projects.len(), 1);
+            assert_eq!(at(&app), (tab, 2 * n - 1, true));
+
+            // Esc: the list, then out; reopened, it is where it was left.
+            press(&mut app, KeyCode::Esc, none, &mut out);
+            assert_eq!(at(&app), (tab, 2 * n - 1, false));
+            press(&mut app, KeyCode::Esc, none, &mut out);
+            assert!(app.overlay.is_none());
+            press(&mut app, KeyCode::Char('s'), none, &mut out);
+            assert_eq!(at(&app), (tab, 2 * n - 1, false));
+
+            // ←/→ in the list walk the settings tabs.
+            press(&mut app, KeyCode::Right, none, &mut out);
+            assert_eq!(settings_view(&app).tab, tab + 1);
+            press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT, &mut out);
+            assert_eq!(at(&app), (tab, 2 * n - 1, false));
+            press(&mut app, KeyCode::Left, none, &mut out);
+            assert_eq!(settings_view(&app).tab, tab - 1);
+        });
+    }
+
+    /// More projects than rows: the list scrolls to the selected one, its
+    /// settings whole beside it on a stock terminal; too narrow for both,
+    /// the panel with the keys has the body.
+    #[test]
+    fn the_projects_tab_fits_many_projects() {
+        with_default_config(|| {
+            let none = KeyModifiers::NONE;
+            let tab = crate::config::project_tab();
+            let mut app = many_projects(30);
+            let mut out = Vec::new();
+            open_settings_on(&mut app, tab, &mut out);
+            for _ in 0..25 {
+                press(&mut app, KeyCode::Down, none, &mut out);
+            }
+            let screen = draw_to_string(&mut app, 100, 24);
+            assert!(screen.contains("▌extra-25"), "{screen}");
+            assert!(screen.contains("/tmp/extra-25"), "{screen}");
+            for spec in crate::config::PROJECT_SETTINGS {
+                assert!(screen.contains(spec.label), "{}: {screen}", spec.label);
+            }
+            assert!(screen.contains("Tab list / settings"), "{screen}");
+            let screen = draw_to_string(&mut app, 60, 24);
+            assert!(screen.contains("extra-24"), "{screen}");
+            assert!(!screen.contains("Linear key"), "{screen}");
+            press(&mut app, KeyCode::Tab, none, &mut out);
+            let screen = draw_to_string(&mut app, 60, 24);
+            assert!(!screen.contains("extra-24"), "{screen}");
+            assert!(screen.contains("Linear key"), "{screen}");
+        });
+    }
+
+    /// The mouse on Settings → Projects: a project is the cursor on it in
+    /// the list; a setting the cursor on it, and clicked again its Enter.
+    #[test]
+    fn a_click_on_the_projects_tab_goes_where_it_lands() {
+        use crate::projects_tab::Hit;
+        with_default_config(|| {
+            let tab = crate::config::project_tab();
+            let n = crate::config::PROJECT_SETTINGS.len();
+            let mut app = many_projects(2);
+            let mut out = Vec::new();
+            open_settings_on(&mut app, tab, &mut out);
+            let hit = |app: &mut App, want: Hit, out: &mut Vec<ClientRequest>| {
+                draw_to_string(app, 100, 30);
+                let hits = &settings_view(app).project_hits;
+                let (rect, _) = *hits.iter().find(|(_, h)| *h == want).expect("drawn");
+                click(app, rect.x + 1, rect.y, out);
+            };
+            hit(&mut app, Hit::Project(2), &mut out);
+            let view = settings_view(&app);
+            assert_eq!((view.selected, view.in_project), (2 * n, false));
+            let (_, delete) =
+                crate::config::locate(crate::config::SettingKind::WorktreeContainers).unwrap();
+            let row = Hit::Setting(2 * n + delete);
+            hit(&mut app, row, &mut out);
+            let view = settings_view(&app);
+            assert_eq!((view.selected, view.in_project), (2 * n + delete, true));
+            assert!(crate::config::Config::load().projects.is_empty());
+            hit(&mut app, row, &mut out);
+            let own = crate::config::Config::load().project("/tmp/extra-2".as_ref());
+            assert_eq!(own.worktree_containers, "stop");
+        });
+    }
+
+    /// Settings opens with the Projects tab on the project in hand, and
+    /// **Project settings** goes straight to its settings.
+    #[test]
+    fn settings_open_on_the_project_in_hand() {
+        with_default_config(|| {
+            let n = crate::config::PROJECT_SETTINGS.len();
+            let tab = crate::config::project_tab();
+            let mut app = many_projects(2);
+            let mut out = Vec::new();
+            app.set_sel_project(1);
+            open_settings_on(&mut app, tab, &mut out);
+            let view = settings_view(&app);
+            assert_eq!((view.selected, view.in_project), (n, false));
+
+            app.overlay = None;
+            open_project_settings(&mut app, &ProjectId("extra2".into()));
+            let view = settings_view(&app);
+            assert_eq!((view.tab, view.selected), (tab, 2 * n));
+            assert!(view.in_project && !view.on_tabs);
         });
     }
 

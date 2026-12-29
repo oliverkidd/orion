@@ -161,6 +161,11 @@ impl Project {
 /// renamed, its directory keeps the name.
 pub const SPARE_PREFIX: &str = "orion-spare-";
 
+/// The branch a project whose **Base branch** is `auto` works from when
+/// origin has it; origin's own default branch otherwise. The DAEMON cuts
+/// worktrees from it and the TUI measures against it.
+pub const AUTO_BASE: &str = "dev";
+
 /// Whether `branch` is a SPARE WORKTREE's ([`SPARE_PREFIX`]).
 pub fn is_spare_branch(branch: &str) -> bool {
     branch.starts_with(SPARE_PREFIX)

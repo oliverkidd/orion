@@ -882,7 +882,7 @@ fn summary(app: &App, cfg: &Config) -> Vec<(&'static str, String, bool)> {
     };
     let project = match app.selected_project() {
         Some(p) => {
-            let base = match cfg.project(&p.repo_path).base_branch.trim() {
+            let base = match cfg.base_branch(&p.repo_path).trim() {
                 "" => "origin's default branch".to_string(),
                 name => name.to_string(),
             };

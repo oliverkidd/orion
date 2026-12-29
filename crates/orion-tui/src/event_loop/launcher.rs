@@ -891,6 +891,10 @@ fn project_menu(app: &mut App, at: (u16, u16)) {
         "Rename",
         MenuAction::RenameProject(project.clone()),
     ));
+    items.push(MenuItem::new(
+        "Project settings",
+        MenuAction::ProjectSettings(project.clone()),
+    ));
     // The tab's close, which asks whether to remove the project too
     // ([`ask_close_tab`]) — the one way out of orion a project has here.
     items.push(MenuItem::destructive(
@@ -7074,7 +7078,7 @@ mod tests {
                 panic!("the tab's menu: {:?}", app.overlay);
             };
             let labels: Vec<&str> = menu.items.iter().map(|i| i.label.as_str()).collect();
-            for want in ["New worktree", "Rename", "Close…"] {
+            for want in ["New worktree", "Rename", "Project settings", "Close…"] {
                 assert!(labels.contains(&want), "{want} in {labels:?}");
             }
             assert_eq!(menu.at.map(|(_, row)| row), Some(y + 1), "under the tab");

@@ -70,7 +70,8 @@ its key, and `Enter` runs it.
   `←`/`→` turn its span; in the diff viewer `Tab` walks commits, files and diff, and `←`/`→` in
   the diff go nowhere. Where a filter's caret has the plain arrows, `⇧←`/`⇧→` still walk the tabs.
   A modal of one panel under a tab strip — the SETTINGS OVERLAY, the FILE TABS — has `Tab` as its
-  big move too: the next tab. A form steps its fields on `Tab`; a text box keeps `Tab` for itself
+  big move too: the next tab. The overlay's Projects tab is two panels, so there `Tab` goes between
+  them, and `←`/`→` in its list walk the tabs. A form steps its fields on `Tab`; a text box keeps `Tab` for itself
   (the QUICK PROMPT's harness, a path's completion).
 - **The grid's own keys are few and bare.** Arrows walk the rows; a handful of letters act on the
   row under the cursor (below). Everything else lives behind `⌘O` (open outside orion), the
@@ -715,8 +716,8 @@ the worktree list, the harness or preset picker — and none of them closes the 
 worktree keys swap the picker in front, the effort key hands the box back stepped.
 
 A new worktree's branch is your sentence slugified (`fix login redirect` → `fix-login-redirect`),
-or a random `<adj>-<noun>-<verb>` when empty, started at the freshly fetched `origin/HEAD` — or
-the project's **Base branch** (Settings → Projects). The project's ignored `.env` files are linked into it from
+or a random `<adj>-<noun>-<verb>` when empty, started at origin's freshly fetched `dev`, else its
+default branch — or the project's **Base branch** (Settings → Projects). The project's ignored `.env` files are linked into it from
 the main checkout.
 
 A `⎇` row checks out a branch that already exists instead — someone else's work, or yours from
@@ -741,7 +742,11 @@ cursor does on the line above them.
 In the SETTINGS OVERLAY, `Tab`/`⇧Tab`, `[`/`]` and the digits move between tabs, `↑`/`↓` move down
 the rows, and `←`/`→` cycle the selected row's value. The Keys tab lists every action and its
 chord, with nothing to edit: a binding changes in `config.json`'s `keybindings`, by hand. `⇧R`
-resets every setting, the bindings included (with a confirmation). On the
+resets every setting, the bindings included (with a confirmation). The Projects tab is the projects
+on the left and the settings of the one under the cursor on the right: `↑`/`↓` pick a project,
+`Enter` or `Tab` goes to its settings, `Tab` or `Esc` back to the list, and `←`/`→` in the list walk
+the settings tabs. It opens on the project in hand; **Project settings** in a project tab's
+right-click menu goes straight to its settings. On the
 Accounts tab's **Claude accounts** rows, `Enter` signs the account in (asking for the email first),
 `r` renames it, `o` signs it out, `c` steps its ACCOUNT CHIP's colour, `g` gives the chip a letter
 or glyph of your own, `←`/`→` switch it on or off and `⌫` removes an added one; `Enter`

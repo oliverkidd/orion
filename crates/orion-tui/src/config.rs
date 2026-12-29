@@ -53,10 +53,15 @@ const MACOS_SOUNDS_DIR: &str = "/System/Library/Sounds";
 
 pub use orion_core::harness::DEFAULT_CHOICE;
 
-/// What the overlay shows for a project's empty **Base branch**: the
-/// daemon picks origin's default branch itself. Display only — the file
+/// What the overlay shows for a project's empty **Base branch**, followed
+/// by the branch it comes to ([`auto_base_label`]). Display only — the file
 /// holds nothing, never this word.
 pub const AUTO_CHOICE: &str = "auto";
+
+/// Keys of a project's entry nothing reads any more: `⌘⇧S` finds the apps
+/// to start in the checkout, and **Open app** the port. Dropped as the
+/// file loads, so the next save takes them out of it.
+const DEAD_PROJECT_KEYS: [&str; 2] = ["run_command", "open_command"];
 
 /// The Projects tab with no project to list.
 pub const NO_PROJECTS: &str = "no projects yet — each one you add gets its rows here";
@@ -326,9 +331,10 @@ pub struct SettingSpec {
 }
 
 /// What a tab shows. Ordinary tabs are a list of value settings. The
-/// Projects tab is a list too, but of every project in turn: each one's
-/// name, then these rows, which read and write that project's entry
-/// instead of a top-level key ([`project_at`]). The
+/// Projects tab holds these rows once per project, each reading and
+/// writing that project's entry instead of a top-level key
+/// ([`project_at`]); it lists the projects and shows one at a time
+/// (`projects_tab`). The
 /// Keys tab is generated from [`crate::keymap::ACTIONS`] instead, so a
 /// new action shows up there without being declared twice — and the Accounts
 /// tab is generated from the harness registry, so a new CLI shows up
@@ -596,9 +602,8 @@ pub const SETTINGS_TABS: &[SettingsTab] = &[
         body: TabBody::Accounts,
     },
     // Settings that belong to one project rather than to orion. The tab
-    // lists every project under its own name, each with these rows, and a
-    // row edits that project's entry in `projects` — so none of them reads
-    // as a switch for every project at once.
+    // lists the projects and shows these rows for the one under the
+    // cursor; a row edits that project's entry in `projects`.
     SettingsTab {
         title: "Projects",
         body: TabBody::Project(PROJECT_SETTINGS),
@@ -691,14 +696,20 @@ pub const GENERAL_SETTINGS: &[SettingSpec] = &[
     },
 ];
 
-/// The PROJECTS TAB's rows, once under each project: where its worktrees
-/// start, what runs and opens them, what deleting one does, and its
-/// Linear key.
+/// The PROJECTS TAB's rows, the same for each project: what it is, where
+/// its worktrees start, what deleting one does, its Linear key, and what
+/// orion learns from it.
 pub const PROJECT_SETTINGS: &[SettingSpec] = &[
+    SettingSpec {
+        kind: SettingKind::About,
+        label: "What it is",
+        hint: ABOUT_HINT,
+        group: "",
+    },
     SettingSpec {
         kind: SettingKind::BaseBranch,
         label: "Base branch",
-        hint: "Branch this project's new worktrees start from; Enter types one (empty = origin's default branch)",
+        hint: "Branch this project's new worktrees start from. auto is dev where origin has one, else origin's default branch; Enter types another (empty = auto)",
         group: "",
     },
     SettingSpec {
@@ -723,12 +734,6 @@ pub const PROJECT_SETTINGS: &[SettingSpec] = &[
         kind: SettingKind::Knowledge,
         label: "Learn from merged PRs",
         hint: KNOWLEDGE_HINT,
-        group: "",
-    },
-    SettingSpec {
-        kind: SettingKind::About,
-        label: "What it is",
-        hint: ABOUT_HINT,
         group: "",
     },
 ];
@@ -957,6 +962,12 @@ pub fn project_at(tab: usize, index: usize) -> Option<usize> {
     }
 }
 
+/// The Projects tab's index of a project's row: what [`project_at`] and
+/// [`setting_at`] read back.
+pub fn project_row(project: usize, setting: usize) -> usize {
+    project * PROJECT_SETTINGS.len() + setting
+}
+
 /// Where an Accounts tab harness row lives, as `(tab, row)`. Reads the
 /// registry, like the tab itself.
 pub fn locate_agent(id: &str, field: HarnessField) -> Option<(usize, usize)> {
@@ -1034,10 +1045,6 @@ fn setting_hint(spec: &SettingSpec) -> String {
 pub enum SettingsRow {
     Blank,
     Header(String),
-    /// A Projects tab heading: the name and repo path of the tree's
-    /// project at this index, which the renderer reads off the app — the
-    /// row map only knows how many there are. Not selectable.
-    Project(usize),
     /// Label + value line for the value setting at this tab-local index.
     Setting(usize),
     /// Label + chord list for `keymap::ACTIONS[index]`.
@@ -1058,8 +1065,9 @@ impl SettingsRow {
     }
 }
 
-/// A tab's rows top to bottom, with `projects` in the tree for the
-/// Projects tab to give each its own block.
+/// A tab's rows top to bottom, with `projects` in the tree. The Projects
+/// tab's are every project's in turn, its cursor's index space; what it
+/// shows of them is its own to lay out (`projects_tab`).
 pub fn settings_rows(tab: usize, projects: usize) -> Vec<SettingsRow> {
     match SETTINGS_TABS.get(tab).map(|t| t.body) {
         Some(TabBody::Values(settings)) => grouped(
@@ -1070,16 +1078,9 @@ pub fn settings_rows(tab: usize, projects: usize) -> Vec<SettingsRow> {
             if projects == 0 {
                 return vec![SettingsRow::Note(NO_PROJECTS.into())];
             }
-            let mut rows = Vec::new();
-            for project in 0..projects {
-                if project > 0 {
-                    rows.push(SettingsRow::Blank);
-                }
-                rows.push(SettingsRow::Project(project));
-                let first = project * settings.len();
-                rows.extend((first..first + settings.len()).map(SettingsRow::Setting));
-            }
-            rows
+            (0..projects * settings.len())
+                .map(SettingsRow::Setting)
+                .collect()
         }
         Some(TabBody::Keys) => grouped(
             crate::keymap::ACTIONS.iter().map(|s| s.group.to_string()),
@@ -1421,10 +1422,11 @@ pub struct Config {
 pub struct ProjectSettings {
     /// The branch this project's new WORKTREES start from when nobody
     /// named a base (a bare `orion worktree`, the QUICK PROMPT's **+ new
-    /// worktree**). Empty — shown as `auto` — is origin's own default
-    /// branch, `origin/HEAD` freshly fetched; a name (`dev`, `master`) is
+    /// worktree**). Empty — shown as `auto` — is origin's `dev` when it
+    /// has one, else its own default branch, freshly fetched
+    /// ([`Config::base_branch`]); a name (`dev`, `master`) is
     /// origin's fetched copy of that branch when origin has one, else the
-    /// checkout's local branch of that name, else the default again. The
+    /// checkout's local branch of that name, else origin's default. The
     /// DAEMON reads it (`orion-daemon/src/config.rs`); the TUI edits it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub base_branch: String,
@@ -1459,7 +1461,8 @@ pub struct ProjectSettings {
     /// Keys in the entry this build doesn't know — a newer orion's, most
     /// likely, or the retired `hide_root_worktree` an older one wrote —
     /// carried through a save untouched, as the file's top-level keys
-    /// are. An entry holding one is never dropped as "all default".
+    /// are. An entry holding one is never dropped as "all default". The
+    /// dead ones ([`DEAD_PROJECT_KEYS`]) never get here.
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -1488,6 +1491,20 @@ impl ProjectSettings {
     pub fn knowledge_on(&self, repo_path: &Path) -> bool {
         self.knowledge
             .unwrap_or_else(|| crate::knowledge::harvested_here(repo_path))
+    }
+
+    /// Whether a PROJECTS TAB row still holds what a project with no entry
+    /// has; `implied` is what **Learn from merged PRs** is unset.
+    pub fn is_default(&self, kind: SettingKind, implied: bool) -> bool {
+        let fresh = Self {
+            knowledge: Some(implied),
+            ..Self::default()
+        };
+        let own = Self {
+            knowledge: Some(self.knowledge.unwrap_or(implied)),
+            ..self.clone()
+        };
+        own.value_label(kind) == fresh.value_label(kind)
     }
 
     /// The overlay's label for a PROJECTS TAB row
@@ -2786,6 +2803,19 @@ impl Config {
         }
     }
 
+    /// The branch the project at `repo_path` works from: its **Base
+    /// branch**, else origin's `dev` when it has one ([`auto_base`]), else
+    /// empty — origin's default branch, which
+    /// `commit_list::resolve_base` reads. Everything but the setting's own
+    /// row and prompt asks this, so all of orion agrees with the DAEMON on
+    /// what `auto` is.
+    pub fn base_branch(&self, repo_path: &Path) -> String {
+        match self.project(repo_path).base_branch.trim() {
+            "" => auto_base(repo_path).unwrap_or_default().to_string(),
+            name => name.to_string(),
+        }
+    }
+
     /// The stored text of a typed PROJECTS TAB row for the project at
     /// `repo_path`.
     pub fn project_text_value(&self, repo_path: &Path, kind: SettingKind) -> String {
@@ -3245,11 +3275,49 @@ impl Config {
     }
 }
 
-/// The **Base branch** of the project at `repo`, as the file says now
-/// (THE CONFIG CACHE): empty for origin's default branch, and with no project to say.
+/// The branch the project at `repo` works from, as the file says now (THE
+/// CONFIG CACHE, [`Config::base_branch`]): empty for origin's default
+/// branch, and with no project to say.
 pub fn base_branch_of(repo: Option<&Path>) -> String {
-    repo.map(|repo| Config::cached().project(repo).base_branch)
+    repo.map(|repo| Config::cached().base_branch(repo))
         .unwrap_or_default()
+}
+
+/// Whether `branch` is the [`base_branch_of`] the project at `repo`. The
+/// event loop asks after most turns, so the ref files are read only for a
+/// branch `auto` could pick.
+pub fn is_base_branch(repo: &Path, branch: &str) -> bool {
+    let own = Config::cached().project(repo);
+    match own.base_branch.trim() {
+        "" => branch == orion_core::AUTO_BASE && auto_base(repo).is_some(),
+        set => branch == set,
+    }
+}
+
+/// `dev`, when the repo at `repo` has it on origin as last fetched: what
+/// **Base branch** `auto` picks before origin's default. Read from the ref
+/// files, no process.
+fn auto_base(repo: &Path) -> Option<&'static str> {
+    auto_base_in(&crate::git_refs::dirs(repo)?)
+}
+
+/// [`auto_base`], its git directories found.
+fn auto_base_in(dirs: &crate::git_refs::GitDirs) -> Option<&'static str> {
+    crate::git_refs::origin_has(dirs, orion_core::AUTO_BASE).then_some(orion_core::AUTO_BASE)
+}
+
+/// **Base branch** `auto` with the branch it picks for the repo at
+/// `repo`: `auto · dev`, or `auto` alone while the repo doesn't say.
+pub fn auto_base_label(repo: &Path) -> String {
+    let picked = crate::git_refs::dirs(repo).and_then(|dirs| {
+        auto_base_in(&dirs)
+            .map(str::to_string)
+            .or_else(|| crate::git_refs::origin_default(&dirs))
+    });
+    match picked {
+        Some(branch) => format!("{AUTO_CHOICE} · {branch}"),
+        None => AUTO_CHOICE.into(),
+    }
 }
 
 /// Whether `kind`'s CLI resolves on this process's PATH right now. A fast
@@ -3347,6 +3415,14 @@ impl Config {
             fixer.on.get_or_insert(on);
         }
         self.move_harness_keys();
+        // An entry left with nothing to say goes, as `set_project` has it.
+        self.projects.retain(|_, settings| {
+            let held = settings.other.len();
+            settings
+                .other
+                .retain(|key, _| !DEAD_PROJECT_KEYS.contains(&key.as_str()));
+            settings.other.len() == held || *settings != ProjectSettings::default()
+        });
     }
 
     /// ONE STORE PER HARNESS: carry what an older release kept elsewhere
@@ -3575,8 +3651,7 @@ pub fn locate(kind: SettingKind) -> Option<(usize, usize)> {
     })
 }
 
-#[cfg(test)]
-/// Index of the Projects tab, whose rows are the selected project's.
+/// Index of the Projects tab (`projects_tab`).
 pub fn project_tab() -> usize {
     SETTINGS_TABS
         .iter()
@@ -3764,6 +3839,17 @@ mod tests {
                 }
             }
         };
+        // `projects` without the keys nothing reads any more, and without
+        // an entry that held only those.
+        let living = |projects: &serde_json::Value| {
+            let mut projects = projects.clone();
+            projects.as_object_mut().unwrap().retain(|_, entry| {
+                let entry = entry.as_object_mut().unwrap();
+                entry.retain(|key, _| !DEAD_PROJECT_KEYS.contains(&key.as_str()));
+                !entry.is_empty()
+            });
+            projects
+        };
         let mut retired = 0;
         for (key, value) in fixture {
             if let Some((_, held)) = moved.iter().find(|(name, _)| name == key) {
@@ -3780,6 +3866,7 @@ mod tests {
             }
             match known.get(key) {
                 Some(map) if key == "harnesses" => holds_as_written(map, value),
+                Some(loaded) if key == "projects" => assert_eq!(*loaded, living(value)),
                 Some(loaded) => assert_eq!(loaded, value, "`{key}` no longer loads as written"),
                 None => retired += 1,
             }
@@ -3792,6 +3879,8 @@ mod tests {
                 assert!(saved.get(key).is_none(), "`{key}` is spent after a save");
             } else if key == "harnesses" {
                 holds_as_written(&saved[key], value);
+            } else if key == "projects" {
+                assert_eq!(saved[key], living(value));
             } else {
                 assert_eq!(saved.get(key), Some(value), "`{key}` after a save");
             }
@@ -4016,7 +4105,7 @@ mod tests {
               "worktree_base_branch": "dev",
               "worktree_containers": "remove+volumes",
               "projects": {
-                "/src/riplo-os": { "run_command": "just start" },
+                "/src/riplo-os": { "setup_command": "just setup" },
                 "/src/pinned": { "base_branch": "main", "worktree_containers": "stop" }
               }
             }"#,
@@ -4039,7 +4128,7 @@ mod tests {
         assert_eq!(riplo.base_branch, "dev");
         assert_eq!(riplo.containers(), WorktreeContainers::RemoveVolumes);
         assert_eq!(
-            riplo.other["run_command"], "just start",
+            riplo.other["setup_command"], "just setup",
             "the rest of the entry kept, a retired key too"
         );
         assert_eq!(cfg.project(Path::new("/src/new")).base_branch, "dev");
@@ -4491,10 +4580,10 @@ mod tests {
 
     /// The retired **Run command**, **Setup command** and **Open command**
     /// (`⌘⇧S` finds the checkout's apps now, and its start does the
-    /// setting up): no row for any, and an entry still holding them keeps
-    /// them through a save, for an older orion.
+    /// setting up): no row for any. A save drops the two nothing reads and
+    /// keeps `setup_command`, which a hand-edited entry still runs.
     #[test]
-    fn the_retired_commands_have_no_row_and_survive_a_save() {
+    fn the_retired_commands_have_no_row_and_the_dead_ones_go() {
         for gone in ["Run command", "Setup command", "Open command"] {
             assert!(PROJECT_SETTINGS.iter().all(|s| s.label != gone), "{gone}");
         }
@@ -4507,43 +4596,116 @@ mod tests {
         });
         std::fs::write(
             &path,
-            serde_json::json!({"projects": {"/tmp/demo": entry.clone()}}).to_string(),
+            serde_json::json!({"projects": {
+                "/tmp/demo": entry,
+                "/tmp/only-dead": { "run_command": "just start" },
+            }})
+            .to_string(),
         )
         .unwrap();
         let cfg = load_from(&path);
         cfg.save_to(&path).unwrap();
-        assert_eq!(read_json_file(&path)["projects"]["/tmp/demo"], entry);
+        assert_eq!(
+            read_json_file(&path)["projects"],
+            serde_json::json!({"/tmp/demo": { "setup_command": "just setup-worktree" }})
+        );
     }
 
-    /// The Projects tab: every project in turn, a line naming it then its
-    /// rows — each of them a project row, and no project row anywhere
-    /// else. A row knows its project and setting by index alone.
+    /// **Base branch** `auto` is origin's `dev` where it has one, else
+    /// origin's default (empty, which `commit_list::resolve_base` reads);
+    /// a branch that was set wins, there or not. The row says which.
     #[test]
-    fn the_project_tab_lists_every_project_under_its_name() {
-        use SettingsRow::{Blank, Project, Setting};
+    fn auto_base_is_origins_dev_when_it_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let out = crate::git_diff::run_git(repo, args).unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let mut cfg = Config::default();
+        assert_eq!(cfg.base_branch(repo), "");
+        assert_eq!(auto_base_label(repo), "auto", "no origin to read");
+
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        assert_eq!(cfg.base_branch(repo), "");
+        assert_eq!(auto_base_label(repo), "auto · main");
+
+        git(&["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+        assert_eq!(cfg.base_branch(repo), "dev");
+        assert_eq!(auto_base_label(repo), "auto · dev");
+        assert_eq!(
+            crate::commit_list::resolve_base(repo, &cfg.base_branch(repo)).as_deref(),
+            Some("origin/dev")
+        );
+        git(&["pack-refs", "--all"]);
+        assert_eq!(cfg.base_branch(repo), "dev", "packed too");
+
+        assert!(is_base_branch(repo, "dev"));
+        assert!(!is_base_branch(repo, "main") && !is_base_branch(repo, ""));
+
+        cfg.set_project_text(repo, SettingKind::BaseBranch, "main");
+        assert_eq!(cfg.base_branch(repo), "main");
+        assert_eq!(cfg.base_branch(Path::new("/nowhere")), "");
+    }
+
+    /// A row is on its default until it differs from what a project with
+    /// no entry has.
+    #[test]
+    fn a_row_knows_whether_it_is_on_its_default() {
+        let repo = Path::new("/tmp/demo");
+        let mut cfg = Config::default();
+        for spec in PROJECT_SETTINGS {
+            assert!(cfg.project(repo).is_default(spec.kind, false), "{spec:?}");
+        }
+        cfg.set_project_text(repo, SettingKind::BaseBranch, "main");
+        cfg.cycle_project(repo, SettingKind::TakeawaysLink, 1);
+        let own = cfg.project(repo);
+        assert!(!own.is_default(SettingKind::BaseBranch, false));
+        assert!(!own.is_default(SettingKind::TakeawaysLink, false));
+        assert!(own.is_default(SettingKind::WorktreeContainers, false));
+        let learns = ProjectSettings {
+            knowledge: Some(true),
+            ..Default::default()
+        };
+        assert!(!learns.is_default(SettingKind::Knowledge, false));
+        assert!(learns.is_default(SettingKind::Knowledge, true));
+    }
+
+    /// The Projects tab: every project's rows in turn — each of them a
+    /// project row, and no project row anywhere else. A row knows its
+    /// project and setting by index alone.
+    #[test]
+    fn the_project_tab_holds_every_projects_rows() {
+        use SettingsRow::Setting;
         let tab = project_tab();
         assert_eq!(SETTINGS_TABS[tab].title, "Projects");
         assert!(tab < keys_tab());
         let n = PROJECT_SETTINGS.len();
-        let mut rows = vec![Project(0)];
-        rows.extend((0..n).map(Setting));
-        rows.extend([Blank, Project(1)]);
-        rows.extend((n..2 * n).map(Setting));
+        let rows: Vec<_> = (0..2 * n).map(Setting).collect();
         assert_eq!(settings_rows(tab, 2), rows);
         assert_eq!(tab_len(tab, 2), 2 * n);
         let kind = |i| setting_at(tab, i).map(|s| s.kind);
         assert_eq!(
             PROJECT_SETTINGS.iter().map(|s| s.kind).collect::<Vec<_>>(),
             [
+                SettingKind::About,
                 SettingKind::BaseBranch,
                 SettingKind::WorktreeContainers,
                 SettingKind::LinearKey,
                 SettingKind::TakeawaysLink,
                 SettingKind::Knowledge,
-                SettingKind::About,
             ]
         );
-        assert_eq!(kind(n + 1), Some(SettingKind::WorktreeContainers));
+        assert_eq!(kind(n + 1), Some(SettingKind::BaseBranch));
         assert_eq!(project_at(tab, n - 1), Some(0));
         assert_eq!(project_at(tab, n), Some(1));
         assert_eq!(project_at(0, 2), None);
@@ -5470,12 +5632,12 @@ mod tests {
         assert_eq!(
             project,
             [
+                "What it is",
                 "Base branch",
                 "On worktree delete",
                 "Linear key",
                 "Link to meeting takeaways",
-                "Learn from merged PRs",
-                "What it is"
+                "Learn from merged PRs"
             ]
         );
     }
@@ -5509,9 +5671,7 @@ mod tests {
                     SettingsRow::Blank => {
                         assert!(!sections[0].1.is_empty(), "no leading blank")
                     }
-                    SettingsRow::Project(_) | SettingsRow::Hotkey(_) | SettingsRow::Note(_) => {
-                        unreachable!()
-                    }
+                    SettingsRow::Hotkey(_) | SettingsRow::Note(_) => unreachable!(),
                 }
             }
             assert_eq!(

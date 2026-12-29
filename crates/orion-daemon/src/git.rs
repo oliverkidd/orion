@@ -3,6 +3,7 @@
 //! and git's stderr is the best error message we could show.
 
 use anyhow::{anyhow, bail, Result};
+use orion_core::AUTO_BASE;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Command;
@@ -218,7 +219,8 @@ pub async fn rev_parse(repo: &Path, rev: &str) -> Option<String> {
 /// Where a new worktree nobody named a base for starts: the ref
 /// [`add_worktree_off_configured`] or [`add_worktree_off_default`] cut it
 /// from — origin's copy of the project's **Base branch** `configured`,
-/// else the local branch of that name, else `origin/HEAD`. None is the
+/// else the local branch of that name, else `origin/HEAD`; with none
+/// configured, what auto picks ([`auto_base`]). None is the
 /// checkout's own HEAD: a repo with no origin. `fetch` fetches `origin`
 /// first, and may ask it for its HEAD; either way the answer is read off
 /// origin's refs as last fetched, so a fetch that fails — offline — names
@@ -240,6 +242,8 @@ pub async fn new_worktree_base(
         if local_branch(repo, configured).await {
             return Some(configured.to_string());
         }
+    } else if let Some(auto) = origin_branch(repo, AUTO_BASE).await {
+        return Some(auto);
     }
     match (origin, fetch) {
         (false, _) => None,
@@ -439,10 +443,10 @@ pub async fn add_worktree(repo: &Path, branch: &str, base: Option<&str>) -> Resu
     add_worktree_inner(repo, branch, base, true).await
 }
 
-/// `add_worktree` for a branch nobody named a base for: it starts at the
-/// fetched `origin/HEAD` (see `default_base`) — what everyone else sees as
-/// main — instead of the ROOT WORKTREE's HEAD, which is routinely commits
-/// behind or on some other branch. Cut with `--no-track`: the branch is
+/// `add_worktree` for a branch nobody named a base for: it starts at
+/// origin's fetched `dev`, else its `origin/HEAD` (see `default_base`) —
+/// what everyone else sees — instead of the ROOT WORKTREE's HEAD, which is
+/// routinely commits behind or on some other branch. Cut with `--no-track`: the branch is
 /// new work, not a copy of main, and a branch tracking `origin/main`
 /// aims its first `git push` at main (`push.default=simple` refuses it,
 /// `upstream` sends it). Falls back to HEAD when there is no `origin` or
@@ -486,8 +490,8 @@ pub async fn add_worktree_off_ref(repo: &Path, branch: &str, base: &str) -> Resu
 /// `add_worktree_off_default` gives. A branch origin lacks that the
 /// checkout has locally is used as named. A repo with no branch of that
 /// name at all — one renamed since it was set — does not fail the `n`: it
-/// falls back to the fetched `origin/HEAD` exactly as if the setting were
-/// empty, and the daemon log says which repo ignored it.
+/// falls back to the fetched `origin/HEAD`, and the daemon log says which
+/// repo ignored it.
 /// A name origin already has is checked out, as `add_worktree_off_default`
 /// does.
 pub async fn add_worktree_off_configured(
@@ -558,9 +562,9 @@ async fn add_worktree_inner(
 /// with it.
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The start point for a new branch when the caller named none: the
-/// remote's default branch, fetched first, so it is what `origin` has
-/// right now (`origin/main` for most repos) and not what the ROOT WORKTREE
+/// The start point for a new branch when the caller named none: what auto
+/// picks ([`auto_base`]), fetched first, so it is what `origin` has
+/// right now (`origin/dev`, or `origin/main`) and not what the ROOT WORKTREE
 /// happens to have pulled. `None` — git's own default, the checkout's
 /// HEAD — when the repo has no `origin` or the fetch fails, which the
 /// daemon log says; a worktree cut offline is better than none.
@@ -568,7 +572,17 @@ pub async fn default_base(repo: &Path) -> Option<String> {
     if !fetch_origin_if_any(repo).await {
         return None;
     }
-    origin_head(repo).await
+    auto_base(repo).await
+}
+
+/// What a project whose **Base branch** is `auto` starts from: origin's
+/// [`AUTO_BASE`] when it has one, else its default branch. The TUI's
+/// `config::auto_base` reads the same two.
+async fn auto_base(repo: &Path) -> Option<String> {
+    match origin_branch(repo, AUTO_BASE).await {
+        Some(dev) => Some(dev),
+        None => origin_head(repo).await,
+    }
 }
 
 /// `git fetch origin` when the repo has an `origin`: true when origin's
@@ -1561,6 +1575,47 @@ mod tests {
                 .await
                 .is_err(),
             "a new branch must not track origin/main"
+        );
+    }
+
+    /// Nobody named a base and origin has a `dev`: the worktree starts
+    /// there though origin's default is `main`, untracked, and a spare's
+    /// look names the same ref, fetching or not.
+    #[tokio::test]
+    async fn auto_starts_at_origins_dev_when_it_has_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo).await;
+        add_bare_origin(&repo, tmp.path()).await;
+        git(&repo, &["checkout", "-b", "dev"]).await.unwrap();
+        git(&repo, &["commit", "--allow-empty", "-m", "on dev"])
+            .await
+            .unwrap();
+        let dev = git(&repo, &["rev-parse", "HEAD"]).await.unwrap();
+        git(&repo, &["push", "origin", "dev"]).await.unwrap();
+        git(&repo, &["checkout", "main"]).await.unwrap();
+
+        for fetch in [true, false] {
+            assert_eq!(
+                new_worktree_base(&repo, None, fetch).await.as_deref(),
+                Some("origin/dev")
+            );
+        }
+        assert_eq!(
+            new_worktree_base(&repo, Some("main"), true)
+                .await
+                .as_deref(),
+            Some("origin/main"),
+            "a branch that was set still wins"
+        );
+        let wt = add_worktree_off_default(&repo, "feat").await.unwrap();
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]).await.unwrap(), dev);
+        assert!(
+            git(&wt, &["rev-parse", "--abbrev-ref", "feat@{upstream}"])
+                .await
+                .is_err(),
+            "a new branch must not track origin/dev"
         );
     }
 

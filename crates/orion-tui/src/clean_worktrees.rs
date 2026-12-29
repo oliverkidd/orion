@@ -321,7 +321,7 @@ pub(crate) fn start(app: &mut App) {
     let base_of = |path: &Path| {
         app.tree
             .repo_of(path)
-            .map(|repo| cfg.project(&repo).base_branch)
+            .map(|repo| cfg.base_branch(&repo))
             .unwrap_or_default()
     };
     let candidates: Vec<Candidate> = idle(app)

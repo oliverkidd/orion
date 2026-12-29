@@ -1138,8 +1138,9 @@ impl Daemon {
         // this checkout's local branch; every other new WORKTREE — `n` in
         // the WORKTREES PANEL, a bare `orion worktree`, the QUICK PROMPT's
         // auto-created one — starts at the project's **Base branch** when
-        // one is set (`dev`, resolved the same way), else at the fetched
-        // `origin/HEAD`; never at this checkout's HEAD.
+        // one is set (resolved the same way), else at what auto picks:
+        // origin's `dev`, else the fetched `origin/HEAD`; never at this
+        // checkout's HEAD.
         let path = match base {
             Some(base) => git::add_worktree_off_ref(&project.repo_path, branch, base).await?,
             None => match config.base_branch(&project.repo_path) {
@@ -2561,8 +2562,8 @@ impl Daemon {
     // ---- run terminals ----
 
     /// `⌘⇧S` on a worktree: start `command` — the app the TUI found and
-    /// you picked — else the project's `run_command` from an older config,
-    /// in the worktree's RUN TERMINAL; with neither, the refusal says so.
+    /// you picked — in the worktree's RUN TERMINAL; with none, the refusal
+    /// says so.
     /// A row left by a run the daemon's end cut off is reused; a run still
     /// going is the answer as it stands, so a second client's press never starts a
     /// second server. A worktree still running its setup starts nothing
@@ -2663,7 +2664,7 @@ impl Daemon {
         Ok(EntityId::Terminal(id))
     }
 
-    /// `worktree`'s RUN COMMAND under `config`: its project's setting, or
+    /// `worktree`'s RUN COMMAND under `config`: the app picked, or
     /// the refusal that there is nothing to start.
     fn run_command_in(
         &self,
@@ -6093,7 +6094,7 @@ pub(crate) mod tests {
 
     /// A config whose project at `repo` has `run` for its RUN COMMAND.
     pub(crate) fn run_config(repo: &Path, run: &str) -> crate::config::Config {
-        project_config(repo, serde_json::json!({ "run_command": run }))
+        crate::config::Config::default().with_run_command(repo, run)
     }
 
     /// A config whose project at `repo` has `setup` for its SETUP COMMAND.
@@ -6610,10 +6611,10 @@ pub(crate) mod tests {
         assert_eq!(last_output_line(b"\n\n"), None);
     }
 
-    /// An older config's `run_command` is what
-    /// `r` runs; blank, or another project's, is no run command at all.
+    /// The app picked for the project is what a start runs; blank, or
+    /// another project's, is no run command at all.
     #[tokio::test]
-    async fn the_project_setting_is_the_run_command() {
+    async fn the_picked_app_is_the_run_command() {
         let daemon = test_daemon();
         let (dir, worktree) = run_worktree(&daemon);
         let EntityId::Terminal(id) = daemon
@@ -6762,10 +6763,7 @@ pub(crate) mod tests {
     /// A config whose project at `repo` has both a SETUP COMMAND and a
     /// RUN COMMAND.
     fn setup_and_run_config(repo: &Path, setup: &str, run: &str) -> crate::config::Config {
-        project_config(
-            repo,
-            serde_json::json!({ "setup_command": setup, "run_command": run }),
-        )
+        setup_config(repo, setup).with_run_command(repo, run)
     }
 
     /// The next row any client is sent for a live RUN TERMINAL.

@@ -63,7 +63,8 @@ orion worktree [name] [--base <ref>]  # move the current session into a worktree
                           # creating the branch if it's new (agents run this when you ask for a
                           # worktree; no name invents one; --base picks a new branch's start point,
                           # a branch name meaning origin's fetched copy — main is origin/main;
-                          # without it the project's Base branch, else origin's default)
+                          # without it the project's Base branch, else origin's dev, else its
+                          # default)
 orion spawn <task> [--kind <claude|codex|cursor|grok|opencode> | --account <account>] [--preset <name>]
                   [--project <name>] [--worktree <name> [--base <ref>]]
                           # start a new agent session beside the current one, in the same

@@ -5,7 +5,8 @@
 //! **What the branch is measured against** is where orion cuts its
 //! worktrees from (`git::add_worktree_off_default` in the DAEMON): the
 //! project's **Base branch** when it names a branch this repo has —
-//! origin's copy first, then a local one — else `origin/HEAD`, else the
+//! origin's copy first, then a local one — else origin's `dev` (both from
+//! `Config::base_branch`), else `origin/HEAD`, else the
 //! branch the ROOT WORKTREE is on, which is what a worktree is cut from in
 //! a repo with no origin. The DAEMON fetches before it cuts; this reads
 //! what the checkout already has and never touches the network.
