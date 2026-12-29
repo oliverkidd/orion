@@ -162,7 +162,8 @@ fn known(app: &str) -> Option<&'static Browser> {
 
 /// The row's value for a stored choice: `default`, `Chrome`, or
 /// `Chrome · Profile 1` — with `· not installed` after a browser this Mac
-/// doesn't have.
+/// doesn't have, and `· needs Accessibility` after a Safari profile while
+/// orion may not open its window.
 pub fn label(browser: Option<&LinkBrowser>) -> String {
     let Some(LinkBrowser { app, profile }) = browser else {
         return DEFAULT.into();
@@ -174,7 +175,17 @@ pub fn label(browser: Option<&LinkBrowser>) -> String {
     if installed(app) == Some(false) {
         label.push_str(" · not installed");
     }
+    if needs_accessibility(browser) {
+        label.push_str(" · needs Accessibility");
+    }
     label
+}
+
+/// Whether links for `browser` want macOS's ACCESSIBILITY permission and
+/// orion hasn't got it: a Safari profile, whose window it may have to open.
+pub fn needs_accessibility(browser: Option<&LinkBrowser>) -> bool {
+    matches!(opening("", browser), Opening::SafariProfile { .. })
+        && !crate::accessibility::granted()
 }
 
 /// What the row's prompt holds for a stored choice: the browser, then the
@@ -277,7 +288,13 @@ impl Opening {
 fn open_in_safari(profile: &str, url: &str) -> (bool, Option<Miss>) {
     match crate::safari_profile::open(profile, url) {
         Ok(()) => (true, None),
-        Err(miss) => (run_open(&in_app("Safari", url)), Some(miss)),
+        Err(miss) => {
+            let opened = run_open(&in_app("Safari", url));
+            if miss == Miss::NoAccessibility {
+                crate::accessibility::ask_for_a_link();
+            }
+            (opened, Some(miss))
+        }
     }
 }
 
@@ -630,6 +647,14 @@ mod tests {
             );
             assert_eq!(label(Some(&pick("Brave", Some("Work")))), "Brave · Work");
             assert_eq!(label(Some(&pick("Safari", None))), "Safari");
+            assert_eq!(label(Some(&pick("Safari", Some("Work")))), "Safari · Work");
+            crate::accessibility::without(|| {
+                assert_eq!(label(Some(&pick("Safari", None))), "Safari");
+                assert_eq!(
+                    label(Some(&pick("Safari", Some("Work")))),
+                    "Safari · Work · needs Accessibility"
+                );
+            });
             assert_eq!(
                 label(Some(&pick("Edge", Some("Profile 2")))),
                 "Edge · Profile 2 · not installed"

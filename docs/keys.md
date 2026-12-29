@@ -777,13 +777,15 @@ modal: `^Q` stops it, and when it exits the title says whether the program is on
 `Enter` closes it.
 
 FIRST-RUN SETUP (**Orion setup**, while `onboarded` is unset, and from **Run setup** or `orion
-setup`) is the same kind of modal, four pages — Welcome · Claude · First project · Ready — the STEP
+setup`) is the same kind of modal, five pages — Welcome · Claude · First project · Permissions (on a
+Mac) · Ready — the STEP
 STRIP across its top lighting the one it is on. `→`/`Tab` go to the next page, `←`/`⇧Tab` back,
 `↑`/`↓` move down a page's rows. On **Claude**, `i` installs the Claude CLI while it is missing,
 `Enter` signs an account in (and switches it on) or adds one, and `Space` switches an account on or
 off. On **First project**, `Enter` on the Project row opens the repo orion was started in (or the
 open-project prompt), `Space` steps to the next project, and `Enter` on **Base branch** or **Setup
-command** types it in place. **Ready** lists the keys that matter. `Esc` skips the rest — or, while
+command** types it in place. On **Permissions**, `Enter` has macOS ask for Accessibility, which links
+in a Safari profile need, or goes on once it is on. **Ready** lists the keys that matter. `Esc` skips the rest — or, while
 a page asks something, backs out of the question.
 
 WHAT'S NEW is a sheet of its own, up once on the first launch after an upgrade: every release since

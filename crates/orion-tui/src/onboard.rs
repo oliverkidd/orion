@@ -1,7 +1,7 @@
-//! First-run SETUP: four pages over the empty grid — Welcome; Claude, its
+//! First-run SETUP: five pages over the empty grid — Welcome; Claude, its
 //! CLI and the accounts to sign in; the first project, with the branch
-//! its worktrees start from; and
-//! Ready, the keys that matter. Opened once from `main_loop` while
+//! its worktrees start from; on a Mac, Permissions, what macOS has to
+//! allow; and Ready, the keys that matter. Opened once from `main_loop` while
 //! `config.onboarded` is still false, and again from the palette's **Run
 //! setup** and `orion setup`; Esc / a click outside skips and stamps the
 //! flag so it does not come back. WHAT'S NEW, after an upgrade, is a
@@ -39,17 +39,28 @@ use orion_core::protocol::ClientRequest;
 
 /// One page of the wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Welcome,
     /// CLAUDE: the CLI, then every account — sign each in, add one.
     Claude,
     /// FIRST PROJECT: the repo and its base branch.
     Project,
+    /// PERMISSIONS: what macOS has to allow, each asked for on Enter.
+    Permissions,
     Ready,
 }
 
 /// The wizard's pages, in order.
-const PAGES: [Page; 4] = [Page::Welcome, Page::Claude, Page::Project, Page::Ready];
+#[cfg(target_os = "macos")]
+pub(crate) const PAGES: &[Page] = &[
+    Page::Welcome,
+    Page::Claude,
+    Page::Project,
+    Page::Permissions,
+    Page::Ready,
+];
+#[cfg(not(target_os = "macos"))]
+pub(crate) const PAGES: &[Page] = &[Page::Welcome, Page::Claude, Page::Project, Page::Ready];
 
 impl Page {
     /// Its name on the STEP STRIP.
@@ -58,6 +69,7 @@ impl Page {
             Page::Welcome => "Welcome",
             Page::Claude => "Claude",
             Page::Project => "First project",
+            Page::Permissions => "Permissions",
             Page::Ready => "Ready",
         }
     }
@@ -294,6 +306,10 @@ pub(crate) fn hints(cfg: &Config, view: &OnboardView) -> Vec<crate::hints::Hint>
             ],
             _ => vec![keys::ENTER.hint_as("type it").kept()],
         },
+        Page::Permissions if crate::accessibility::granted() => {
+            vec![keys::ENTER.hint_as("next").kept()]
+        }
+        Page::Permissions => vec![keys::ENTER.hint_as("ask macOS").kept()],
         Page::Ready => vec![keys::ENTER.hint_as("start using Orion").kept()],
     };
     if page == Page::Claude && cli_plan().is_some() {
@@ -325,6 +341,10 @@ fn explanation(app: &App, cfg: &Config, view: &OnboardView) -> String {
     }
     match view.current() {
         Page::Welcome | Page::Ready => String::new(),
+        Page::Permissions => "Only for links that open in a Safari profile (Settings → Accounts → \
+                              Open links in): without it they open in the profile used last. You \
+                              can turn it on later"
+            .into(),
         Page::Claude => match claude_rows(cfg).get(view.row) {
             Some(ClaudeRow::Cli) => cli_explanation(),
             Some(ClaudeRow::Account(row)) => cfg.account_hint(row),
@@ -620,13 +640,16 @@ fn page_body(app: &App, cfg: &Config, view: &OnboardView, th: Theme, width: u16)
         Page::Welcome => welcome(&mut body, app, th, width),
         Page::Claude => claude(&mut body, cfg, view, th, width),
         Page::Project => project(&mut body, app, cfg, view, th, width),
+        Page::Permissions => permissions(&mut body, th, width),
         Page::Ready => ready(&mut body, app, cfg, th, width),
     }
     if let Some(plan) = &view.install {
         body.blank();
         install_question(&mut body, plan, th, width);
     }
-    if let Some(note) = &view.note {
+    // "macOS is asking" has nothing left to say once it was answered.
+    let answered = view.current() == Page::Permissions && crate::accessibility::granted();
+    if let Some(note) = view.note.as_ref().filter(|_| !answered) {
         body.blank();
         body.prose(note, width, Style::default().fg(th.muted));
     }
@@ -863,6 +886,32 @@ fn project(body: &mut Body, app: &App, cfg: &Config, view: &OnboardView, th: The
     }
 }
 
+/// The Permissions page: ACCESSIBILITY, on or off as macOS has it now.
+fn permissions(body: &mut Body, th: Theme, width: u16) {
+    body.prose(
+        "Each Claude account can open its links in a browser profile of its own, so they land \
+         where that account is signed in. For a Safari profile, macOS has to let Orion open its \
+         window.",
+        width,
+        Style::default().fg(th.dim),
+    );
+    body.blank();
+    let (state, style) = match crate::accessibility::granted() {
+        true => ("on", Style::default().fg(th.ok)),
+        false => ("off", Style::default().fg(th.accent)),
+    };
+    let widths = column_widths(&[vec!["Accessibility".into(), state.into()]], width);
+    body.row(
+        true,
+        vec![
+            ("Accessibility".into(), Style::default().fg(th.muted)),
+            (state.into(), style),
+        ],
+        &widths,
+        th,
+    );
+}
+
 /// What setup leaves set, a line a step: the Claude accounts that are on
 /// (warned while none is, or the CLI is missing) and the project.
 fn summary(app: &App, cfg: &Config) -> Vec<(&'static str, String, bool)> {
@@ -1015,6 +1064,7 @@ fn page_rows(page: Page, cfg: &Config) -> usize {
     match page {
         Page::Claude => claude_rows(cfg).len(),
         Page::Project => 1 + PROJECT_ROWS.len(),
+        Page::Permissions => 1,
         Page::Welcome | Page::Ready => 0,
     }
 }
@@ -1053,6 +1103,13 @@ fn activate(app: &mut App, out: &mut Vec<ClientRequest>) {
     };
     match page {
         Page::Welcome | Page::Ready => turn(app, 1),
+        Page::Permissions if crate::accessibility::granted() => turn(app, 1),
+        Page::Permissions => {
+            crate::accessibility::ask();
+            set_view(app, |view| {
+                view.note = Some(format!("macOS is asking: {}", crate::accessibility::WHERE));
+            });
+        }
         Page::Claude => {
             let cfg = Config::load();
             let step = match claude_rows(&cfg).into_iter().nth(row) {
@@ -1212,7 +1269,7 @@ fn toggle(app: &mut App, out: &mut Vec<ClientRequest>) {
             }
         }
         Page::Project if row == 0 => next_project(app, out),
-        Page::Welcome | Page::Project | Page::Ready => {}
+        Page::Welcome | Page::Project | Page::Permissions | Page::Ready => {}
     }
     app.dirty = true;
 }
@@ -1310,24 +1367,27 @@ mod tests {
             .join(" ")
     }
 
-    /// Setup is four pages, in order, named once each on the step strip
+    /// Setup is a page a step, in order, named once each on the step strip
     /// — which narrows to `Step n of m` when the names don't fit — and
     /// stepping off the last closes it.
     #[test]
-    fn setup_is_four_pages_named_on_the_strip() {
+    fn setup_is_a_page_a_step_named_on_the_strip() {
         with_temp_config(|| {
             let mut app = App::new();
             open(&mut app);
             let shot = draw_text(&mut app);
             let strip = shot.lines().find(|l| l.contains("Welcome")).unwrap();
-            for name in ["Welcome", "Claude", "First project", "Ready"] {
+            for name in PAGES.iter().map(|page| page.label()) {
                 assert_eq!(strip.matches(name).count(), 1, "{name}: {strip}");
             }
             for old in ["Agents", "Editor", "Worktrees", "Linear", "Autofix", "App"] {
                 assert!(!strip.contains(old), "{old} is gone: {strip}");
             }
             let narrow = draw_at(&mut app, 40, 20);
-            assert!(narrow.contains("Step 1 of 4"), "{narrow}");
+            assert!(
+                narrow.contains(&format!("Step 1 of {}", PAGES.len())),
+                "{narrow}"
+            );
             let mut seen = Vec::new();
             for _ in 0..PAGES.len() {
                 seen.push(view(&app).current());
@@ -1557,6 +1617,32 @@ mod tests {
                 let inner = words(&draw_text(app));
                 assert!(inner.contains("Base branch dev"), "{inner}");
             });
+        });
+    }
+
+    /// Permissions says how macOS has it; Enter asks while it is off, and
+    /// goes on once it is on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_permissions_page_asks_macos_for_accessibility() {
+        with_temp_config(|| {
+            let mut app = App::new();
+            open(&mut app);
+            to_page(&mut app, Page::Permissions);
+            let (shot, asked) = crate::accessibility::without(|| {
+                press(&mut app, KeyCode::Enter);
+                words(&draw_text(&mut app))
+            });
+            assert_eq!(asked, 1);
+            assert!(shot.contains("Accessibility off"), "{shot}");
+            assert!(shot.contains("turn on Orion"), "{shot}");
+            assert_eq!(view(&app).current(), Page::Permissions);
+
+            let shot = words(&draw_text(&mut app));
+            assert!(shot.contains("Accessibility on"), "{shot}");
+            assert!(!shot.contains("macOS is asking"), "{shot}");
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(view(&app).current(), Page::Ready);
         });
     }
 

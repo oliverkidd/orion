@@ -2,8 +2,8 @@
 //! profiles takes one on its command line; Safari is asked over AppleScript
 //! instead (`safari_profile.applescript`, which says how).
 //!
-//! Two of macOS's permissions come into it, both held by the terminal orion
-//! runs in. AUTOMATION, to talk to Safari at all, is asked for by macOS the
+//! Two of macOS's permissions come into it, both held by the app orion runs
+//! in, Orion or a terminal. AUTOMATION, to talk to Safari at all, is asked for by macOS the
 //! first time. ACCESSIBILITY is needed only when the profile has no window
 //! open and one has to be made, through System Events, which macOS asks
 //! AUTOMATION for as well. Whatever goes wrong, the caller opens the
@@ -46,12 +46,13 @@ impl Miss {
         match self {
             Self::NoProfile => format!("opened in Safari, which has no profile called {profile}"),
             Self::NoAccessibility => format!(
-                "opened in Safari's last-used profile: open a {profile} window, or allow orion's \
-                 terminal under System Settings → Privacy & Security → Accessibility"
+                "opened in Safari's last-used profile: to open a {profile} window, {}",
+                crate::accessibility::WHERE
             ),
             Self::NoAutomation => format!(
-                "opened in Safari's last-used profile: for {profile}, allow orion's terminal \
-                 under System Settings → Privacy & Security → Automation"
+                "opened in Safari's last-used profile: for {profile}, let Orion (or your \
+                 terminal) control Safari and System Events in System Settings › Privacy & \
+                 Security › Automation"
             ),
             Self::Failed => format!("opened in Safari, but couldn't reach its {profile} profile"),
         }

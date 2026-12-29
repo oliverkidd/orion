@@ -47,10 +47,18 @@ on names(label, prof)
 	return true
 end names
 
--- Which of a menu's `labels` is for `prof`, or 0: the shortest that names it,
--- as "Work" is also in "New Work 2 Window".
+-- Which of a menu's `labels` is for `prof`, or 0. In English that is "New Work
+-- Window" and nothing near it. In another language it is the shortest that
+-- names it, as "Work" is also in the item for "Work 2".
 on itemFor(prof, labels)
 	set best to 0
+	set inEnglish to false
+	repeat with i from 1 to count of labels
+		set label to item i of labels
+		if label is ("New " & prof & " Window") then return i
+		if label starts with "New " and label ends with " Window" then set inEnglish to true
+	end repeat
+	if inEnglish then return 0
 	repeat with i from 1 to count of labels
 		set label to item i of labels
 		if label is not missing value and my names(label, prof) then

@@ -28,7 +28,7 @@ That is the whole install. It needs git. It also gets fresh (the editor files op
 - Open **Orion** from the Dock or Spotlight. Typing `orion` in a terminal opens the same app.
 - **Over ssh or in tmux:** `orion` runs in the terminal it was typed in.
 
-The first launch walks you through setup: Claude Code (one key installs it if it is missing) and its accounts, then your first project. `orion upgrade` gets the latest release.
+The first launch walks you through setup: Claude Code (one key installs it if it is missing) and its accounts, your first project, then the macOS permission that links in a Safari profile use. `orion upgrade` gets the latest release.
 
 ## Core features
 

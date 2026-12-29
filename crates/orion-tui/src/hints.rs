@@ -671,7 +671,7 @@ mod tests {
 
         let cfg = crate::config::Config::default();
         let mut onboard = crate::onboard::OnboardView::default();
-        for page in 0..4 {
+        for page in 0..crate::onboard::PAGES.len() {
             onboard.page = page;
             assert_hints_from(
                 &crate::onboard::hints(&cfg, &onboard),

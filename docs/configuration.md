@@ -94,9 +94,15 @@ other app's name works too, with no profile). Several accounts can share one bro
 Safari has no command line for its profiles, so orion asks it over AppleScript. The link opens in a
 new tab of the profile's frontmost window; macOS asks once to let orion's terminal control Safari.
 With no window of that profile open, orion opens one from Safari's **File** menu (macOS 15 or later).
-That needs orion's terminal allowed under System Settings → Privacy & Security → **Accessibility**, and
-macOS asks once more, for System Events. Without a permission it needs, or with a name Safari has no profile for, the link opens in Safari the plain way, in the
-profile used last, and for a link you clicked the footer says why.
+That needs macOS's **Accessibility** permission for Orion (or the terminal orion runs in), under System
+Settings → Privacy & Security, and macOS asks once more, for System Events. orion asks for
+Accessibility on setup's Permissions page, when you type a Safari profile here, and, at most once a
+day, when a link needed it; until it is on, the row says `needs Accessibility`. macOS ties the
+permission to the app's signature, so an Orion.app rebuilt after a Ghostty update may need it turned
+off and on again.
+
+Without a permission it needs, or with a name Safari has no profile for, the link opens in Safari the
+plain way, in the profile used last, and for a link you clicked the footer says why.
 
 Links a session's CLI opens itself, such as a newly published Artifact or an OAuth sign-in, follow
 the same choice: orion points each session's `BROWSER` at `~/.orion/bin/orion-open-link`, a shim

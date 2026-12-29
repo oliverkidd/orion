@@ -2461,7 +2461,7 @@ impl Config {
                 }
             }
             HarnessField::Browser => format!(
-                "The browser links from {label}'s sessions open in — this Mac's browsers first, then ones i installs; type a profile after Chrome, Brave, Edge, Vivaldi, Firefox or Zen (Chrome Profile 1). Other links open in the default browser"
+                "The browser links from {label}'s sessions open in — this Mac's browsers first, then ones i installs; type a profile after Safari, Chrome, Brave, Edge, Vivaldi, Firefox or Zen (Safari Work, Chrome Profile 1). Other links open in the default browser"
             ),
         };
         if let Some(problem) = descriptor.problem() {

@@ -1,3 +1,4 @@
+pub mod accessibility;
 pub mod agent_picker;
 pub mod agent_presets;
 pub mod app;

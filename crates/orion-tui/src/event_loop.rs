@@ -9671,9 +9671,19 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
             let saved = save_config(app, &cfg);
             reopen_settings(app);
             if saved {
+                let asks = crate::open_url::needs_accessibility(cfg.link_browser(&id));
+                if asks {
+                    crate::accessibility::ask();
+                }
                 let shown = cfg.agent_value(&id, crate::config::HarnessField::Browser);
                 if let Some(view) = settings_mut(app) {
-                    view.info(format!("Open links in: {shown}"));
+                    view.info(match asks {
+                        true => format!(
+                            "So Orion can open that profile's window, {}",
+                            crate::accessibility::WHERE
+                        ),
+                        false => format!("Open links in: {shown}"),
+                    });
                 }
             }
         }
@@ -28869,6 +28879,21 @@ mod tests {
             }
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert_eq!(stored(), None, "empty is the default browser");
+
+            // A Safari profile may need its window opened, so orion asks
+            // for the permission there and then; a bare Safari never does.
+            let mut answer = |text: &str| {
+                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+                for _ in 0..40 {
+                    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
+                }
+                type_text(&mut app, text, &mut out);
+                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+            };
+            let ((), asked) = crate::accessibility::without(|| answer("safari"));
+            assert_eq!(asked, 0);
+            let ((), asked) = crate::accessibility::without(|| answer("safari Work"));
+            assert_eq!(asked, 1);
         });
     }
 

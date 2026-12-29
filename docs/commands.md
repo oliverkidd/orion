@@ -27,7 +27,7 @@ orion accounts             the Claude accounts and what runs on each
 orion continue <session> --on <account>  move a session to another account
 orion config <cmd>         locate this machine's settings
 orion ssh <host>           open orion on a remote host over ssh
-orion setup                open orion on its setup: Claude, your first project, the keys
+orion setup                open orion on its setup: Claude, your first project, permissions, the keys
 orion app                  open orion as a Mac app of its own (Orion.app)
 orion doctor               check what orion needs on this machine
 orion upgrade              install the latest published orion
