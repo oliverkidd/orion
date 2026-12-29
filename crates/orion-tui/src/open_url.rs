@@ -4,8 +4,12 @@
 //! A link opens in the browser its account's **Open links in** row picks
 //! (`harnesses.<id>.browser`): a link from a session's pane, or from a row
 //! that belongs to a session, passes that session's account; every other
-//! link passes none and opens in the system's default browser.
+//! link passes none and opens in the system's default browser. A link for
+//! one of Safari's profiles goes over AppleScript instead
+//! ([`crate::safari_profile`]), and through open(1) only when that fails.
 
+use crate::safari_profile::Miss;
+use crate::view_jobs::{Answer, Jobs};
 use orion_core::harness::LinkBrowser;
 
 /// One browser **Open links in** steps through, after `default`.
@@ -15,12 +19,20 @@ struct Browser {
     /// The app `open -a` names, and its bundle in an Applications folder
     /// (`<app>.app`).
     app: &'static str,
-    /// The arguments that open a profile, by its name — None for a browser
-    /// with no command-line profile.
-    profile: Option<fn(&str) -> Vec<String>>,
+    /// How it opens a profile — None for a browser orion can't ask for one.
+    profile: Option<Profile>,
     /// Homebrew's cask for it — None for Safari, which comes with macOS —
     /// and its download page, for `i` on a browser that isn't installed.
     cask: Option<(&'static str, &'static str)>,
+}
+
+/// How a browser is asked for one of its profiles.
+#[derive(Clone, Copy)]
+enum Profile {
+    /// On its command line: the arguments, by the profile's name.
+    Args(fn(&str) -> Vec<String>),
+    /// Over AppleScript ([`crate::safari_profile`]).
+    Safari,
 }
 
 /// Chromium's profile flag, which every browser built on it takes.
@@ -37,43 +49,43 @@ const BROWSERS: &[Browser] = &[
     Browser {
         name: "Safari",
         app: "Safari",
-        profile: None,
+        profile: Some(Profile::Safari),
         cask: None,
     },
     Browser {
         name: "Chrome",
         app: "Google Chrome",
-        profile: Some(chromium_profile),
+        profile: Some(Profile::Args(chromium_profile)),
         cask: Some(("google-chrome", "https://www.google.com/chrome/")),
     },
     Browser {
         name: "Firefox",
         app: "Firefox",
-        profile: Some(firefox_profile),
+        profile: Some(Profile::Args(firefox_profile)),
         cask: Some(("firefox", "https://www.mozilla.org/firefox/")),
     },
     Browser {
         name: "Brave",
         app: "Brave Browser",
-        profile: Some(chromium_profile),
+        profile: Some(Profile::Args(chromium_profile)),
         cask: Some(("brave-browser", "https://brave.com/download/")),
     },
     Browser {
         name: "Edge",
         app: "Microsoft Edge",
-        profile: Some(chromium_profile),
+        profile: Some(Profile::Args(chromium_profile)),
         cask: Some(("microsoft-edge", "https://www.microsoft.com/edge/download")),
     },
     Browser {
         name: "Vivaldi",
         app: "Vivaldi",
-        profile: Some(chromium_profile),
+        profile: Some(Profile::Args(chromium_profile)),
         cask: Some(("vivaldi", "https://vivaldi.com/download/")),
     },
     Browser {
         name: "Zen",
         app: "Zen",
-        profile: Some(firefox_profile),
+        profile: Some(Profile::Args(firefox_profile)),
         cask: Some(("zen", "https://zen-browser.app/download/")),
     },
     Browser {
@@ -210,30 +222,95 @@ pub fn parse(text: &str) -> Option<LinkBrowser> {
     })
 }
 
-/// The arguments to open(1) that open `url` in `browser`: plain `open
-/// <url>` for the default; `open -a <App> <url>` for a browser; and, for a
-/// profile, `open -na <App> --args <flags> <url>` — `--args` reaches only
-/// an app being launched, so `-n` launches one, which hands the URL to the
-/// running browser under that profile. A profile on a browser without one
-/// (Safari, Opera, Arc, an app typed by name) is ignored.
-pub fn open_args(url: &str, browser: Option<&LinkBrowser>) -> Vec<String> {
+/// How a link gets opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opening {
+    /// open(1), with these arguments.
+    Open(Vec<String>),
+    /// In one of Safari's profiles; in Safari the plain way when that
+    /// can't be done.
+    SafariProfile { profile: String, url: String },
+}
+
+impl Opening {
+    /// Open the link and wait for it: whether it opened. `orion open-link`
+    /// is a one-shot the CLI waits on, so unlike a click it can wait to
+    /// learn, and say so with its exit status.
+    pub(crate) fn run(&self) -> bool {
+        match self {
+            Self::Open(args) => run_open(args),
+            Self::SafariProfile { profile, url } => open_in_safari(profile, url).0,
+        }
+    }
+
+    /// Open the link without holding the loop: true once it is under way.
+    /// A Safari profile that couldn't be reached says why in the footer,
+    /// through `jobs`.
+    fn start(self, jobs: Option<&Jobs>) -> bool {
+        let (profile, url) = match self {
+            Self::Open(args) => {
+                let mut open = std::process::Command::new("open");
+                open.args(args);
+                return spawn_and_reap(open, "open url");
+            }
+            Self::SafariProfile { profile, url } => (profile, url),
+        };
+        let work = move || {
+            let (opened, miss) = open_in_safari(&profile, &url);
+            let miss = miss?;
+            Some(Answer::Flash(if opened {
+                miss.flash(&profile)
+            } else {
+                format!("couldn't open {url}")
+            }))
+        };
+        match jobs {
+            Some(jobs) => jobs.run_detached(work),
+            None => drop(std::thread::spawn(work)),
+        }
+        true
+    }
+}
+
+/// Open `url` in Safari's `profile`, or in Safari the plain way: whether it
+/// opened, and why not in the profile.
+fn open_in_safari(profile: &str, url: &str) -> (bool, Option<Miss>) {
+    match crate::safari_profile::open(profile, url) {
+        Ok(()) => (true, None),
+        Err(miss) => (run_open(&in_app("Safari", url)), Some(miss)),
+    }
+}
+
+/// open(1)'s arguments for `url` in `app`, with no profile asked for.
+fn in_app(app: &str, url: &str) -> Vec<String> {
+    vec!["-a".into(), app.into(), url.into()]
+}
+
+/// How `url` opens in `browser`: plain `open <url>` for the default; `open
+/// -a <App> <url>` for a browser; and, for a profile, `open -na <App>
+/// --args <flags> <url>` — `--args` reaches only an app being launched, so
+/// `-n` launches one, which hands the URL to the running browser under that
+/// profile — or, in Safari, a script. A profile on a browser orion can't
+/// ask for one (Opera, Arc, an app typed by name) is ignored.
+pub fn opening(url: &str, browser: Option<&LinkBrowser>) -> Opening {
     let Some(choice) = browser else {
-        return vec![url.into()];
+        return Opening::Open(vec![url.into()]);
     };
     let found = known(&choice.app);
-    let app = found.map_or(choice.app.as_str(), |b| b.app).to_string();
-    let flags = found
-        .and_then(|b| b.profile)
-        .zip(choice.profile.as_deref().filter(|p| !p.trim().is_empty()))
-        .map(|(flags, p)| flags(p.trim()));
-    match flags {
-        Some(flags) => {
-            let mut args = vec!["-na".into(), app, "--args".into()];
-            args.extend(flags);
+    let app = found.map_or(choice.app.as_str(), |b| b.app);
+    let name = choice.profile.as_deref().map_or("", str::trim);
+    match found.and_then(|b| b.profile).filter(|_| !name.is_empty()) {
+        Some(Profile::Args(flags)) => {
+            let mut args = vec!["-na".into(), app.into(), "--args".into()];
+            args.extend(flags(name));
             args.push(url.into());
-            args
+            Opening::Open(args)
         }
-        None => vec!["-a".into(), app, url.into()],
+        Some(Profile::Safari) => Opening::SafariProfile {
+            profile: name.into(),
+            url: url.into(),
+        },
+        None => Opening::Open(in_app(app, url)),
     }
 }
 
@@ -242,6 +319,12 @@ pub fn open_args(url: &str, browser: Option<&LinkBrowser>) -> Vec<String> {
 /// allowlist is defense in depth: the link scanner only ever produces
 /// http(s) URLs, but the text comes from untrusted PTY output.
 pub(crate) fn open_url(url: &str, account: Option<&str>) -> bool {
+    open_url_saying(url, account, None)
+}
+
+/// [`open_url`], with what the footer should say once the browser has
+/// answered landing through `jobs`.
+pub(crate) fn open_url_saying(url: &str, account: Option<&str>, jobs: Option<&Jobs>) -> bool {
     if !is_web(url) {
         return false;
     }
@@ -254,9 +337,7 @@ pub(crate) fn open_url(url: &str, account: Option<&str>) -> bool {
         });
         return true;
     }
-    let mut open = std::process::Command::new("open");
-    open.args(account_open_args(url, account, crate::config::Config::load));
-    spawn_and_reap(open, "open url")
+    account_opening(url, account, crate::config::Config::load).start(jobs)
 }
 
 /// Open a System Settings pane (an `x-apple.systempreferences:` URL):
@@ -280,20 +361,20 @@ fn is_web(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// open(1)'s arguments for `url` in the browser account `account`'s **Open
-/// links in** picks: [`open_args`] over the config `load` reads, which it
-/// reads only for an account.
-fn account_open_args(
+/// How `url` opens in the browser account `account`'s **Open links in**
+/// picks: [`opening`] over the config `load` reads, which it reads only for
+/// an account.
+fn account_opening(
     url: &str,
     account: Option<&str>,
     load: impl FnOnce() -> crate::config::Config,
-) -> Vec<String> {
+) -> Opening {
     let cfg = account.map(|_| load());
     let browser = cfg
         .as_ref()
         .zip(account)
         .and_then(|(cfg, id)| cfg.link_browser(id));
-    open_args(url, browser)
+    opening(url, browser)
 }
 
 /// `orion open-link <url>`: what a session's CLI runs, through `BROWSER`
@@ -303,27 +384,26 @@ fn account_open_args(
 /// on; the link then opens as a click in its pane does, in that account's
 /// **Open links in**. No session, one orion can't find, no browser
 /// picked, or a link that isn't http(s), is plain `open <url>` — what the
-/// CLI would have run itself. `open` runs open(1) with the arguments and
-/// says whether it succeeded.
+/// CLI would have run itself. `open` opens it ([`Opening::run`]) and says
+/// whether it succeeded.
 pub(crate) fn open_link(
     url: &str,
     agent: Option<&str>,
     account: impl FnOnce(&str) -> Option<String>,
     load: impl FnOnce() -> crate::config::Config,
-    open: impl FnOnce(&[String]) -> bool,
+    open: impl FnOnce(&Opening) -> bool,
 ) -> bool {
-    let args = if is_web(url) {
+    let opening = if is_web(url) {
         let account = agent.and_then(account);
-        account_open_args(url, account.as_deref(), load)
+        account_opening(url, account.as_deref(), load)
     } else {
-        vec![url.to_string()]
+        Opening::Open(vec![url.to_string()])
     };
-    open(&args)
+    open(&opening)
 }
 
 /// Run open(1) with `args` and wait for it: whether LaunchServices took
-/// the link. `orion open-link` is a one-shot the CLI waits on, so unlike a
-/// click it can wait to learn, and say so with its exit status.
+/// the link.
 pub(crate) fn run_open(args: &[String]) -> bool {
     use std::process::Stdio;
     std::process::Command::new("open")
@@ -460,8 +540,8 @@ mod tests {
                 Some(pick("Firefox", Some("work"))),
                 &["-na", "Firefox", "--args", "-P", "work", URL],
             ),
-            // No command-line profile: the profile is ignored.
-            (Some(pick("Safari", Some("x"))), &["-a", "Safari", URL]),
+            (Some(pick("Safari", Some("  "))), &["-a", "Safari", URL]),
+            // No profile orion can ask for: it is ignored.
             (Some(pick("Arc", Some("x"))), &["-a", "Arc", URL]),
             // A stored name in another case still finds its app.
             (Some(pick("chrome", None)), &["-a", "Google Chrome", URL]),
@@ -484,8 +564,17 @@ mod tests {
             ),
         ];
         for (browser, want) in cases {
-            assert_eq!(open_args(URL, browser.as_ref()), *want, "{browser:?}");
+            let want = Opening::Open(want.iter().map(|arg| arg.to_string()).collect());
+            assert_eq!(opening(URL, browser.as_ref()), want, "{browser:?}");
         }
+        assert_eq!(
+            opening(URL, Some(&pick("safari", Some(" Home (Test) ")))),
+            Opening::SafariProfile {
+                profile: "Home (Test)".into(),
+                url: URL.into(),
+            },
+            "Safari has no flag: a script opens its profiles"
+        );
     }
 
     #[test]
@@ -498,6 +587,10 @@ mod tests {
             Some(pick("Chrome", Some("Profile 1")))
         );
         assert_eq!(parse("firefox  work "), Some(pick("Firefox", Some("work"))));
+        assert_eq!(
+            parse("Safari Home (Test)"),
+            Some(pick("Safari", Some("Home (Test)")))
+        );
         assert_eq!(parse("Brave Browser"), Some(pick("Brave", None)));
         assert_eq!(
             parse("brave browser Profile 2"),
@@ -585,13 +678,16 @@ mod tests {
                     _ => None,
                 },
                 || cfg.clone(),
-                |args| {
-                    ran = Some(args.to_vec());
+                |opening| {
+                    ran = Some(opening.clone());
                     true
                 },
             );
             assert!(ok);
-            ran.expect("open ran")
+            match ran.expect("open ran") {
+                Opening::Open(args) => args,
+                other => panic!("not open(1): {other:?}"),
+            }
         };
         assert_eq!(
             route(Some("a-work"), URL),

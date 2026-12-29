@@ -85,11 +85,18 @@ in its pane, and the pull request `⇧V` or a card's menu opens from its card. `
 then the browsers in your Applications folders, then the rest of `Safari`, `Chrome`, `Firefox`,
 `Brave`, `Edge`, `Vivaldi`, `Zen`, `Opera`, `Arc`, each marked `not installed`; `i` on one of those
 runs its Homebrew cask (`brew install --cask vivaldi`). `Enter` types it, with a profile after
-Chrome, Brave, Edge, Vivaldi, Firefox or Zen (`Chrome Profile 1` opens Chrome's
-`--profile-directory=Profile 1`, `Firefox work` its `-P work`; any other app's name works too, with
-no profile). Several accounts can share one browser on separate profiles. It is stored as `harnesses.<id>.browser`, `{"app":
+Safari, Chrome, Brave, Edge, Vivaldi, Firefox or Zen (`Safari Work` opens the profile Safari calls
+Work, `Chrome Profile 1` Chrome's `--profile-directory=Profile 1`, `Firefox work` its `-P work`; any
+other app's name works too, with no profile). Several accounts can share one browser on separate profiles. It is stored as `harnesses.<id>.browser`, `{"app":
 "Chrome", "profile": "Profile 1"}`. Every other link goes to the default browser, as does a URL
 ⌘-clicked in the pane, which your terminal opens itself.
+
+Safari has no command line for its profiles, so orion asks it over AppleScript. The link opens in a
+new tab of the profile's frontmost window; macOS asks once to let orion's terminal control Safari.
+With no window of that profile open, orion opens one from Safari's **File** menu (macOS 15 or later).
+That needs orion's terminal allowed under System Settings → Privacy & Security → **Accessibility**, and
+macOS asks once more, for System Events. Without a permission it needs, or with a name Safari has no profile for, the link opens in Safari the plain way, in the
+profile used last, and for a link you clicked the footer says why.
 
 Links a session's CLI opens itself, such as a newly published Artifact or an OAuth sign-in, follow
 the same choice: orion points each session's `BROWSER` at `~/.orion/bin/orion-open-link`, a shim

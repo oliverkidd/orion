@@ -98,6 +98,7 @@ pub mod remote_access;
 pub mod review;
 pub mod rule_review;
 pub mod run_targets;
+pub mod safari_profile;
 pub mod saved_draft;
 pub mod splash;
 pub mod spotify;
@@ -328,7 +329,7 @@ pub fn run_agent_run(action: orion_core::protocol::AgentRunAction) -> Result<()>
 /// the LINK SHIM its `BROWSER` names, opened in the browser its account's
 /// **Open links in** picks (see `open_url::open_link`). `agent` is the
 /// session's `ORION_AGENT_ID`, `account` how its account is found. False
-/// when open(1) failed.
+/// when it couldn't be opened.
 pub fn open_link(
     url: &str,
     agent: Option<&str>,
@@ -339,7 +340,7 @@ pub fn open_link(
         agent,
         account,
         config::Config::load,
-        open_url::run_open,
+        open_url::Opening::run,
     )
 }
 

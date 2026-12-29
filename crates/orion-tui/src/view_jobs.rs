@@ -193,6 +193,18 @@ impl Jobs {
         });
     }
 
+    /// [`Jobs::run`] on a thread of its own: for work that may wait on a
+    /// person (a macOS permission prompt), which quitting would otherwise
+    /// wait for too.
+    pub fn run_detached(&self, work: impl FnOnce() -> Option<Answer> + Send + 'static) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Some(answer) = work() {
+                let _ = tx.send(answer);
+            }
+        });
+    }
+
     /// [`Jobs::run`], with [`Answer::Slow`] landing first when the work
     /// outlasts [`STALE_GRACE`].
     pub fn run_with_grace(

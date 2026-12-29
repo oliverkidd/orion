@@ -4818,8 +4818,8 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
                     cfg.effective_harness_by_id(id).display_label()
                 )
                 .into(),
-                "Safari, Chrome, Firefox, Arc or an app's name; a profile after Chrome or \
-                 Firefox (empty = default browser)"
+                "Safari, Chrome, Firefox, Arc or an app's name; a profile after Safari, \
+                 Chrome or Firefox (empty = default browser)"
                     .into(),
                 crate::open_url::typed(cfg.link_browser(id)),
             )
@@ -10716,7 +10716,7 @@ pub(crate) fn open_link(
     account: Option<&str>,
     out: &mut Vec<ClientRequest>,
 ) {
-    if crate::open_url::open_url(url, account) {
+    if crate::open_url::open_url_saying(url, account, app.view_jobs.as_ref()) {
         mark_pr_seen(app, url, out);
     } else {
         app.flash = Some(crate::flash::Flash::failed(format!("couldn't open {url}")));
@@ -11778,7 +11778,9 @@ fn open_link_under(app: &mut App, mouse: &MouseEvent) -> bool {
         .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
     match link {
         PaneLink::Url(url) if held => {
-            if !crate::open_url::open_url(&url, pane_account(app).as_deref()) {
+            let account = pane_account(app);
+            let jobs = app.view_jobs.as_ref();
+            if !crate::open_url::open_url_saying(&url, account.as_deref(), jobs) {
                 app.flash = Some(crate::flash::Flash::failed(format!("open failed: {url}")));
             }
         }
