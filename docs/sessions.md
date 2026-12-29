@@ -15,7 +15,7 @@ walk (`.` / `,`), archiving and deleting.
 Run **New agent — choose harness** from the command palette (`⌘⇧P`, or `:`). A menu asks what to
 run — **Claude**, **Codex**, **Cursor**, **Grok Build**, or **OpenCode** (a plain shell is `t` — see [Keys](keys.md)); a CLI you never use can be
 switched off on the settings overlay's Accounts tab and drops out of the menu entirely. Claude is
-listed by the account it is signed in as, `Claude (you@example.com)`, and every other CLAUDE
+listed by the account it is signed in as, `Claude (you@example.com)` or, with more than one, `you@example.com`, and every other CLAUDE
 ACCOUNT you have added has a row of its own right after it ([below](#usage-limits-and-a-second-account)). The menu
 lists only enabled harnesses whose CLI is found on PATH (the daemon still
 checks through the login shell at launch). Your own CLIs join the menu too: add one to config.json
@@ -303,32 +303,31 @@ See [Keys](keys.md#the-grid).
 
 A second Claude account is one more Claude Code config dir with a login of its own: **Add
 account** under **Claude accounts** on the settings overlay's Accounts tab (or **Claude accounts** in
-the COMMAND PALETTE, or setup's **Claude** page) makes the dir, offers to
-share your setup with it — `CLAUDE.md`, settings, skills, agents, commands, plugins, as links — and
-`Enter` on its row signs it in with Claude Code's own `claude auth login`. Every account goes by the
-name you gave it and the email it is signed in as, `Work (you@example.com)` — `Claude
-(you@example.com)` until it has a name — and `r` on its row renames it, the default account too,
-without moving its sessions or its dir. On a machine with more than one, every row wears its
-account's ACCOUNT MARK and the pane's header names the account ([below](#the-grid)). A
-removed account's dir stays, unless you send it to the Trash, for an account added by the same name
-to take back. A session on any account is a Claude session — the same hooks, model sync, title sync
+the COMMAND PALETTE, or setup's **Claude** page) asks for its email and opens Claude Code's own `claude
+auth login` for it. The new account shares your setup — `CLAUDE.md`, settings, skills, agents,
+commands, plugins, as links. With more than one, an account goes by its email, `you@example.com`, and
+by its nickname too once `r` on its row gives it one, `you@example.com (Work)`; signing it in as
+someone else changes the email and nothing else. Every row wears its
+account's ACCOUNT MARK and the pane's header names the account ([below](#the-grid)). `⌫` signs an
+account out and removes it; its dir stays, and adding the email again brings it back, its sessions
+with it. A session on any account is a Claude session — the same hooks, model sync, title sync
 and resume — that keeps to its own account's config dir. See
 [Configuration](configuration.md#claude-accounts) for the `claude_accounts` entry behind it,
-signing in and out, renaming and removing one.
+and everything its row does.
 
 Two accounts signed in to the same claude.ai login are one subscription with one limit — the
 browser sign-in approves whichever account the browser is signed in to, so it is easy to end up
 there. The Accounts tab and onboarding flag it under the accounts, with the fix: sign one in again from
 a private browser window, or with the other email.
 
-With a second account set up, a Claude session can go on there: **Continue on Claude
-(b@example.com)**, one row per account, in the session's right-click menu beside **Restart** — and
+With a second account set up, a Claude session can go on there: **Continue on
+b@example.com**, one row per account, in the session's right-click menu beside **Restart** — and
 `⇧C` on its row or **Continue on another account** in the COMMAND PALETTE, which list the accounts
-it can go to. An account signed in as the session's own email is listed as what it is, `Claude
-(you@example.com) · same account`, and the footer says how to fix it: going there would only meet
+it can go to. An account signed in as the session's own email is listed as what it is,
+`you@example.com · same account`, and the footer says how to fix it: going there would only meet
 the same limit.
-With the cursor on a session stopped on a limit, the footer names the way: `⇧C continue on Claude
-(b@example.com)`. Going stops the session's CLI, copies its transcript —
+With the cursor on a session stopped on a limit, the footer names the way: `⇧C continue on
+b@example.com`. Going stops the session's CLI, copies its transcript —
 `projects/<slug>/<id>.jsonl` in the config dir its harness uses, and the `<id>/` folder beside it
 with its subagents' transcripts and its title — to the
 same place under the other account's config dir, switches the session to that harness (name, worktree,

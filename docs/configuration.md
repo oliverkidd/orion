@@ -74,29 +74,34 @@ cursor rests on a worktree, its most recently active agent boots too, so opening
 | `claude_accounts` | `[]` | **Claude accounts** | Claude accounts beyond the default one: `[{"id": "claude-2", "config_dir": "~/.claude-2"}]`. See [Claude accounts](#claude-accounts). |
 | `account_tags` | `{}` | `c` / `g` on an account | The ACCOUNT MARK each account's rows wear, and its chip in Settings and Account usage, by account id (`claude` for the default): `{"claude-2": {"icon": "★", "tint": 2}}`. `icon` replaces the letter; `tint` picks one of six tints. Without an entry an account gets the first letter of its name or email no other mark uses. Marks show only with more than one account. |
 | `claude_enabled`, `codex_enabled`, `cursor_enabled`, `opencode_enabled` | `false` | **Enabled** | Whether the pickers offer that harness. Sessions that exist keep attaching and resuming. A harness whose CLI isn't installed is never offered. |
-| `harnesses` | `{"grok": {"enabled": false}}` | **Enabled**, **Model**, **Effort**, **Open links in** | What is yours of each harness and each Claude account, by id. See [The harness registry](#the-harness-registry). |
+| `harnesses` | `{"grok": {"enabled": false}}` | **Enabled**, **Model**, **Effort**, and `r` and `b` on an account | What is yours of each harness and each Claude account, by id. See [The harness registry](#the-harness-registry). |
 
 The tab opens on **New agents on**, then **Claude accounts**, then one section per harness and
-account with its **Enabled**, **Model** and **Effort** rows, and on each Claude account an **Open
-links in** row. `i` on a harness whose CLI is missing installs it.
+account with its **Enabled**, **Model** and **Effort** rows. `i` on a harness whose CLI is missing
+installs it.
 
-**Open links in** is the browser links from that account's sessions open in: a link ⌥- or ^-clicked
-in its pane, and the pull request `⇧V` or a card's menu opens from its card. `←`/`→` step `default`,
-then the browsers in your Applications folders, then the rest of `Safari`, `Chrome`, `Firefox`,
-`Brave`, `Edge`, `Vivaldi`, `Zen`, `Opera`, `Arc`, each marked `not installed`; `i` on one of those
-runs its Homebrew cask (`brew install --cask vivaldi`). `Enter` types it, with a profile after
-Safari, Chrome, Brave, Edge, Vivaldi, Firefox or Zen (`Safari Work` opens the profile Safari calls
-Work, `Chrome Profile 1` Chrome's `--profile-directory=Profile 1`, `Firefox work` its `-P work`; any
-other app's name works too, with no profile). Several accounts can share one browser on separate profiles. It is stored as `harnesses.<id>.browser`, `{"app":
-"Chrome", "profile": "Profile 1"}`. Every other link goes to the default browser, as does a URL
-⌘-clicked in the pane, which your terminal opens itself.
+`b` on an account's row picks the browser links from its sessions open in: a link ⌥- or ^-clicked in
+a session's pane, and the pull request `⇧V` or a card's menu opens from its card. The list has the
+default browser, then the ones in your Applications folders, each followed by its profiles once it
+has more than one: Chrome, Brave, Edge and Vivaldi by the names they show for them, Firefox and Zen by
+the ones in `profiles.ini`, and Safari's once it has been asked. Safari has to be open to be asked. With
+macOS's **Accessibility** permission it names every profile; without it, the ones with a window open,
+and macOS asks once to let orion's terminal control Safari. Type to narrow the list. **Type a browser
+and profile…** at its end takes any other: `Safari Work`, `Chrome Work` or `Chrome Profile 1` (the
+profile's folder), `Firefox work`, or any app's name, with no profile. Several accounts can share one
+browser on separate profiles. An account's row says what it has, marked `not installed` for a browser
+that isn't there; `i` runs its Homebrew cask (`brew install --cask vivaldi`).
+
+The choice is stored as `harnesses.<id>.browser`, `{"app": "Chrome", "profile": "Work"}`. Every other
+link goes to the default browser, as does a URL ⌘-clicked in the pane, which your terminal opens
+itself. A profile Chrome or its like no longer has opens in the browser's last-used one.
 
 Safari has no command line for its profiles, so orion asks it over AppleScript. The link opens in a
 new tab of the profile's frontmost window; macOS asks once to let orion's terminal control Safari.
 With no window of that profile open, orion opens one from Safari's **File** menu (macOS 15 or later).
 That needs macOS's **Accessibility** permission for Orion (or the terminal orion runs in), under System
 Settings → Privacy & Security, and macOS asks once more, for System Events. orion asks for
-Accessibility on setup's Permissions page, when you type a Safari profile here, and, at most once a
+Accessibility on setup's Permissions page, when you pick a Safari profile, and, at most once a
 day, when a link needed it; until it is on, the row says `needs Accessibility`. macOS ties the
 permission to the app's signature, so an Orion.app rebuilt after a Ghostty update may need it turned
 off and on again.
@@ -316,8 +321,9 @@ These have no row.
 
 Claude Code keeps an account's login, settings and transcripts in one config dir
 (`CLAUDE_CONFIG_DIR`, else `~/.claude`). A CLAUDE ACCOUNT is that same `claude` pointed at another
-dir. The default account is `claude`; each `claude_accounts` entry adds one. Its name, model and
-effort are its `harnesses.<id>` entry, the default account's under `harnesses.claude`:
+dir. The default account is `claude`; each `claude_accounts` entry adds one. Its nickname, model and
+effort are its `harnesses.<id>` entry, the default account's under `harnesses.claude`; its nickname
+is the `label`:
 
 ```json
 {
@@ -332,25 +338,35 @@ effort are its `harnesses.<id>` entry, the default account's under `harnesses.cl
 An account runs as Claude in every way (flags, hooks, resume, usage, title and model sync), with
 `CLAUDE_CONFIG_DIR` set. Its `id` is what its sessions point back at, so it never changes:
 lowercase letters, digits and hyphens. `"enabled": false` on an entry switches it off. Take an
-entry out and its sessions refuse to start until it is back. Everywhere an account is listed it
-reads `Work (you@example.com)`, the email read from the account's `.claude.json`.
+entry out and its sessions refuse to start until it is back.
+
+An account goes by the email it is signed in as, read from its `.claude.json`: `you@example.com`, or
+`you@example.com (Work)` with a nickname. With only one account it reads `Claude (you@example.com)`. A
+card, a list row and the quick prompt, short of room, say the nickname alone, else the email. Signing
+an account in as someone else changes the email everywhere; its sessions, nickname and settings stay.
 
 On the Accounts tab's **Claude accounts** rows:
 
 | Key | Action |
 |---|---|
-| `Enter` | sign in (`claude auth login`, an email to sign in as asked first), in the editor modal. On a Mac the login page opens in a private browser window, so it can't silently sign in as the account the browser already holds |
-| `r` | rename it (`harnesses.<id>.label`); empty takes the name away |
-| `o` | sign out, behind a confirm; the dir keeps its settings and transcripts |
+| `Enter` | sign in, or sign in as someone else (`claude auth login`, the email asked first), in the editor modal. On a Mac the login page opens in a private browser window, so it can't silently sign in as the account the browser already holds |
+| `r` | give it a nickname (`harnesses.<id>.label`); empty takes it away |
+| `b` | pick the browser and profile its links open in (`harnesses.<id>.browser`), as above |
 | `c` / `g` | the chip's tint / its letter or glyph (`account_tags.<id>`) |
 | `←` / `→` | switch it on or off |
-| `⌫` | remove an added account, behind a confirm: `Enter` keeps its dir, `t` moves it to the Trash |
+| `⌫` | sign it out and remove it, behind a confirm that names the sessions still on it. Its dir keeps its settings and history; adding the same email again brings it back, sessions and all. The default account stays on the list, so there `⌫` only signs it out |
 
-**Add account** asks for a name (`Work` makes `claude-work` in `~/.claude-work`; an existing dir is
-adopted), then offers to link the default account's `CLAUDE.md`, `settings.json`, `skills`,
-`agents`, `commands`, `plugins` and `keybindings.json` into the new dir. Two dirs signed in as one
-login are flagged (`same as ~/.claude`). `⇧C` on a session moves it, conversation and all, to
-another account ([Sessions](sessions.md#usage-limits-and-a-second-account)).
+**Add account** asks for an email and opens the sign-in for it; an empty answer leaves the email to the
+browser. orion picks the id and the dir (`you@example.com` makes `claude-you-example-com` in
+`~/.claude-you-example-com`, an empty answer `claude-2`), and links the default account's `CLAUDE.md`,
+`settings.json`, `skills`, `agents`, `commands`, `plugins` and `keybindings.json` into it; delete a link
+for one of its own. A dir already there is adopted, and one still signed in as that email needs no
+sign-in. An email some account is already signed in as adds nothing and goes to that account. Close the
+sign-in before it is done and the row stays, `not signed in`: `Enter` on it has the email ready. The dir
+keeps that email in `.orion-email`.
+
+Two dirs signed in as one login are flagged (`same as ~/.claude`). `⇧C` on a session moves it,
+conversation and all, to another account ([Sessions](sessions.md#usage-limits-and-a-second-account)).
 
 ## The harness registry
 
@@ -366,7 +382,7 @@ CLI):
 | `effort_default` | the effort new sessions get (Claude `--effort`, Codex `model_reasoning_effort`, Cursor a model suffix, Grok `--effort`); `"default"` passes none |
 | `models` | the model rows its pickers offer: `[{"id": "big-1", "hint": "the big one"}]` |
 | `env` | environment variables for its CLI, exported after your login shell's profile runs; a leading `~/` is expanded, `null` clears it |
-| `browser` | a Claude account's **Open links in**: `{"app": "Chrome", "profile": "Profile 1"}`; absent is the default browser. Read by orion's window and by `orion open-link`, which each session's `BROWSER` runs |
+| `browser` | the browser a Claude account's links open in (`b` on its row): `{"app": "Chrome", "profile": "Work"}`; absent is the default browser. Read by orion's window and by `orion open-link`, which each session's `BROWSER` runs |
 
 An id no built-in or account holds adds a CLI by the name of its program: `"agy": {}` launches
 `agy` with `--model`, the first prompt as its last argument, and status from the process. A broken

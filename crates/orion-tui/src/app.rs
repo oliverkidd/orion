@@ -286,6 +286,14 @@ pub fn clamp_files_width(area: Rect, boundary_x: i32) -> Option<u16> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     Attach(SessionRef),
+    /// `b` on a CLAUDE ACCOUNTS row: open account `id`'s links in
+    /// `browser`; None is the default one.
+    SetLinkBrowser {
+        id: String,
+        browser: Option<orion_core::harness::LinkBrowser>,
+    },
+    /// The same list's last row: type account `id`'s browser instead.
+    TypeLinkBrowser(String),
     RestartAgent(AgentId),
     RenameAgent(AgentId),
     ArchiveAgent(AgentId),
@@ -632,6 +640,17 @@ impl ContextMenu {
         !self.filter_query().is_empty()
     }
 
+    /// The CLAUDE ACCOUNT whose browser this list picks (`b` on its row in
+    /// Settings), which the overlay goes back to. None on any other menu.
+    pub fn link_browser_of(&self) -> Option<&str> {
+        self.items.iter().find_map(|item| match &item.action {
+            MenuAction::SetLinkBrowser { id, .. } | MenuAction::TypeLinkBrowser(id) => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+    }
+
     /// Is this the LAUNCHER VIEW's PROJECT DROPDOWN? Its rows are
     /// OpenProject, and it gates its footer hint.
     pub fn is_project_picker(&self) -> bool {
@@ -707,19 +726,14 @@ pub enum PendingAction {
     /// `R` in the settings overlay: rewrite config.json from the defaults
     /// (every setting and every hotkey), then reopen the overlay on them.
     ResetSettings,
-    /// **Add account**, its name typed: create it, sharing the default
-    /// account's setup (`Enter`/`y`) or not (`n`). Every answer reopens
-    /// the settings overlay.
-    AddClaudeAccount(crate::claude_accounts::NewAccount),
-    /// `o` on a CLAUDE ACCOUNTS row: `claude auth logout` for account
+    /// `⌫` on the default account's row: `claude auth logout` for account
     /// `id`, in the editor modal over the settings overlay.
     SignOutClaude {
         id: String,
     },
-    /// `⌫` on an added account's row: take it out of config.json —
-    /// keeping its config dir (`Enter`/`y`), listed under SAVED ON THIS
-    /// MACHINE from then on, or moving it to the Trash (`t`). Every answer
-    /// reopens the settings overlay.
+    /// `⌫` on an added account's row: sign it out and take it out of
+    /// config.json, its config dir kept. Every answer reopens the settings
+    /// overlay.
     RemoveClaudeAccount {
         id: String,
     },
@@ -745,14 +759,13 @@ pub enum PendingAction {
 
 impl PendingAction {
     /// Whether the dialog asks about losing something — the red frame
-    /// every confirm wears but **Add account**'s question, a PULL's, and an
+    /// every confirm wears but a PULL's, and an
     /// upgrade that leaves the daemon running, which lose nothing either
     /// way.
     pub fn destructive(&self) -> bool {
         !matches!(
             self,
-            PendingAction::AddClaudeAccount(_)
-                | PendingAction::PullWorktree(_)
+            PendingAction::PullWorktree(_)
                 | PendingAction::Upgrade {
                     restarts_daemon: false
                 }
@@ -766,7 +779,6 @@ impl PendingAction {
         matches!(
             self,
             PendingAction::ResetSettings
-                | PendingAction::AddClaudeAccount(_)
                 | PendingAction::SignOutClaude { .. }
                 | PendingAction::RemoveClaudeAccount { .. }
                 | PendingAction::DeletePreset { .. }
@@ -876,14 +888,14 @@ pub enum PromptKind {
     ClaudeSignIn {
         id: String,
     },
-    /// Enter on **Add account**: the new account's name — empty for the
-    /// next `claude-N`, with no name. Enter asks whether to share the
-    /// default account's setup; Esc puts the overlay back.
+    /// Enter on **Add account**: the email to add — empty to choose it in
+    /// the browser. Enter adds the account and signs it in; Esc puts the
+    /// overlay back.
     AddClaudeAccount,
-    /// `r` on a CLAUDE ACCOUNTS row: the name account `id` goes by,
-    /// prefilled with the one it has. Enter saves it — empty takes it
-    /// away, back to `Claude (a@b.co)` — and Esc keeps it; both put the
-    /// overlay back on the row. The id and the dir never change.
+    /// `r` on a CLAUDE ACCOUNTS row: account `id`'s nickname, prefilled
+    /// with the one it has. Enter saves it — empty takes it away — and Esc
+    /// keeps it; both put the overlay back on the row. The id and the dir
+    /// never change.
     RenameClaudeAccount {
         id: String,
     },
@@ -894,10 +906,11 @@ pub enum PromptKind {
     AccountChipMark {
         id: String,
     },
-    /// Enter on an account's **Open links in** row: the browser, then a
-    /// profile after it (`Chrome Profile 1`), prefilled with the one it
-    /// has. Enter saves it — empty puts the default browser back — and Esc
-    /// keeps it; both put the overlay back on the row.
+    /// **Type a browser and profile…** in the list `b` opens on an
+    /// account's row: the browser, then a profile after it (`Chrome Work`),
+    /// prefilled with the one it has. Enter saves it — empty puts the
+    /// default browser back — and Esc keeps it; both put the overlay back
+    /// on the row.
     LinkBrowser {
         id: String,
     },

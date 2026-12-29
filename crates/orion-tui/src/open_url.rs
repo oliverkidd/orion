@@ -1,8 +1,8 @@
 //! Handing things to macOS's open(1): the one place orion runs it for a
 //! link or an app.
 //!
-//! A link opens in the browser its account's **Open links in** row picks
-//! (`harnesses.<id>.browser`): a link from a session's pane, or from a row
+//! A link opens in the browser picked on its account's row in Settings
+//! (`b`, `harnesses.<id>.browser`): a link from a session's pane, or from a row
 //! that belongs to a session, passes that session's account; every other
 //! link passes none and opens in the system's default browser. A link for
 //! one of Safari's profiles goes over AppleScript instead
@@ -12,9 +12,9 @@ use crate::safari_profile::Miss;
 use crate::view_jobs::{Answer, Jobs};
 use orion_core::harness::LinkBrowser;
 
-/// One browser **Open links in** steps through, after `default`.
+/// One browser an account's links can open in, beside the default one.
 struct Browser {
-    /// What the row shows and the config stores (`harnesses.<id>.browser.app`).
+    /// What orion calls it and the config stores (`harnesses.<id>.browser.app`).
     name: &'static str,
     /// The app `open -a` names, and its bundle in an Applications folder
     /// (`<app>.app`).
@@ -29,20 +29,13 @@ struct Browser {
 /// How a browser is asked for one of its profiles.
 #[derive(Clone, Copy)]
 enum Profile {
-    /// On its command line: the arguments, by the profile's name.
-    Args(fn(&str) -> Vec<String>),
+    /// Chromium's `--profile-directory`, by the profile's folder in the
+    /// browser's data, which is in this one of Application Support's.
+    Chromium(&'static str),
+    /// Firefox's `-P`, by the profile's name; its data is in this folder.
+    Firefox(&'static str),
     /// Over AppleScript ([`crate::safari_profile`]).
     Safari,
-}
-
-/// Chromium's profile flag, which every browser built on it takes.
-fn chromium_profile(p: &str) -> Vec<String> {
-    vec![format!("--profile-directory={p}")]
-}
-
-/// Firefox's profile flag, which Zen, built on it, takes too.
-fn firefox_profile(p: &str) -> Vec<String> {
-    vec!["-P".into(), p.into()]
 }
 
 const BROWSERS: &[Browser] = &[
@@ -55,37 +48,37 @@ const BROWSERS: &[Browser] = &[
     Browser {
         name: "Chrome",
         app: "Google Chrome",
-        profile: Some(Profile::Args(chromium_profile)),
+        profile: Some(Profile::Chromium("Google/Chrome")),
         cask: Some(("google-chrome", "https://www.google.com/chrome/")),
     },
     Browser {
         name: "Firefox",
         app: "Firefox",
-        profile: Some(Profile::Args(firefox_profile)),
+        profile: Some(Profile::Firefox("Firefox")),
         cask: Some(("firefox", "https://www.mozilla.org/firefox/")),
     },
     Browser {
         name: "Brave",
         app: "Brave Browser",
-        profile: Some(Profile::Args(chromium_profile)),
+        profile: Some(Profile::Chromium("BraveSoftware/Brave-Browser")),
         cask: Some(("brave-browser", "https://brave.com/download/")),
     },
     Browser {
         name: "Edge",
         app: "Microsoft Edge",
-        profile: Some(Profile::Args(chromium_profile)),
+        profile: Some(Profile::Chromium("Microsoft Edge")),
         cask: Some(("microsoft-edge", "https://www.microsoft.com/edge/download")),
     },
     Browser {
         name: "Vivaldi",
         app: "Vivaldi",
-        profile: Some(Profile::Args(chromium_profile)),
+        profile: Some(Profile::Chromium("Vivaldi")),
         cask: Some(("vivaldi", "https://vivaldi.com/download/")),
     },
     Browser {
         name: "Zen",
         app: "Zen",
-        profile: Some(Profile::Args(firefox_profile)),
+        profile: Some(Profile::Firefox("zen")),
         cask: Some(("zen", "https://zen-browser.app/download/")),
     },
     Browser {
@@ -102,19 +95,33 @@ const BROWSERS: &[Browser] = &[
     },
 ];
 
-/// What **Open links in** says, and stores, for the system's own browser.
+/// What the system's own browser is typed and listed as.
 pub const DEFAULT: &str = "default";
 
-/// The values **Open links in**'s ←/→ steps through: `default`, the
-/// browsers this Mac has, then the ones it doesn't — each of those a row
-/// `i` installs.
-pub fn choices() -> Vec<String> {
-    let (here, missing): (Vec<&Browser>, Vec<&Browser>) =
-        BROWSERS.iter().partition(|b| is_installed(b));
-    std::iter::once(DEFAULT)
-        .chain(here.into_iter().chain(missing).map(|b| b.name))
-        .map(String::from)
-        .collect()
+/// The browsers an account's links can be picked to open in: the ones this
+/// Mac has, each with its profiles after it once it has more than one.
+/// `safari` is Safari's, which has to be asked for them
+/// ([`crate::safari_profile::profiles`]).
+pub fn picks(safari: &[String]) -> Vec<LinkBrowser> {
+    let mut picks = Vec::new();
+    for browser in BROWSERS.iter().filter(|b| is_installed(b)) {
+        let profiles = match browser.profile {
+            Some(Profile::Chromium(data)) => crate::browser_profiles::chromium(data),
+            Some(Profile::Firefox(data)) => crate::browser_profiles::firefox(data),
+            Some(Profile::Safari) => Some(safari.to_vec()),
+            None => None,
+        };
+        let profiles = profiles.filter(|all| all.len() > 1).unwrap_or_default();
+        picks.extend(
+            std::iter::once(None)
+                .chain(profiles.into_iter().map(Some))
+                .map(|profile| LinkBrowser {
+                    app: browser.name.into(),
+                    profile,
+                }),
+        );
+    }
+    picks
 }
 
 /// Whether `browser`'s app is in an Applications folder — the system's or
@@ -135,7 +142,7 @@ fn is_installed(browser: &Browser) -> bool {
     }
 }
 
-/// Whether the browser **Open links in** stores as `name` is on this Mac:
+/// Whether the browser an account stores as `name` is on this Mac:
 /// None for a name that isn't one of orion's browsers (an app typed by
 /// name, or a CLI).
 pub fn installed(name: &str) -> Option<bool> {
@@ -160,19 +167,24 @@ fn known(app: &str) -> Option<&'static Browser> {
         .find(|b| b.name.eq_ignore_ascii_case(app) || b.app.eq_ignore_ascii_case(app))
 }
 
-/// The row's value for a stored choice: `default`, `Chrome`, or
-/// `Chrome · Profile 1` — with `· not installed` after a browser this Mac
-/// doesn't have, and `· needs Accessibility` after a Safari profile while
-/// orion may not open its window.
-pub fn label(browser: Option<&LinkBrowser>) -> String {
-    let Some(LinkBrowser { app, profile }) = browser else {
-        return DEFAULT.into();
-    };
-    let mut label = app.clone();
-    if let Some(p) = profile {
-        label.push_str(&format!(" · {p}"));
+/// A browser as a list names it: `Chrome`, `Chrome · Work`, or `default`.
+pub fn name(browser: Option<&LinkBrowser>) -> String {
+    match browser {
+        None => DEFAULT.into(),
+        Some(LinkBrowser { app, profile }) => match profile {
+            Some(p) => format!("{app} · {p}"),
+            None => app.clone(),
+        },
     }
-    if installed(app) == Some(false) {
+}
+
+/// [`name`] for a stored choice, with what stands in its way: `· not
+/// installed` after a browser this Mac doesn't have, and `· needs
+/// Accessibility` after a Safari profile while orion may not open its
+/// window.
+pub fn label(browser: Option<&LinkBrowser>) -> String {
+    let mut label = name(browser);
+    if browser.is_some_and(|b| installed(&b.app) == Some(false)) {
         label.push_str(" · not installed");
     }
     if needs_accessibility(browser) {
@@ -184,12 +196,15 @@ pub fn label(browser: Option<&LinkBrowser>) -> String {
 /// Whether links for `browser` want macOS's ACCESSIBILITY permission and
 /// orion hasn't got it: a Safari profile, whose window it may have to open.
 pub fn needs_accessibility(browser: Option<&LinkBrowser>) -> bool {
-    matches!(opening("", browser), Opening::SafariProfile { .. })
-        && !crate::accessibility::granted()
+    let safari_profile = browser.is_some_and(|b| {
+        matches!(known(&b.app), Some(b) if matches!(b.profile, Some(Profile::Safari)))
+            && b.profile.as_deref().is_some_and(|p| !p.trim().is_empty())
+    });
+    safari_profile && !crate::accessibility::granted()
 }
 
-/// What the row's prompt holds for a stored choice: the browser, then the
-/// profile after a space, as it is typed.
+/// A stored choice as it is typed: the browser, then the profile after a
+/// space.
 pub fn typed(browser: Option<&LinkBrowser>) -> String {
     match browser {
         None => String::new(),
@@ -200,7 +215,7 @@ pub fn typed(browser: Option<&LinkBrowser>) -> String {
     }
 }
 
-/// Read the row's prompt: empty or `default` is the system's browser; a
+/// Read a typed choice: empty or `default` is the system's browser; a
 /// known browser's name, or its app's (`Brave Browser`), may be followed
 /// by a profile (`Chrome Profile 1`, `firefox work`); anything else is an
 /// app's name, whole, for `open -a`.
@@ -308,7 +323,8 @@ fn in_app(app: &str, url: &str) -> Vec<String> {
 /// --args <flags> <url>` — `--args` reaches only an app being launched, so
 /// `-n` launches one, which hands the URL to the running browser under that
 /// profile — or, in Safari, a script. A profile on a browser orion can't
-/// ask for one (Opera, Arc, an app typed by name) is ignored.
+/// ask for one (Opera, Arc, an app typed by name) is ignored, as is one
+/// Chrome or its like doesn't have, which the flag would make.
 pub fn opening(url: &str, browser: Option<&LinkBrowser>) -> Opening {
     let Some(choice) = browser else {
         return Opening::Open(vec![url.into()]);
@@ -316,23 +332,29 @@ pub fn opening(url: &str, browser: Option<&LinkBrowser>) -> Opening {
     let found = known(&choice.app);
     let app = found.map_or(choice.app.as_str(), |b| b.app);
     let name = choice.profile.as_deref().map_or("", str::trim);
-    match found.and_then(|b| b.profile).filter(|_| !name.is_empty()) {
-        Some(Profile::Args(flags)) => {
-            let mut args = vec!["-na".into(), app.into(), "--args".into()];
-            args.extend(flags(name));
-            args.push(url.into());
-            Opening::Open(args)
+    let flags = match found.and_then(|b| b.profile).filter(|_| !name.is_empty()) {
+        Some(Profile::Safari) => {
+            return Opening::SafariProfile {
+                profile: name.into(),
+                url: url.into(),
+            }
         }
-        Some(Profile::Safari) => Opening::SafariProfile {
-            profile: name.into(),
-            url: url.into(),
-        },
-        None => Opening::Open(in_app(app, url)),
-    }
+        Some(Profile::Chromium(data)) => crate::browser_profiles::chromium_dir(data, name)
+            .map(|dir| vec![format!("--profile-directory={dir}")]),
+        Some(Profile::Firefox(_)) => Some(vec!["-P".into(), name.into()]),
+        None => None,
+    };
+    let Some(flags) = flags else {
+        return Opening::Open(in_app(app, url));
+    };
+    let mut args = vec!["-na".into(), app.into(), "--args".into()];
+    args.extend(flags);
+    args.push(url.into());
+    Opening::Open(args)
 }
 
-/// Open `url` in the browser account `account`'s **Open links in** picks
-/// — the default browser with no account, or none picked. The scheme
+/// Open `url` in the browser picked for account `account`'s links — the
+/// default browser with no account, or none picked. The scheme
 /// allowlist is defense in depth: the link scanner only ever produces
 /// http(s) URLs, but the text comes from untrusted PTY output.
 pub(crate) fn open_url(url: &str, account: Option<&str>) -> bool {
@@ -378,8 +400,8 @@ fn is_web(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// How `url` opens in the browser account `account`'s **Open links in**
-/// picks: [`opening`] over the config `load` reads, which it reads only for
+/// How `url` opens in the browser picked for account `account`'s links:
+/// [`opening`] over the config `load` reads, which it reads only for
 /// an account.
 fn account_opening(
     url: &str,
@@ -399,7 +421,7 @@ fn account_opening(
 /// Artifact, an OAuth sign-in. `agent` is the session it runs in (its
 /// `ORION_AGENT_ID`) and `account` finds the account that session runs
 /// on; the link then opens as a click in its pane does, in that account's
-/// **Open links in**. No session, one orion can't find, no browser
+/// browser. No session, one orion can't find, no browser
 /// picked, or a link that isn't http(s), is plain `open <url>` — what the
 /// CLI would have run itself. `open` opens it ([`Opening::run`]) and says
 /// whether it succeeded.
@@ -633,18 +655,49 @@ mod tests {
         assert_eq!(label(None), "default");
     }
 
-    /// ←/→ step the browsers this Mac has first, then the ones it doesn't,
-    /// which the row marks and `i` installs by their cask.
+    /// The pick list is this Mac's browsers, one with several profiles
+    /// followed by them; a Chrome profile picked by the name Chrome shows
+    /// opens by its folder, and one Chrome doesn't have in plain Chrome.
     #[test]
-    fn installed_browsers_come_first_and_missing_ones_say_so() {
+    fn the_picks_are_this_macs_browsers_and_their_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let places = crate::paths_util::Places::in_home(home.path());
+        crate::paths_util::with_places(places, || {
+            let names = |safari: &[&str]| -> Vec<String> {
+                let safari: Vec<String> = safari.iter().map(|p| p.to_string()).collect();
+                picks(&safari).iter().map(|b| name(Some(b))).collect()
+            };
+            assert_eq!(names(&[]), ["Safari"]);
+            assert_eq!(names(&["Home"]), ["Safari"], "one profile is no choice");
+            with_installed(&["Chrome", "Arc"], || {
+                let chrome =
+                    |profiles| crate::browser_profiles::write_chrome(home.path(), profiles);
+                chrome(&[("Default", "Home"), ("Profile 1", "Work")]);
+                assert_eq!(
+                    names(&["Home", "Work"]),
+                    [
+                        "Safari",
+                        "Safari · Home",
+                        "Safari · Work",
+                        "Chrome",
+                        "Chrome · Home",
+                        "Chrome · Work",
+                        "Arc"
+                    ]
+                );
+                let opens = |profile| opening(URL, Some(&pick("Chrome", Some(profile))));
+                assert!(matches!(opens("Work"), Opening::Open(args)
+                        if args.contains(&"--profile-directory=Profile 1".to_string())));
+                assert_eq!(opens("Gone"), Opening::Open(in_app("Google Chrome", URL)));
+            });
+        });
+    }
+
+    /// A browser this Mac doesn't have says so, and `i` installs it by its
+    /// cask.
+    #[test]
+    fn a_missing_browser_says_so() {
         with_installed(&["Firefox", "Brave"], || {
-            assert_eq!(
-                choices(),
-                [
-                    "default", "Safari", "Firefox", "Brave", "Chrome", "Edge", "Vivaldi", "Zen",
-                    "Opera", "Arc"
-                ]
-            );
             assert_eq!(label(Some(&pick("Brave", Some("Work")))), "Brave · Work");
             assert_eq!(label(Some(&pick("Safari", None))), "Safari");
             assert_eq!(label(Some(&pick("Safari", Some("Work")))), "Safari · Work");

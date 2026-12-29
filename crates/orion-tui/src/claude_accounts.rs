@@ -1,26 +1,26 @@
 //! CLAUDE ACCOUNTS in the TUI: who each one is signed in as, the names it
-//! goes by, and the verbs that change it — add one (sharing the default
-//! account's setup with it), rename it, sign it in or out, remove it —
-//! and the config dirs on this machine no account runs in any more,
-//! which can be added back or moved to the Trash.
+//! goes by, and the verbs that change it — add one by its email, sign it
+//! in, give it a nickname, remove it.
 //!
 //! An account is a registry row that runs Claude in a config dir of its
 //! own ([`HarnessDescriptor::is_claude_account`]): built-in Claude — the
 //! DEFAULT ACCOUNT — or a `claude_accounts` entry, its sessions Claude's
 //! with the account's id beside.
-//! Everywhere one is listed it goes by its name and the email Claude
-//! Code records it signed in as, `Work (a@b.co)` — `Claude (a@b.co)`
-//! while it has no name of its own ([`label`], [`name_of`]); a card, a
-//! list row, the quick prompt and a preset — short of room — say the
-//! name alone, else the email, and only on a machine with more than one
+//! It goes by the email Claude Code records it signed in as, `a@b.co`,
+//! with its nickname after it when it has one, `a@b.co (Work)`; a lone
+//! account says which program it is, `Claude (a@b.co)` ([`label`]). A
+//! card, a list row, the quick prompt and a preset — short of room — say
+//! the nickname, else the email, and only on a machine with more than one
 //! account, where `claude` would not say which ([`short_name`]). The
-//! name is the user's ([`rename`]): its `harnesses.<id>.label`, beside
-//! its model and effort. The id and the dir never change with it —
+//! nickname is the user's ([`rename`]): its `harnesses.<id>.label`, beside
+//! its model and effort. The id and the dir are made from the email it is
+//! added with ([`add`]) and never change, whoever signs in later —
 //! sessions point back at the id, and the login lives in the dir.
 //!
-//! Removing an account leaves its dir, login and all, where it was —
-//! unless the remove sends it to the Trash — and a later add whose name
-//! comes to the same id adopts it, login and all.
+//! Removing an account signs it out and leaves its dir, history and all,
+//! where it was, with the email it was signed in as noted inside
+//! ([`EMAIL_NOTE`]): adding that email again takes the dir and the id
+//! back, and the sessions on it resume.
 //!
 //! The record is `.claude.json` (`orion_core::claude_account`), and it
 //! can run to megabytes — Claude Code rewrites it as sessions run. So it
@@ -58,6 +58,11 @@ pub const SHARED_SETUP: &[&str] = &[
     "plugins",
     "keybindings.json",
 ];
+
+/// The file in an account's config dir that holds the email it was added
+/// or last removed with: what [`add`] knows the dir by when it is signed
+/// out, and what the prompt that signs it in starts with.
+const EMAIL_NOTE: &str = ".orion-email";
 
 /// How often the loop's slow beat re-reads the records unasked, to catch
 /// a `/login` typed in a session's own pane — and only while somebody is
@@ -221,7 +226,7 @@ pub fn refresh_now() -> bool {
         .collect();
     let records: Vec<Record> = accounts.iter().map(|(_, _, r)| r.clone()).collect();
     let mut changed = refresh(&records);
-    // A name the user gave wins; else the email; else the id, as ever.
+    // A nickname wins; else the email; else the id, as ever.
     let names: BTreeMap<String, String> = if accounts.len() > 1 {
         accounts
             .iter()
@@ -349,34 +354,35 @@ pub fn tilde(path: &Path) -> String {
 
 // ---- the names an account goes by ----
 
-/// What an account is called while it has no name of its own: built-in
-/// Claude's label, before the email it is signed in as.
+/// What an account is called with neither an email nor a nickname, and
+/// what a lone account's email is said to be: built-in Claude's label.
 pub const DEFAULT_NAME: &str = "Claude";
 
-/// The name `entry` goes by when the user gave it one: its `harnesses`
-/// label. None while it has none — `Claude` wherever it is listed. Read
-/// off a raw registry row ([`Config::raw_harness_registry`]), not one
+/// `entry`'s nickname, when the user gave it one: its `harnesses` label.
+/// Read off a raw registry row ([`Config::raw_harness_registry`]), not one
 /// [`label`] already named.
 pub fn name_of(entry: &HarnessDescriptor) -> Option<String> {
     let label = entry.label.trim();
     (!label.is_empty() && label != DEFAULT_NAME).then(|| label.to_string())
 }
 
-/// The name a Claude account goes by wherever it is listed: its label —
-/// its name, `Claude` when it has none of its own — with who it is
-/// signed in as, `Work (a@b.co)` or `Work (not signed in)`; the label
-/// alone until the first read lands. A name that already holds the email
-/// — typed as the label it was shown — is not given it twice.
-pub fn label(base: &str, record: &Record) -> String {
-    let base = match base.trim() {
-        "" => DEFAULT_NAME,
-        base => base,
-    };
+/// The name a Claude account goes by wherever it is listed: the email it
+/// is signed in as, with its nickname (`nickname`, its label) after it —
+/// `a@b.co (Work)` — or, for the only account there is (`lone`), before
+/// it the program it is, `Claude (a@b.co)`. Signed out it is `Work (not
+/// signed in)`, and the nickname or `Claude` alone until the first read
+/// lands. A nickname that already holds the email is not given it twice.
+pub fn label(nickname: &str, record: &Record, lone: bool) -> String {
+    let nickname = nickname.trim();
+    let named = !nickname.is_empty() && nickname != DEFAULT_NAME;
+    let base = if named { nickname } else { DEFAULT_NAME };
     match state_of(record) {
         Some(SignIn::As(email)) if base.to_lowercase().contains(&email.to_lowercase()) => {
             base.to_string()
         }
-        Some(SignIn::As(email)) => format!("{base} ({email})"),
+        Some(SignIn::As(email)) if named => format!("{email} ({base})"),
+        Some(SignIn::As(email)) if lone => format!("{base} ({email})"),
+        Some(SignIn::As(email)) => email,
         Some(SignIn::Out) => format!("{base} (not signed in)"),
         None => base.to_string(),
     }
@@ -384,8 +390,8 @@ pub fn label(base: &str, record: &Record) -> String {
 
 /// What a card, a list row, the quick prompt and a preset call a session's
 /// harness when it is a Claude account on a machine with more than one:
-/// its name when it has one, else the email it is signed in as. None
-/// everywhere else — one account, an unnamed signed-out one, any other
+/// its nickname when it has one, else the email it is signed in as. None
+/// everywhere else — one account, a signed-out one with neither, any other
 /// harness — and the caller says the harness id as it always has. Read
 /// off the last refresh, so a grid never opens the config to ask; a
 /// rename asks for one at once.
@@ -544,8 +550,7 @@ pub fn widest_mark() -> usize {
 }
 
 /// The sessions that run on extra account `id`, archived ones too: what
-/// a removal strands. Each stops resuming until the account is back, and
-/// its transcript lives in the account's dir, so a Trash would take it.
+/// a removal strands. Each stops resuming until the account is back.
 pub fn sessions_on<'a>(agents: &'a [orion_core::Agent], id: &str) -> Vec<&'a orion_core::Agent> {
     agents
         .iter()
@@ -579,7 +584,7 @@ pub fn stranded_note(names: &[String], how: &str, same: Option<&str>) -> String 
         |label| format!("{label} — the same login"),
     );
     format!(
-        "{count} on it — {} — and stop resuming once it goes.\n{how} moves each to {to} first.",
+        "{count} on it — {} — and can't go on without it.\n{how} moves each to {to} first.",
         and_list(&listed)
     )
 }
@@ -857,9 +862,44 @@ pub fn sign_in(app: &mut App, id: &str, email: Option<&str>) -> bool {
     account(id).is_some_and(|entry| run(app, login_command(&entry, email)))
 }
 
-/// Sign account `id` out: `claude auth logout` in the modal.
+/// Sign account `id` out: `claude auth logout` in the modal. The default
+/// account's way out, as it can't be removed.
 pub fn sign_out(app: &mut App, id: &str) -> bool {
     account(id).is_some_and(|entry| run(app, logout_command(&entry)))
+}
+
+/// Sign a removed account out behind the screen (`command`,
+/// [`Removed::sign_out`]): it has left the list, so only a logout that
+/// failed is worth a word, in the footer. Under test the command is
+/// recorded, as [`run`]'s is.
+pub fn sign_out_removed(app: &App, command: AuthCommand) {
+    #[cfg(test)]
+    {
+        let _ = app;
+        RAN.with(|ran| ran.borrow_mut().push(command));
+    }
+    #[cfg(not(test))]
+    if let Some(jobs) = &app.view_jobs {
+        jobs.run_detached(move || {
+            let ran = std::process::Command::new(&command.program)
+                .args(&command.args)
+                .envs(command.env)
+                .current_dir(&command.cwd)
+                .stdin(std::process::Stdio::null())
+                .output();
+            // Not its output: it can quote the login.
+            let why = match ran {
+                Ok(out) if out.status.success() => return None,
+                Ok(out) => out.status.to_string(),
+                Err(err) => err.to_string(),
+            };
+            tracing::warn!(%why, "claude auth logout failed for a removed account");
+            Some(crate::view_jobs::Answer::Flash(format!(
+                "the account is removed, but its login stays on this Mac: `claude auth logout` \
+                 failed ({why})"
+            )))
+        });
+    }
 }
 
 /// The registry row of Claude account `id`, named as it is listed.
@@ -870,78 +910,96 @@ fn account(id: &str) -> Option<HarnessDescriptor> {
         .find(|entry| entry.id == id && entry.is_claude_account())
 }
 
-/// The [`SHARED_SETUP`] entries the default account has to share — what
-/// an add asks about, and none means there is nothing to ask.
-pub fn shareable(cfg: &Config) -> Vec<&'static str> {
-    let Some(from) = default_dir(cfg) else {
-        return Vec::new();
-    };
-    SHARED_SETUP
-        .iter()
-        .copied()
-        .filter(|name| std::fs::symlink_metadata(from.join(name)).is_ok())
-        .collect()
-}
-
 // ---- adding and removing ----
 
 /// A new account, before anything is created: its id, its config dir as
-/// the entry stores it, that dir resolved, and the name it goes by —
-/// empty for none.
+/// the entry stores it, and that dir resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewAccount {
-    pub id: String,
-    pub config_dir: String,
-    pub dir: PathBuf,
-    pub name: String,
+struct NewAccount {
+    id: String,
+    config_dir: String,
+    dir: PathBuf,
 }
 
-/// The account a short name makes: `Work` → `claude-work` in
-/// `~/.claude-work`, going by `Work` as typed (a dir already there is
-/// adopted, its login and all — the add says so); nothing typed → the
-/// first `claude-2`, `claude-3`, … whose id is free and whose dir is not
-/// there yet, with no name. `Err` says why the name can't be used.
-pub fn plan_new(cfg: &Config, name: &str) -> Result<NewAccount, String> {
+/// Where a new account for `email` goes. The dir a removed account left
+/// for that email ([`EMAIL_NOTE`]) comes back under its old id, for its
+/// sessions; else `a@b.co` makes `claude-a-b-co` in `~/.claude-a-b-co` —
+/// adopting a dir already there — with a number after it when that id is
+/// another account's or the dir holds somebody else's login. No email is
+/// the first `claude-2`, `claude-3`, … free of both.
+fn plan_new(cfg: &Config, email: &str) -> Result<NewAccount, String> {
     let Some(home) = Places::of_this_machine().home else {
         return Err("no home directory to put a new account in".into());
     };
-    let taken = |id: &str| id_taken(cfg, id);
     let make = |id: String| {
         let dir = home.join(format!(".{id}"));
         NewAccount {
             config_dir: stored_dir(&home, &dir),
             id,
             dir,
-            name: name.trim().to_string(),
         }
     };
-    let slug = slug(name);
+    let free = |new: &NewAccount| !id_taken(cfg, &new.id) && !dir_in_use(cfg, &new.dir);
+    let slug = slug(email);
     if slug.is_empty() {
-        if !name.trim().is_empty() {
-            return Err("name it with letters or digits".into());
-        }
-        let free = (2..)
-            .map(|n| format!("claude-{n}"))
-            .find(|id| !taken(id) && !home.join(format!(".{id}")).exists())
-            .expect("an unbounded range always finds a free name");
-        return Ok(make(free));
+        return Ok((2..)
+            .map(|n| make(format!("claude-{n}")))
+            .find(|new| free(new) && !new.dir.exists())
+            .expect("an unbounded range always finds a free id"));
     }
-    let id = match slug.strip_prefix("claude") {
-        Some("") => return Err("`claude` is the default account — name the new one".into()),
-        Some(rest) if rest.starts_with('-') => slug.clone(),
-        _ => format!("claude-{slug}"),
-    };
-    let all = cfg.raw_harness_registry();
-    if cfg.harnesses.contains_key(&id) && !all.iter().any(|e| e.id == id && e.is_claude_account()) {
-        return Err(format!(
-            "config.json's harnesses already defines `{id}` — pick another name, or replace \
-             that entry with a claude_accounts one (docs/configuration.md)"
-        ));
+    if let Some(left) = left_by(&home, email).map(make).filter(free) {
+        return Ok(left);
     }
-    if taken(&id) {
-        return Err(format!("`{id}` is already a harness — pick another name"));
+    let base = format!("claude-{slug}");
+    Ok(std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .map(make)
+        .find(|new| {
+            free(new) && login_in(&new.dir).is_none_or(|who| who.eq_ignore_ascii_case(email))
+        })
+        .expect("an unbounded range always finds a free id"))
+}
+
+/// The id of the removed account whose dir in `home` is noted as
+/// `email`'s, by the dir's name.
+fn left_by(home: &Path, email: &str) -> Option<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.strip_prefix('.')?.to_string();
+            let made = id.starts_with("claude-") && id == slug(&id);
+            (made && noted_email(&entry.path())?.eq_ignore_ascii_case(email)).then_some(id)
+        })
+        .collect();
+    ids.sort();
+    ids.into_iter().next()
+}
+
+/// The email noted in an account's `dir` ([`EMAIL_NOTE`]).
+fn noted_email(dir: &Path) -> Option<String> {
+    let email = std::fs::read_to_string(dir.join(EMAIL_NOTE)).ok()?;
+    let email = email.trim();
+    (!email.is_empty()).then(|| email.to_string())
+}
+
+/// Note `email` in an account's `dir`. One that can't be written costs only
+/// what it is for, so it is logged and no more.
+fn note_email(dir: &Path, email: &str) {
+    if let Err(err) = std::fs::write(dir.join(EMAIL_NOTE), format!("{email}\n")) {
+        tracing::warn!(%err, "couldn't note the account's email");
     }
-    Ok(make(id))
+}
+
+/// Who `dir` is signed in as, read there and then: an add asks it of a dir
+/// no account runs in, which no refresh covers.
+fn login_in(dir: &Path) -> Option<String> {
+    let record = Record::of(Some(dir))?;
+    refresh(std::slice::from_ref(&record));
+    match state_of(&record)? {
+        SignIn::As(email) => Some(email),
+        SignIn::Out => None,
+    }
 }
 
 /// Whether `id` is spoken for: a registry row, a `claude_accounts` entry
@@ -998,29 +1056,98 @@ fn slug(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// Create `new`'s config dir (kept as it is when it is already there),
-/// share the default account's setup into it when `share`, and add it to
-/// config.json under its name, offered from now on. The answer is the
-/// line the footer shows — which says so when the dir was already on
-/// this machine, and who its login is, since that login came with it.
-pub fn add(new: &NewAccount, share: bool) -> Result<String, String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let mut cfg = Config::load();
-    if cfg.claude_accounts.iter().any(|a| a.id.trim() == new.id) {
-        return Err(format!("`{}` is already an account", new.id));
+/// What **Add account** came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    /// The account to land on: the new one, or the one that was there.
+    pub id: String,
+    /// The line the screen it was added from shows.
+    pub note: String,
+    /// Whether it is still to be signed in.
+    pub sign_in: bool,
+}
+
+/// **Add account**, `email` typed: an account for it, on, sharing the
+/// default account's setup, its id and dir orion's to pick
+/// ([`plan_new`]). Nothing typed leaves the email to the browser. An email
+/// an account is already signed in as, or was added with and never signed
+/// in, adds nothing: the answer is that account, switched on.
+pub fn add(email: &str) -> Result<Added, String> {
+    let email = email.trim();
+    if !email.is_empty() && !is_email(email) {
+        return Err(format!(
+            "`{email}` is no email: type the one you sign in to Claude with, or nothing to \
+             choose in the browser"
+        ));
     }
+    let mut cfg = Config::load();
+    if let Some((id, signed_in)) = account_for(&cfg, email) {
+        if !cfg.effective_harness_by_id(&id).enabled {
+            cfg.cycle_agent_row(&id, crate::config::HarnessField::Enabled, 0);
+            cfg.save().map_err(couldnt_save)?;
+        }
+        let state = if signed_in { "signed in" } else { "added" };
+        return Ok(Added {
+            id,
+            note: format!("{email} is already {state}: it is this account"),
+            sign_in: !signed_in,
+        });
+    }
+    let new = plan_new(&cfg, email)?;
+    create(cfg, &new, email)
+}
+
+/// The account `email` already has, and whether it is signed in: one
+/// signed in as it, else a signed-out one it was added for.
+fn account_for(cfg: &Config, email: &str) -> Option<(String, bool)> {
+    if email.is_empty() {
+        return None;
+    }
+    let accounts: Vec<HarnessDescriptor> = cfg
+        .raw_harness_registry()
+        .into_iter()
+        .filter(HarnessDescriptor::is_claude_account)
+        .collect();
+    let is = |have: Option<String>| have.is_some_and(|e| e.eq_ignore_ascii_case(email));
+    if let Some(entry) = accounts.iter().find(|entry| is(email_of(entry))) {
+        return Some((entry.id.clone(), true));
+    }
+    let id = format!("claude-{}", slug(email));
+    accounts
+        .iter()
+        .find(|entry| {
+            email_of(entry).is_none()
+                && (entry.id == id || is(dir_of(entry).and_then(|dir| noted_email(&dir))))
+        })
+        .map(|entry| (entry.id.clone(), false))
+}
+
+/// Whether `text` could be an email: something each side of one `@`, and
+/// no spaces.
+fn is_email(text: &str) -> bool {
+    !text.contains(char::is_whitespace)
+        && text
+            .split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+}
+
+/// Make `new`'s config dir (kept as it is when it is already there), share
+/// the default account's setup into it, and add it to config.json.
+fn create(mut cfg: Config, new: &NewAccount, email: &str) -> Result<Added, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let shown = tilde(&new.dir);
     let existed = new.dir.is_dir();
     // Its login lives here (the credentials, on Linux): the user's alone.
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&new.dir)
-        .map_err(|e| format!("couldn't create {}: {e}", tilde(&new.dir)))?;
+        .map_err(|e| format!("couldn't create {shown}: {e}"))?;
     let from = default_dir(&cfg).filter(|from| from != &new.dir);
-    let shared = match (&from, share) {
-        (Some(from), true) => share_setup(from, &new.dir)
-            .map_err(|e| format!("couldn't link the setup into {}: {e}", tilde(&new.dir)))?,
-        _ => Vec::new(),
+    let shared = match &from {
+        Some(from) => share_setup(from, &new.dir)
+            .map_err(|e| format!("couldn't link the setup into {shown}: {e}"))?,
+        None => Vec::new(),
     };
     cfg.claude_accounts.push(ClaudeAccount {
         id: new.id.clone(),
@@ -1028,36 +1155,59 @@ pub fn add(new: &NewAccount, share: bool) -> Result<String, String> {
         name: String::new(),
         enabled: true,
     });
-    set_name(&mut cfg, &new.id, &new.name);
-    cfg.save()
-        .map_err(|e| format!("couldn't save settings: {e}"))?;
-    let shown = match new.name.trim() {
-        "" => new.id.clone(),
-        name => format!("{name} ({})", new.id),
-    };
-    let mut note = format!("added {shown} in {}", tilde(&new.dir));
+    cfg.save().map_err(couldnt_save)?;
+    if !email.is_empty() {
+        note_email(&new.dir, email);
+    }
+    let signed_in = existed && login_in(&new.dir).is_some();
+    let who = if email.is_empty() { &new.id } else { email };
+    let mut note = format!("added {who} in {shown}");
+    if existed {
+        note.push_str(", which was already on this machine");
+        note.push_str(if signed_in {
+            ", signed in"
+        } else {
+            ", its history with it"
+        });
+    }
     if let (Some(from), false) = (&from, shared.is_empty()) {
         note.push_str(&format!(
-            ", sharing {} from {}",
-            shared.join(", "),
+            "; it shares {} with {}",
+            and_list(
+                &shared
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>()
+            ),
             tilde(from)
         ));
     }
-    // The last read of the dir, from when an account ran in it, says who
-    // it is; never a read here.
-    let login = Record::of(Some(&new.dir)).and_then(|record| state_of(&record));
-    note.push_str(&match (existed, login) {
-        (true, Some(SignIn::As(email))) => format!(
-            " — it was already on this machine, signed in as {email}: Enter on it to sign in \
-             as someone else"
-        ),
-        (true, _) => " — it was already on this machine, its login and history with it".into(),
-        (false, _) => " — Enter on it to sign it in".into(),
-    });
-    Ok(note)
+    Ok(Added {
+        id: new.id.clone(),
+        note,
+        sign_in: !signed_in,
+    })
 }
 
-/// What account `id`'s name prompt starts with: the name it goes by now
+fn couldnt_save(err: std::io::Error) -> String {
+    format!("couldn't save settings: {err}")
+}
+
+/// What the prompt that signs account `id` in starts with: the email it
+/// was added for while nobody is signed in, so a sign-in that was closed
+/// is one Enter away. Empty on one that is signed in, where the prompt is
+/// for somebody else.
+pub fn email_to_sign_in(cfg: &Config, id: &str) -> String {
+    let entry = cfg.effective_harness_by_id(id);
+    match email_of(&entry) {
+        Some(_) => String::new(),
+        None => dir_of(&entry)
+            .and_then(|dir| noted_email(&dir))
+            .unwrap_or_default(),
+    }
+}
+
+/// What account `id`'s nickname prompt starts with: the one it has
 /// ([`name_of`]), empty while it has none.
 pub fn current_name(cfg: &Config, id: &str) -> String {
     cfg.raw_harness_registry()
@@ -1067,29 +1217,27 @@ pub fn current_name(cfg: &Config, id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Give account `id` the name `name` — empty takes its name away, back to
-/// `Claude (a@b.co)`. Only the name moves: the id its sessions point back
-/// at, and the dir its login lives in, stay as they are. Every account
-/// keeps it in one place, its `harnesses.<id>.label`, beside its model and
-/// effort. The answer is the line the footer shows.
+/// Give account `id` the nickname `name` — empty takes it away, back to
+/// its email alone. Only the nickname moves: the id its sessions point
+/// back at, and the dir its login lives in, stay as they are. Every
+/// account keeps it in one place, its `harnesses.<id>.label`, beside its
+/// model and effort. The answer is the line the settings overlay shows.
 pub fn rename(id: &str, name: &str) -> Result<String, String> {
     let name = name.trim();
     let mut cfg = Config::load();
-    let is_default = AgentKind::parse(id) == Some(AgentKind::Claude);
-    if !cfg
+    let Some(entry) = cfg
         .raw_harness_registry()
-        .iter()
-        .any(|entry| entry.id == id && entry.is_claude_account())
-    {
+        .into_iter()
+        .find(|entry| entry.id == id && entry.is_claude_account())
+    else {
         return Err(format!("`{id}` is no Claude account to rename"));
-    }
+    };
     set_name(&mut cfg, id, name);
-    cfg.save()
-        .map_err(|e| format!("couldn't save settings: {e}"))?;
+    cfg.save().map_err(couldnt_save)?;
+    let who = email_of(&entry).unwrap_or_else(|| id.to_string());
     Ok(match name {
-        "" if is_default => "the default account goes by Claude again".to_string(),
-        "" => format!("{id} goes by Claude and its email again"),
-        name => format!("{id} goes by {name} now"),
+        "" => format!("{who} has no nickname now"),
+        name => format!("{who} is {name} for short now"),
     })
 }
 
@@ -1141,8 +1289,7 @@ fn edit_chip(
     if *custom == crate::config::AccountTagOverride::default() {
         cfg.account_tags.remove(id);
     }
-    cfg.save()
-        .map_err(|e| format!("couldn't save settings: {e}"))
+    cfg.save().map_err(couldnt_save)
 }
 
 /// The character account `id`'s chip was given (`g`), for its prompt.
@@ -1153,8 +1300,8 @@ pub fn chip_icon(cfg: &Config, id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Account `id`'s name as its `harnesses` label; empty takes it away, and
-/// an entry that said nothing but the name goes with it.
+/// Account `id`'s nickname as its `harnesses` label; empty takes it away, and
+/// an entry that said nothing but the nickname goes with it.
 fn set_name(cfg: &mut Config, id: &str, name: &str) {
     let name = name.trim();
     let over = cfg.harnesses.entry(id.to_string()).or_default();
@@ -1162,12 +1309,6 @@ fn set_name(cfg: &mut Config, id: &str, name: &str) {
     if *over == orion_core::harness::HarnessOverride::default() {
         cfg.harnesses.remove(id);
     }
-}
-
-/// Who `dir` is signed in as, at the last read: a dir an account ran in
-/// before, about to be adopted by an add.
-pub fn dir_state(dir: &Path) -> Option<SignIn> {
-    state_of(&Record::of(Some(dir))?)
 }
 
 /// The default account's config dir: the one built-in Claude's `env`
@@ -1198,18 +1339,28 @@ pub fn share_setup(from: &Path, to: &Path) -> std::io::Result<Vec<&'static str>>
     Ok(linked)
 }
 
+/// What [`remove`] did, and what is left to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    /// The line the settings overlay shows.
+    pub note: String,
+    /// The `claude auth logout` that signs it out
+    /// ([`sign_out_removed`]). None when nobody was signed in, or another
+    /// account runs in the same dir and so on the same login.
+    pub sign_out: Option<AuthCommand>,
+}
+
 /// Take the `claude_accounts` entry `id` out of config.json — with its
-/// `harnesses` deltas, and the ⌘N default when it named it — and, when
-/// `trash` says so, move its config dir to the Trash. A dir another
-/// account (the default one included) also runs in is never moved. The
-/// answer is the line the footer shows.
-pub fn remove(id: &str, trash: bool) -> Result<String, String> {
+/// `harnesses` deltas, and the ⌘N default when it named it. Its config dir
+/// stays, noted with its email for an add of the same one to find.
+pub fn remove(id: &str) -> Result<Removed, String> {
     let mut cfg = Config::load();
     let Some(at) = cfg.claude_accounts.iter().position(|a| a.id.trim() == id) else {
         return Err(format!(
             "`{id}` is not in claude_accounts — edit config.json to change it"
         ));
     };
+    let entry = cfg.effective_harness_by_id(id);
     let account = cfg.claude_accounts.remove(at);
     cfg.harnesses.remove(id);
     if cfg.quick_prompt_kind.trim() == id {
@@ -1218,22 +1369,23 @@ pub fn remove(id: &str, trash: bool) -> Result<String, String> {
     let dir = account.dir();
     let shown = tilde(&dir);
     let shared = dir_in_use(&cfg, &dir);
-    cfg.save()
-        .map_err(|e| format!("couldn't save settings: {e}"))?;
-    if !trash || !dir.exists() {
-        return Ok(format!("removed {id} — {shown} stays on disk"));
-    }
+    cfg.save().map_err(couldnt_save)?;
+    let email = email_of(&entry);
+    let who = email.as_deref().unwrap_or(id);
     if shared {
-        return Ok(format!(
-            "removed {id} — {shown} stays: another account runs in it"
-        ));
+        return Ok(Removed {
+            note: format!("removed {who}; another account runs in {shown}, so its login stays"),
+            sign_out: None,
+        });
     }
-    Ok(match Places::of_this_machine().trash {
-        Some(bin) => match crate::paths_util::move_to_trash(&dir, &bin) {
-            Ok(_) => format!("removed {id} and moved {shown} to the Trash"),
-            Err(e) => format!("removed {id}, but couldn't move {shown} to the Trash: {e}"),
-        },
-        None => format!("removed {id} — no Trash here, so {shown} stays on disk"),
+    if let Some(email) = &email {
+        note_email(&dir, email);
+    }
+    let out = record_of(&entry).and_then(|record| state_of(&record)) == Some(SignIn::Out);
+    Ok(Removed {
+        note: format!("removed {who}; {shown} keeps its settings and history"),
+        sign_out: (entry.is_claude_account() && !out && dir.is_dir())
+            .then(|| logout_command(&entry)),
     })
 }
 
@@ -1392,8 +1544,8 @@ mod tests {
         m.run(|| {
             refresh_now();
             let cfg = Config::load();
-            assert_eq!(label_of(&cfg, "claude"), "Claude (a@b.co)");
-            assert_eq!(label_of(&cfg, "claude-2"), "Claude (c@d.co)");
+            assert_eq!(label_of(&cfg, "claude"), "a@b.co");
+            assert_eq!(label_of(&cfg, "claude-2"), "c@d.co");
             assert!(same_account_groups(&cfg.harness_registry()).is_empty());
         });
         m.sign(".claude.json", None);
@@ -1403,7 +1555,7 @@ mod tests {
             assert_eq!(label_of(&cfg, "claude"), "Claude (not signed in)");
             assert_eq!(
                 label_of(&cfg, "claude-2"),
-                "Claude (c@d.co)",
+                "c@d.co",
                 "the other stays signed in"
             );
         });
@@ -1434,7 +1586,7 @@ mod tests {
             std::fs::create_dir_all(&two).unwrap();
             assert!(refresh_now());
             let cfg = Config::load();
-            assert_eq!(label_of(&cfg, "claude"), "Claude (a@b.co)");
+            assert_eq!(label_of(&cfg, "claude"), "a@b.co");
             assert_eq!(label_of(&cfg, "claude-2"), "Claude (not signed in)");
             assert_eq!(
                 short_name(AgentKind::Claude, None).as_deref(),
@@ -1445,7 +1597,7 @@ mod tests {
             assert!(refresh_now());
             assert!(!refresh_now(), "nothing moved since");
             let cfg = Config::load();
-            assert_eq!(label_of(&cfg, "claude-2"), "Claude (c@d.co)");
+            assert_eq!(label_of(&cfg, "claude-2"), "c@d.co");
             assert_eq!(
                 short_name(AgentKind::Claude, Some("claude-2")).as_deref(),
                 Some("c@d.co")
@@ -1476,8 +1628,13 @@ mod tests {
         m.run(|| {
             refresh_now();
             let record = record_of(&Config::load().raw_harness_registry()[0]).unwrap();
-            assert_eq!(label("Claude (A@b.co)", &record), "Claude (A@b.co)");
-            assert_eq!(label("Personal", &record), "Personal (a@b.co)");
+            for lone in [true, false] {
+                let of = |name| label(name, &record, lone);
+                assert_eq!(of("Claude (A@b.co)"), "Claude (A@b.co)");
+                assert_eq!(of("Personal"), "a@b.co (Personal)");
+            }
+            assert_eq!(label("Claude", &record, true), "Claude (a@b.co)");
+            assert_eq!(label("Claude", &record, false), "a@b.co");
         });
     }
 
@@ -1650,50 +1807,29 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         assert_eq!(calls.last().unwrap(), url, "none: the page as before");
     }
 
+    /// With no email an account takes the first number free, past any dir
+    /// already there; with one, its id is the email's, past a harness of
+    /// the user's own by that id.
     #[test]
-    fn a_new_account_is_numbered_or_named() {
-        let m = Machine::new("{}");
+    fn a_new_account_is_numbered_or_goes_by_its_email() {
+        let m = Machine::new(r#"{"harnesses": {"claude-b-c-co": {"program": "/bin/b"}}}"#);
+        let dir = |id: &str| m.home.path().join(format!(".{id}"));
         m.run(|| {
-            let cfg = Config::load();
-            let auto = plan_new(&cfg, "").unwrap();
-            assert_eq!(auto.id, "claude-2");
-            assert_eq!(auto.dir, m.home.path().join(".claude-2"));
-            std::fs::create_dir_all(m.home.path().join(".claude-2")).unwrap();
-            assert_eq!(
-                plan_new(&cfg, "  ").unwrap().id,
-                "claude-3",
-                "a dir there is skipped"
-            );
-            let work = plan_new(&cfg, "Work Laptop!").unwrap();
-            assert_eq!(work.id, "claude-work-laptop");
-            assert_eq!(plan_new(&cfg, "claude-b").unwrap().id, "claude-b");
-            assert_eq!(
-                plan_new(&cfg, "2").unwrap().dir,
-                m.home.path().join(".claude-2"),
-                "a named dir already there is adopted"
-            );
-            assert!(plan_new(&cfg, "claude").is_err());
-            assert!(plan_new(&cfg, "codex").is_ok(), "`claude-codex`, not Codex");
-            assert!(plan_new(&cfg, "!!").is_err());
-        });
-        // A hand-written harness by that id is the user's to replace.
-        std::fs::write(
-            &m.config,
-            r#"{"harnesses": {"claude-b": {"program": "/bin/claude-b", "hooks": "claude"}}}"#,
-        )
-        .unwrap();
-        m.run(|| {
-            let err = plan_new(&Config::load(), "b").unwrap_err();
-            assert!(
-                err.contains("harnesses already defines `claude-b`"),
-                "{err}"
-            );
+            let id = |email| plan_new(&Config::load(), email).unwrap().id;
+            assert_eq!(id(""), "claude-2");
+            std::fs::create_dir_all(dir("claude-2")).unwrap();
+            assert_eq!(id(""), "claude-3", "a dir there is somebody's");
+            assert_eq!(id("A.B@c.co"), "claude-a-b-c-co");
+            std::fs::create_dir_all(dir("claude-a-b-c-co")).unwrap();
+            assert_eq!(id("A.B@c.co"), "claude-a-b-c-co", "its own dir, adopted");
+            assert_eq!(id("b@c.co"), "claude-b-c-co-2");
+            assert_eq!(id("é@é"), "claude-3", "nothing in it to name a dir by");
         });
     }
 
-    /// Adding makes the dir, links what the default account has of the
-    /// shared setup — never its login, transcripts or anything already in
-    /// the new dir — and writes the two-key entry.
+    /// Adding links what the default account has of the shared setup —
+    /// never its login, its transcripts or over anything already in the
+    /// new dir — and writes the two-key entry.
     #[test]
     fn adding_an_account_shares_the_setup_and_nothing_else() {
         let m = Machine::new("{}");
@@ -1704,12 +1840,12 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         std::fs::create_dir_all(main.join("projects/-x")).unwrap();
         std::fs::write(main.join(".credentials.json"), "secret").unwrap();
         m.run(|| {
-            let new = plan_new(&Config::load(), "").unwrap();
+            let new = plan_new(&Config::load(), "c@d.co").unwrap();
             std::fs::create_dir_all(&new.dir).unwrap();
             std::fs::write(new.dir.join("settings.json"), r#"{"own": true}"#).unwrap();
-            let note = add(&new, true).unwrap();
+            let note = add("c@d.co").unwrap().note;
             assert!(
-                note.contains("sharing CLAUDE.md, skills from ~/.claude"),
+                note.ends_with("; it shares CLAUDE.md and skills with ~/.claude"),
                 "{note}"
             );
             assert_eq!(
@@ -1728,21 +1864,17 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 serde_json::from_str(&std::fs::read_to_string(&m.config).unwrap()).unwrap();
             assert_eq!(
                 saved["claude_accounts"],
-                serde_json::json!([{"id": "claude-2", "config_dir": new.dir.display().to_string()}])
+                serde_json::json!([
+                    {"id": "claude-c-d-co", "config_dir": new.dir.display().to_string()}
+                ])
             );
-            assert!(add(&new, true).is_err(), "once is enough");
-            // Without sharing, the dir starts empty.
-            let bare = plan_new(&Config::load(), "bare").unwrap();
-            let note = add(&bare, false).unwrap();
-            assert!(!note.contains("sharing"), "{note}");
-            assert_eq!(std::fs::read_dir(&bare.dir).unwrap().count(), 0);
         });
     }
 
     /// Removing takes the entry, its deltas and the ⌘N default with it,
-    /// and leaves the dir where it is unless asked.
+    /// signs it out, and leaves the dir where it is.
     #[test]
-    fn removing_an_account_keeps_its_dir_by_default() {
+    fn removing_an_account_signs_it_out_and_keeps_its_dir() {
         let m = Machine::new("{}");
         let two = m.home.path().join(".claude-2");
         std::fs::create_dir_all(&two).unwrap();
@@ -1757,14 +1889,24 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         )
         .unwrap();
         m.run(|| {
-            let note = remove("claude-2", false).unwrap();
-            assert!(note.contains("~/.claude-2 stays on disk"), "{note}");
+            let removed = remove("claude-2").unwrap();
+            assert_eq!(
+                removed.note,
+                "removed claude-2; ~/.claude-2 keeps its settings and history"
+            );
+            let logout = removed.sign_out.expect("nobody has read that it is out");
+            assert_eq!(logout.args, ["auth", "logout"]);
+            assert_eq!(
+                logout.env,
+                [("CLAUDE_CONFIG_DIR".to_string(), two.display().to_string())],
+                "its own login, never the default account's"
+            );
             let cfg = Config::load();
             assert!(cfg.claude_accounts.is_empty());
             assert!(!cfg.harnesses.contains_key("claude-2"));
             assert_eq!(cfg.quick_prompt_kind, "claude");
             assert!(two.is_dir());
-            assert!(remove("claude-2", false).is_err(), "gone already");
+            assert!(remove("claude-2").is_err(), "gone already");
         });
     }
 
@@ -1833,12 +1975,12 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
 
         assert_eq!(stranded_note(&[], "Continue on (⇧C)", None), "");
         let names: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
-        let note = stranded_note(&names, "Continue on (⇧C)", Some("Personal (a@b.co)"));
+        let note = stranded_note(&names, "Continue on (⇧C)", Some("a@b.co (Personal)"));
         assert!(
             note.starts_with("5 sessions run on it — a, b, c and 2 more"),
             "{note}"
         );
-        assert!(note.contains("Continue on (⇧C) moves each to Personal (a@b.co) — the same login"));
+        assert!(note.contains("Continue on (⇧C) moves each to a@b.co (Personal) — the same login"));
         let one = stranded_note(&names[..1], "Continue on (⇧C)", None);
         assert!(one.starts_with("1 session runs on it — a —"), "{one}");
         assert!(one.contains("to another account first"), "{one}");
@@ -1854,7 +1996,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             refresh_now();
             assert_eq!(
                 Config::load().continue_targets(&agent(AgentKind::Claude, None)),
-                [("claude-2".to_string(), "Claude (other@d.co)".to_string())]
+                [("claude-2".to_string(), "other@d.co".to_string())]
             );
         });
         m.sign(".claude-2/.claude.json", Some("a@b.co"));
@@ -1863,17 +2005,11 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             let cfg = Config::load();
             assert_eq!(
                 cfg.continue_targets(&agent(AgentKind::Claude, None)),
-                [(
-                    "claude-2".to_string(),
-                    "Claude (a@b.co) · same account".to_string()
-                )]
+                [("claude-2".to_string(), "a@b.co · same account".to_string())]
             );
             assert_eq!(
                 cfg.continue_targets(&agent(AgentKind::Claude, Some("claude-2"))),
-                [(
-                    "claude".to_string(),
-                    "Claude (a@b.co) · same account".to_string()
-                )]
+                [("claude".to_string(), "a@b.co · same account".to_string())]
             );
         });
     }
@@ -1943,16 +2079,16 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 cfg.quick_prompt_choices()[..3],
                 ["claude", "claude-2", "codex"]
             );
-            // The default account reads as its name and email too, not
+            // The default account reads as its email too, not
             // the bare `claude` it is stored as.
             assert_eq!(
                 cfg.value_label(crate::config::SettingKind::QuickPromptKind),
-                "Claude (a@b.co)"
+                "a@b.co"
             );
             assert!(rename("claude", "Personal").is_ok());
             assert_eq!(
                 Config::load().value_label(crate::config::SettingKind::QuickPromptKind),
-                "Personal (a@b.co)"
+                "a@b.co (Personal)"
             );
             let (tab, row) =
                 crate::config::locate(crate::config::SettingKind::QuickPromptKind).unwrap();
@@ -1964,7 +2100,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             );
             assert_eq!(
                 cfg.value_label(crate::config::SettingKind::QuickPromptKind),
-                "Claude (c@d.co)"
+                "c@d.co"
             );
             let launch = crate::quick_prompt::QuickLaunch::from_config(
                 crate::quick_prompt::QuickTarget::Worktree(orion_core::WorktreeId("w".into())),
@@ -2050,13 +2186,13 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                     AccountRow::Add
                 ]
             );
-            assert_eq!(cfg.section_title("claude"), "Claude (a@b.co)");
-            assert_eq!(cfg.section_title("claude-2"), "Claude (a@b.co) · ~/.claude-2");
+            assert_eq!(cfg.section_title("claude"), "a@b.co");
+            assert_eq!(cfg.section_title("claude-2"), "a@b.co · ~/.claude-2");
             assert_eq!(
                 cfg.account_value(&AccountRow::Account("claude-2".into())),
                 "on · ~/.claude-2 · same as ~/.claude"
             );
-            assert_eq!(cfg.account_value(&AccountRow::Add), "~/.claude-3");
+            assert_eq!(cfg.account_value(&AccountRow::Add), "by its email");
             let rows = crate::config::settings_rows(crate::config::accounts_tab(), 0);
             let add = crate::config::ACCOUNTS_HEAD.len() + 2;
             let at = rows
@@ -2103,11 +2239,11 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         std::fs::write(&m.config, value.to_string()).unwrap();
     }
 
-    /// A name goes before the email wherever the account is listed, and
-    /// is what a card says short of room — signed in or not, since a name
-    /// says which account better than an id does.
+    /// A nickname goes after the email wherever the account is listed, and
+    /// is what a card says short of room — signed in or not, since a
+    /// nickname says which account better than an id does.
     #[test]
-    fn a_name_goes_before_the_email() {
+    fn a_nickname_goes_after_the_email() {
         let m = Machine::new("{}");
         let work = m.home.path().join(".claude-work");
         config(
@@ -2122,7 +2258,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             refresh_now();
             let cfg = Config::load();
             assert_eq!(label_of(&cfg, "claude-work"), "Work (not signed in)");
-            assert_eq!(label_of(&cfg, "claude"), "Claude (a@b.co)");
+            assert_eq!(label_of(&cfg, "claude"), "a@b.co");
             assert_eq!(
                 short_name(AgentKind::Claude, Some("claude-work")).as_deref(),
                 Some("Work"),
@@ -2141,7 +2277,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         m.sign(".claude-work/.claude.json", Some("w@corp.co"));
         m.run(|| {
             refresh_now();
-            assert_eq!(label_of(&Config::load(), "claude-work"), "Work (w@corp.co)");
+            assert_eq!(label_of(&Config::load(), "claude-work"), "w@corp.co (Work)");
             assert_eq!(
                 short_name(AgentKind::Claude, Some("claude-work")).as_deref(),
                 Some("Work")
@@ -2149,38 +2285,125 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
         });
     }
 
-    /// What the name prompt types stays as typed — trimmed — and goes
-    /// into the account's `harnesses` entry; nothing typed is no name at
-    /// all, and no entry.
+    /// Signing in as someone else is all it takes to change an account's
+    /// email: every name follows, and the id, the dir and the nickname
+    /// stay.
     #[test]
-    fn an_added_account_keeps_the_name_as_typed() {
+    fn signing_in_as_someone_else_moves_only_the_email() {
         let m = Machine::new("{}");
+        two_accounts(&m, "a@b.co", "c@d.co");
         m.run(|| {
-            let new = plan_new(&Config::load(), "  Work Laptop ").unwrap();
-            assert_eq!(
-                (new.id.as_str(), new.name.as_str()),
-                ("claude-work-laptop", "Work Laptop")
-            );
-            let note = add(&new, false).unwrap();
-            assert!(
-                note.starts_with("added Work Laptop (claude-work-laptop) in"),
-                "{note}"
-            );
-            let unnamed = plan_new(&Config::load(), "").unwrap();
-            assert_eq!(unnamed.name, "");
-            add(&unnamed, false).unwrap();
-            let saved: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&m.config).unwrap()).unwrap();
-            assert_eq!(
-                saved["harnesses"]["claude-work-laptop"]["label"],
-                "Work Laptop"
-            );
-            assert!(saved["claude_accounts"][0].get("name").is_none(), "{saved}");
-            assert!(saved["harnesses"].get(&unnamed.id).is_none(), "{saved}");
+            refresh_now();
+            rename("claude-2", "Work").unwrap();
+            let before = Config::load().claude_accounts;
+            m.sign(".claude-2/.claude.json", Some("someone-else@d.co"));
+            assert!(refresh_now());
+            let cfg = Config::load();
+            assert_eq!(label_of(&cfg, "claude-2"), "someone-else@d.co (Work)");
+            assert_eq!(cfg.claude_accounts, before);
         });
     }
 
-    /// A rename moves the name and nothing else: the id sessions point
+    /// An email makes the account: its id and dir come from it, it shares
+    /// the default account's setup, and it is still to be signed in. What
+    /// was typed is kept in the dir, for the next try.
+    #[test]
+    fn an_account_is_added_by_its_email() {
+        let m = Machine::new("{}");
+        let home = m.home.path();
+        std::fs::write(home.join(".claude/CLAUDE.md"), "be terse").unwrap();
+        m.sign(".claude.json", Some("a@b.co"));
+        m.run(|| {
+            refresh_now();
+            let added = add(" Me.Too@corp.co ").unwrap();
+            assert_eq!(
+                (added.id.as_str(), added.sign_in),
+                ("claude-me-too-corp-co", true)
+            );
+            assert_eq!(
+                added.note,
+                "added Me.Too@corp.co in ~/.claude-me-too-corp-co; it shares CLAUDE.md with \
+                 ~/.claude"
+            );
+            let dir = home.join(".claude-me-too-corp-co");
+            assert_eq!(
+                std::fs::read_link(dir.join("CLAUDE.md")).unwrap(),
+                home.join(".claude/CLAUDE.md")
+            );
+            let cfg = Config::load();
+            assert_eq!(cfg.claude_accounts[0].dir(), dir);
+            assert!(cfg.harnesses.is_empty(), "no nickname, no entry");
+
+            // The sign-in was closed: the row is there, and asking again,
+            // there or by Add, comes back to it.
+            refresh_now();
+            let cfg = Config::load();
+            assert_eq!(label_of(&cfg, &added.id), "Claude (not signed in)");
+            assert_eq!(email_to_sign_in(&cfg, &added.id), "Me.Too@corp.co");
+            let again = add("me.too@corp.co").unwrap();
+            assert_eq!((&again.id, again.sign_in), (&added.id, true));
+            assert_eq!(Config::load().claude_accounts.len(), 1);
+
+            // Nothing typed is the browser's choice, in the next number.
+            let blank = add("").unwrap();
+            assert_eq!((blank.id.as_str(), blank.sign_in), ("claude-2", true));
+            assert_eq!(email_to_sign_in(&Config::load(), "claude-2"), "");
+        });
+    }
+
+    /// An email an account is signed in as adds nothing, whatever that
+    /// account's id; what is no email is refused.
+    #[test]
+    fn an_email_already_here_is_that_account() {
+        let m = Machine::new("{}");
+        two_accounts(&m, "a@b.co", "c@d.co");
+        m.run(|| {
+            refresh_now();
+            persist_off("claude-2");
+            let added = add("C@d.co").unwrap();
+            assert_eq!((added.id.as_str(), added.sign_in), ("claude-2", false));
+            assert_eq!(
+                added.note,
+                "C@d.co is already signed in: it is this account"
+            );
+            let cfg = Config::load();
+            assert_eq!(cfg.claude_accounts.len(), 1);
+            assert!(cfg.claude_accounts[0].enabled, "asked for, so on");
+            assert_eq!(add("a@b.co").unwrap().id, "claude");
+            for wrong in ["work", "a@", "@b.co", "a b@c.co", "a@b@c.co"] {
+                assert!(add(wrong).unwrap_err().contains("is no email"), "{wrong}");
+            }
+            assert_eq!(Config::load().claude_accounts.len(), 1);
+        });
+    }
+
+    fn persist_off(id: &str) {
+        crate::config::persist(|cfg| {
+            cfg.cycle_agent_row(id, crate::config::HarnessField::Enabled, 0)
+        });
+    }
+
+    /// The id an email makes can be spoken for — by an account since signed
+    /// in as someone else, or a dir with somebody else's login in it: the
+    /// new one takes a number, never their history.
+    #[test]
+    fn an_email_never_takes_another_accounts_dir() {
+        let m = Machine::new("{}");
+        m.sign(".claude.json", Some("a@b.co"));
+        m.run(|| {
+            assert_eq!(add("c@d.co").unwrap().id, "claude-c-d-co");
+            m.sign(".claude-c-d-co/.claude.json", Some("else@d.co"));
+            m.sign(".claude-c-d-co-2/.claude.json", Some("other@d.co"));
+            refresh_now();
+            let added = add("c@d.co").unwrap();
+            assert_eq!(
+                (added.id.as_str(), added.sign_in),
+                ("claude-c-d-co-3", true)
+            );
+        });
+    }
+
+    /// A rename moves the nickname and nothing else: the id sessions point
     /// back at and the dir the login lives in stay. Every account's name
     /// is its `harnesses` label, beside its model and effort, gone with
     /// the delta when cleared.
@@ -2201,7 +2424,8 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             assert_eq!(current_name(&Config::load(), "claude-2"), "");
             assert_eq!(
                 rename("claude-2", " Work ").unwrap(),
-                "claude-2 goes by Work now"
+                "claude-2 is Work for short now",
+                "nobody signed in to name it by"
             );
             let cfg = Config::load();
             let account = &cfg.claude_accounts[0];
@@ -2225,7 +2449,7 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
             rename("claude", "Personal").unwrap();
             let cfg = Config::load();
             assert_eq!(cfg.harnesses["claude"].label.as_deref(), Some("Personal"));
-            assert_eq!(label_of(&cfg, "claude"), "Personal (a@b.co)");
+            assert_eq!(label_of(&cfg, "claude"), "a@b.co (Personal)");
             assert_eq!(current_name(&cfg, "claude"), "Personal");
             assert!(refresh_now(), "the cards' short name moved");
             assert_eq!(
@@ -2233,73 +2457,87 @@ case " $INSTALLED " in *" $2 "*) exit 0 ;; *) exit 1 ;; esac"#,
                 Some("Personal")
             );
             let note = rename("claude", "").unwrap();
-            assert!(note.contains("goes by Claude again"), "{note}");
+            assert_eq!(note, "a@b.co has no nickname now");
             let cfg = Config::load();
             assert!(!cfg.harnesses.contains_key("claude"), "nothing left of it");
-            assert_eq!(label_of(&cfg, "claude"), "Claude (a@b.co)");
+            assert_eq!(label_of(&cfg, "claude"), "a@b.co");
 
             assert!(rename("codex", "X").is_err(), "no Claude account");
         });
     }
 
-    /// The user's report: add `work`, sign it in, remove it, add another
-    /// under a different name — and the old identity shows up again.
-    /// orion's own caches hold nothing stale (a different name is a fresh
-    /// dir, signed out); what carries the old login is the kept dir,
-    /// which any name that comes to the same id (`Work`, `work!`) adopts
-    /// whole — and the add says so when it happens.
+    /// Removing an account signs it out and keeps its dir, and adding its
+    /// email again takes both back, under the id its sessions point at —
+    /// even an id the email would not have made, and with the login gone
+    /// from the dir.
     #[test]
-    fn removing_and_adding_again_never_hides_the_old_login() {
+    fn a_removed_account_comes_back_by_its_email() {
         let m = Machine::new("{}");
-        let home = m.home.path().to_path_buf();
-        m.sign(".claude.json", Some("me@home.co"));
+        let two = two_accounts(&m, "a@b.co", "c@d.co");
         m.run(|| {
-            let work = plan_new(&Config::load(), "work").unwrap();
-            add(&work, false).unwrap();
-            m.sign(".claude-work/.claude.json", Some("me@work.co"));
+            refresh_now();
+            rename("claude-2", "Work").unwrap();
+            let removed = remove("claude-2").unwrap();
+            assert!(removed.sign_out.is_some());
+            m.sign(".claude-2/.claude.json", None);
             refresh_now();
             let cfg = Config::load();
-            assert_eq!(label_of(&cfg, "claude-work"), "work (me@work.co)");
-            assert_eq!(
-                short_name(AgentKind::Claude, Some("claude-work")).as_deref(),
-                Some("work")
-            );
+            assert!(cfg.claude_accounts.is_empty());
+            assert!(cfg.harnesses.is_empty(), "its nickname with it");
+            assert!(two.is_dir());
 
-            let note = remove("claude-work", false).unwrap();
-            assert!(note.contains("stays on disk"), "{note}");
-            refresh_now();
-            let cfg = Config::load();
-            assert_eq!(short_name(AgentKind::Claude, Some("claude-work")), None);
-            assert_eq!(
-                dir_state(&home.join(".claude-work")),
-                Some(SignIn::As("me@work.co".into()))
-            );
-
-            // Another name: another dir, nothing of the old login in it.
-            let personal = plan_new(&cfg, "Personal").unwrap();
-            assert_eq!(personal.dir, home.join(".claude-personal"));
-            add(&personal, false).unwrap();
-            refresh_now();
-            let cfg = Config::load();
-            assert_eq!(
-                label_of(&cfg, "claude-personal"),
-                "Personal (not signed in)"
-            );
-
-            // A name that comes to the old id takes the old dir, login and
-            // all — and says so, before and after.
-            let again = plan_new(&cfg, "Work").unwrap();
-            assert_eq!(
-                (again.id.as_str(), again.name.as_str()),
-                ("claude-work", "Work")
-            );
-            let note = add(&again, false).unwrap();
+            assert_eq!(add("new@d.co").unwrap().id, "claude-new-d-co");
+            let back = add("c@d.co").unwrap();
+            assert_eq!((back.id.as_str(), back.sign_in), ("claude-2", true));
             assert!(
-                note.contains("already on this machine, signed in as me@work.co"),
-                "{note}"
+                back.note.contains("already on this machine, its history"),
+                "{}",
+                back.note
             );
-            let cfg = Config::load();
-            assert_eq!(label_of(&cfg, "claude-work"), "Work (me@work.co)");
+            assert_eq!(Config::load().claude_accounts[1].dir(), two);
+        });
+    }
+
+    /// A dir still signed in as the email is taken as it is, with no second
+    /// sign-in.
+    #[test]
+    fn a_dir_already_signed_in_needs_no_sign_in() {
+        let m = Machine::new("{}");
+        m.sign(".claude.json", Some("a@b.co"));
+        m.sign(".claude-c-d-co/.claude.json", Some("c@d.co"));
+        m.run(|| {
+            let added = add("c@d.co").unwrap();
+            assert_eq!((added.id.as_str(), added.sign_in), ("claude-c-d-co", false));
+            assert!(added.note.contains("signed in"), "{}", added.note);
+            refresh_now();
+            assert_eq!(label_of(&Config::load(), "claude-c-d-co"), "c@d.co");
+        });
+    }
+
+    /// Two entries on one dir are one login: removing one must not sign the
+    /// other out. One nobody is signed in to has nothing to sign out.
+    #[test]
+    fn a_removal_signs_out_only_its_own_login() {
+        let m = Machine::new("{}");
+        let two = m.home.path().join(".claude-2").display().to_string();
+        config(
+            &m,
+            serde_json::json!({"claude_accounts": [
+                {"id": "claude-2", "config_dir": two},
+                {"id": "claude-3", "config_dir": two}
+            ]}),
+        );
+        m.sign(".claude-2/.claude.json", Some("c@d.co"));
+        m.run(|| {
+            refresh_now();
+            let removed = remove("claude-3").unwrap();
+            assert_eq!(removed.sign_out, None);
+            assert!(removed.note.contains("its login stays"), "{}", removed.note);
+            m.sign(".claude-2/.claude.json", None);
+            refresh_now();
+            let removed = remove("claude-2").unwrap();
+            assert_eq!(removed.sign_out, None);
+            assert!(removed.note.starts_with("removed claude-2;"));
         });
     }
 

@@ -683,38 +683,29 @@ pub(crate) mod confirm_keys {
     use crate::hints::Key;
 
     pub const YES: Key = Key::new(&["enter", "y"], "confirm").show(2);
-    /// The three-way dialogs' middle answer.
-    pub const NO: Key = Key::new(&["n"], "no");
-    /// A removed account's config dir to the Trash as well.
-    pub const TRASH: Key = Key::new(&["t"], "dir to the Trash too");
     pub const CANCEL: Key = crate::nav::CLOSE.doing("cancel").also(&["n"]);
 
     #[cfg(test)]
     #[test]
     fn every_confirm_key_parses() {
-        for key in [YES, NO, TRASH, CANCEL] {
+        for key in [YES, CANCEL] {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }
 }
 
 /// The answers a confirm dialog asking `action` takes, as its bottom
-/// border spells them. `n` cancels, except where it is an answer of its
-/// own.
+/// border spells them.
 pub(crate) fn confirm_hints(action: &crate::app::PendingAction) -> Vec<crate::hints::Hint> {
     use crate::app::PendingAction;
-    use confirm_keys::{CANCEL, NO, TRASH, YES};
+    use confirm_keys::{CANCEL, YES};
     match action {
-        PendingAction::AddClaudeAccount(_) => vec![
-            YES.hint_as("share it"),
-            NO.hint_as("start empty"),
-            CANCEL.hint(),
-        ],
-        PendingAction::RemoveClaudeAccount { .. } => vec![
-            YES.hint_as("remove, keep the dir"),
-            TRASH.hint(),
-            CANCEL.show(2).hint(),
-        ],
+        PendingAction::RemoveClaudeAccount { .. } => {
+            vec![YES.hint_as("remove"), CANCEL.show(2).hint()]
+        }
+        PendingAction::SignOutClaude { .. } => {
+            vec![YES.hint_as("sign out"), CANCEL.show(2).hint()]
+        }
         PendingAction::MoveFactory { .. } => {
             vec![YES.hint_as("move it"), CANCEL.show(2).hint_as("not now")]
         }
@@ -783,6 +774,8 @@ pub(crate) fn menu_hints(menu: &crate::app::ContextMenu) -> Vec<crate::hints::Hi
         "Esc",
         if from_box {
             "back to the box"
+        } else if menu.link_browser_of().is_some() {
+            "back"
         } else if asks {
             "cancel"
         } else {
@@ -1851,6 +1844,26 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                 .iter()
                 .map(|spec| spec.label.chars().count() + 1)
                 .fold(28, usize::max);
+            // An email with a nickname after it runs longer than a
+            // setting's name.
+            let label_w = if tab == crate::config::accounts_tab() {
+                cfg.account_rows()
+                    .iter()
+                    .filter_map(|row| match row {
+                        crate::config::AccountRow::Account(id) => Some(id),
+                        crate::config::AccountRow::Add => None,
+                    })
+                    .map(|id| {
+                        cfg.effective_harness_by_id(id)
+                            .display_label()
+                            .chars()
+                            .count()
+                    })
+                    .map(|w| (w + 1 + launcher_view::CHIP_COLUMN_W).min(ACCOUNT_LABEL_MAX))
+                    .fold(label_w, usize::max)
+            } else {
+                label_w
+            };
             // Settings → Automations draws its own rows too.
             let automations = tab == crate::config::automations_tab();
             let shown = if projects { &[][..] } else { &rows[..] };
@@ -1895,8 +1908,8 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
                                 (Some(spec), _) => {
                                     (spec.label.to_string(), cfg.value_label(spec.kind), None)
                                 }
-                                // A CLAUDE ACCOUNT goes by its name and
-                                // email, after the ACCOUNT CHIP its rows
+                                // A CLAUDE ACCOUNT goes by its email and
+                                // nickname, after the ACCOUNT CHIP its rows
                                 // wear; a long one is cut to the label
                                 // column.
                                 (None, Some(row)) => {
@@ -2987,8 +3000,9 @@ pub(crate) mod settings_keys {
     pub const CYCLE: Key = Key::new(&["left", "right", "h", "l"], "cycle").show(2);
     pub const RESET_ALL: Key = Key::new(&["shift+r"], "reset all");
     /// A CLAUDE ACCOUNTS row.
-    pub const RENAME: Key = Key::new(&["r"], "rename");
-    pub const SIGN_OUT: Key = Key::new(&["o"], "sign out");
+    pub const NICKNAME: Key = Key::new(&["r"], "nickname");
+    /// The browser its links open in.
+    pub const BROWSER: Key = Key::new(&["b"], "browser");
     pub const REMOVE: Key = Key::new(&["backspace", "delete"], "remove");
     /// A CLAUDE ACCOUNTS row's ACCOUNT CHIP: its next tint, and the letter
     /// or glyph it shows.
@@ -3008,13 +3022,16 @@ pub(crate) mod settings_keys {
     #[test]
     fn every_settings_key_parses() {
         for key in [
-            CLOSE, NEXT_TAB, PREV_TAB, CHOOSE, CYCLE, RESET_ALL, RENAME, SIGN_OUT, REMOVE,
+            CLOSE, NEXT_TAB, PREV_TAB, CHOOSE, CYCLE, RESET_ALL, NICKNAME, BROWSER, REMOVE,
             CHIP_TINT, CHIP_MARK, INSTALL, RUN, CONNECT, DISCONNECT, REWRITE,
         ] {
             assert!(key.parses(), "{:?}", key.chords);
         }
     }
 }
+
+/// The widest an account's name makes the Accounts tab's label column.
+const ACCOUNT_LABEL_MAX: usize = 42;
 
 /// The keys on the SETTINGS OVERLAY's bottom border, for the row under
 /// its cursor — on the Presets tab, `presets`' row.
@@ -3083,13 +3100,15 @@ pub(crate) fn settings_hints(
             Some((cfg, crate::config::AccountRow::Account(id))) => {
                 let mut hints = vec![
                     CHOOSE.hint_as("sign in").kept(),
-                    RENAME.hint(),
-                    SIGN_OUT.hint(),
+                    NICKNAME.hint(),
+                    BROWSER.hint(),
+                    // Only an account orion added is orion's to remove.
+                    if cfg.is_extra_account(&id) {
+                        REMOVE.hint()
+                    } else {
+                        REMOVE.hint_as("sign out")
+                    },
                 ];
-                // Only an account orion added is orion's to remove.
-                if cfg.is_extra_account(&id) {
-                    hints.push(REMOVE.hint());
-                }
                 // Its chip, once there is one to change.
                 if crate::claude_accounts::tag_of(&id).is_some() {
                     hints.extend([CHIP_TINT.hint(), CHIP_MARK.hint()]);
@@ -3100,16 +3119,6 @@ pub(crate) fn settings_hints(
                 hints.push(CYCLE.hint_as("on/off"));
                 hints.push(CLOSE.hint());
                 return hints;
-            }
-            None if cfg
-                .as_ref()
-                .and_then(|cfg| cfg.agent_row(view.selected))
-                .is_some_and(|(_, field)| field == crate::config::HarnessField::Browser) =>
-            {
-                vec![
-                    CHOOSE.hint_as("type browser and profile").kept(),
-                    CYCLE.hint(),
-                ]
             }
             None => vec![CHOOSE.hint().kept(), CYCLE.hint()],
         }

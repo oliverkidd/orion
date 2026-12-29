@@ -749,9 +749,10 @@ on the left and the settings of the one under the cursor on the right: `↑`/`�
 the settings tabs. It opens on the project in hand; **Project settings** in a project tab's
 right-click menu goes straight to its settings. On the
 Accounts tab's **Claude accounts** rows, `Enter` signs the account in (asking for the email first),
-`r` renames it, `o` signs it out, `c` steps its ACCOUNT CHIP's colour, `g` gives the chip a letter
-or glyph of your own, `←`/`→` switch it on or off and `⌫` removes an added one; `Enter`
-on **Add account** names a new one ([Configuration](configuration.md#claude-accounts)). On the
+`r` gives it a nickname, `b` picks the browser and profile its links open in (type to narrow the
+list), `c` steps its ACCOUNT CHIP's colour, `g` gives the chip a letter or glyph of your own, `←`/`→`
+switch it on or off and `⌫` signs it out and removes it (the default account is only signed out);
+`Enter` on **Add account** asks for an email and signs it in ([Configuration](configuration.md#claude-accounts)). On the
 Connections tab's **Status** rows, `c` (or `Enter`) connects and `o` disconnects; MICROSOFT 365's
 `c` first asks for the organisation's client and tenant IDs when it has none, and a second `o`,
 signed out, clears them ([Configuration](configuration.md#connections)). On a project's
@@ -781,7 +782,7 @@ setup`) is the same kind of modal, five pages — Welcome · Claude · First pro
 Mac) · Ready — the STEP
 STRIP across its top lighting the one it is on. `→`/`Tab` go to the next page, `←`/`⇧Tab` back,
 `↑`/`↓` move down a page's rows. On **Claude**, `i` installs the Claude CLI while it is missing,
-`Enter` signs an account in (and switches it on) or adds one, and `Space` switches an account on or
+`Enter` signs an account in (and switches it on) or adds one by its email, and `Space` switches an account on or
 off. On **First project**, `Enter` on the Project row opens the repo orion was started in (or the
 open-project prompt), `Space` steps to the next project, and `Enter` on **Base branch** or **Setup
 command** types it in place. On **Permissions**, `Enter` has macOS ask for Accessibility, which links

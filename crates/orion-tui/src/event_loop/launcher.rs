@@ -662,7 +662,7 @@ pub(super) fn follow_up(app: &mut App) {
 /// session or opening the PULL REQUESTS MODAL to find it. The opening is
 /// `event_loop::open_link`'s, so the pull request is marked read on the
 /// way out, as it is from every other place a PR opens. It opens in the
-/// browser the card's account picks (**Open links in**).
+/// browser picked for the card's account.
 ///
 /// INPUT PARITY: the menu row's `MenuAction::OpenLink` carries the URL
 /// and the account this reads, and ends in the same `open_link`.

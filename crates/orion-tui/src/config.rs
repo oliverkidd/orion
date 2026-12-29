@@ -495,18 +495,18 @@ pub const NOT_CONNECTED: &str = "not connected";
 
 /// One harness field row in the Accounts tab. The tab renders one section
 /// per registry entry — built-ins, Claude accounts and `harnesses` map ids
-/// alike — with an Enabled row, a Model row, an Effort row while the
-/// harness offers effort, and on a Claude account an Open links in row.
+/// alike — with an Enabled row, a Model row, and an Effort row while the
+/// harness offers effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessField {
     Enabled,
     Model,
     Effort,
-    /// **Open links in**: the browser the account's links open in
-    /// (`harnesses.<id>.browser`, [`crate::open_url`]). ←/→ steps the
-    /// browser; Enter types it, a profile after it.
-    Browser,
 }
+
+/// What an account's sign-in reads as, on the setup page.
+const SIGNED_IN: &str = "signed in";
+const SIGNED_OUT: &str = "not signed in";
 
 /// One row of the Accounts tab's CLAUDE ACCOUNTS section.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,7 +514,7 @@ pub enum AccountRow {
     /// A Claude account, by registry id: built-in Claude (the default
     /// account) or a `claude_accounts` entry.
     Account(String),
-    /// **Add account**: a new config dir and its entry.
+    /// **Add account**: another one, by its email.
     Add,
 }
 
@@ -524,7 +524,6 @@ impl HarnessField {
             HarnessField::Enabled => "Enabled",
             HarnessField::Model => "Model",
             HarnessField::Effort => "Effort",
-            HarnessField::Browser => "Open links in",
         }
     }
 }
@@ -1985,15 +1984,16 @@ impl Config {
     }
 
     /// The effective registry this config reads, every Claude account
-    /// named after who it is signed in as — `Claude (a@b.co)`
+    /// named after who it is signed in as — `a@b.co (Work)`
     /// ([`crate::claude_accounts::label`]) — which is the name every
     /// picker, the Accounts tab, onboarding, presets and **Continue on**
     /// show. See [`Config::raw_harness_registry`] for the rows themselves.
     pub fn harness_registry(&self) -> Vec<HarnessDescriptor> {
         let mut all = self.raw_harness_registry();
+        let lone = all.iter().filter(|e| e.is_claude_account()).count() < 2;
         for entry in &mut all {
             if let Some(record) = crate::claude_accounts::record_of(entry) {
-                entry.label = crate::claude_accounts::label(&entry.label, &record);
+                entry.label = crate::claude_accounts::label(&entry.label, &record, lone);
             }
         }
         all
@@ -2171,7 +2171,7 @@ impl Config {
     /// registry order. Empty for a session off Claude's dialect and an
     /// archived one — neither of which has anything to move. An
     /// account signed in as the session's own email is listed as what it
-    /// is — `Claude (a@b.co) · same account`, whose limit is this one's.
+    /// is — `a@b.co · same account`, whose limit is this one's.
     pub fn continue_targets(&self, agent: &orion_core::Agent) -> Vec<(String, String)> {
         if agent.archived {
             return Vec::new();
@@ -2199,8 +2199,7 @@ impl Config {
 
     /// `(id, field)` rows below the Accounts head, in registry order: every
     /// entry, enabled or not, valid or not (broken rows show their reason
-    /// so they can be fixed); Effort only while the harness offers effort,
-    /// and Open links in only on a Claude account.
+    /// so they can be fixed); Effort only while the harness offers effort.
     pub fn agent_rows(&self) -> Vec<(String, HarnessField)> {
         let mut rows = Vec::new();
         for entry in self.harness_registry() {
@@ -2208,9 +2207,6 @@ impl Config {
             rows.push((entry.id.clone(), HarnessField::Model));
             if entry.effort.offered {
                 rows.push((entry.id.clone(), HarnessField::Effort));
-            }
-            if entry.is_claude_account() {
-                rows.push((entry.id.clone(), HarnessField::Browser));
             }
         }
         rows
@@ -2267,15 +2263,26 @@ impl Config {
         }
     }
 
-    /// What a CLAUDE ACCOUNTS row says beside its name: on or off, its
-    /// config dir, and who it is signed in as — or which account it
-    /// shares its email with. The **Add account** row says where a new
-    /// one would go.
+    /// What a CLAUDE ACCOUNTS row says beside its name, which already says
+    /// who it is signed in as: on or off, the browser its links open in
+    /// once one is picked, its config dir, and the account it shares its
+    /// email with. The **Add account** row says what it asks for.
     pub fn account_value(&self, row: &AccountRow) -> String {
         match row {
-            AccountRow::Add => self.next_account_dir(),
+            AccountRow::Add => "by its email".into(),
             AccountRow::Account(id) => match self.account_status(id) {
-                Some((enabled, dir, state)) => format!("{} · {dir} · {state}", on_off(enabled)),
+                Some((enabled, dir, state)) => {
+                    let mut value = on_off(enabled).to_string();
+                    if let Some(browser) = self.link_browser(id) {
+                        let browser = crate::open_url::label(Some(browser));
+                        value.push_str(&format!(" · links in {browser}"));
+                    }
+                    value.push_str(&format!(" · {dir}"));
+                    if ![SIGNED_IN, SIGNED_OUT].contains(&state.as_str()) {
+                        value.push_str(&format!(" · {state}"));
+                    }
+                    value
+                }
                 None => "n/a".into(),
             },
         }
@@ -2283,23 +2290,16 @@ impl Config {
 
     /// [`Config::account_value`] without the switch, in two columns —
     /// the config dir and who it is signed in as — for the onboarding
-    /// page, which lists the switches a page before. **Add account** has
-    /// where a new one would go, and nothing to be signed in as.
+    /// page, which lists the switches a page before. **Add account** says
+    /// what it asks for, and has nothing to be signed in as.
     pub fn account_parts(&self, row: &AccountRow) -> (String, String) {
         match row {
-            AccountRow::Add => (self.next_account_dir(), String::new()),
+            AccountRow::Add => (self.account_value(row), String::new()),
             AccountRow::Account(id) => match self.account_status(id) {
                 Some((_, dir, state)) => (dir, state),
                 None => ("n/a".into(), String::new()),
             },
         }
-    }
-
-    /// Where **Add account** would put a new account, unnamed.
-    fn next_account_dir(&self) -> String {
-        crate::claude_accounts::plan_new(self, "")
-            .map(|new| crate::claude_accounts::tilde(&new.dir))
-            .unwrap_or_else(|_| "n/a".into())
     }
 
     /// Account `id`'s switch, config dir and sign-in as the rows say them:
@@ -2313,7 +2313,7 @@ impl Config {
         let record = crate::claude_accounts::record_of(entry);
         let state = match record.as_ref().and_then(crate::claude_accounts::state_of) {
             None => "checking…".to_string(),
-            Some(crate::claude_accounts::SignIn::Out) => "not signed in".to_string(),
+            Some(crate::claude_accounts::SignIn::Out) => SIGNED_OUT.to_string(),
             Some(crate::claude_accounts::SignIn::As(email)) => {
                 let twin = all.iter().find(|other| {
                     other.id != entry.id
@@ -2322,7 +2322,7 @@ impl Config {
                 });
                 match twin.and_then(crate::claude_accounts::dir_of) {
                     Some(other) => format!("same as {}", crate::claude_accounts::tilde(&other)),
-                    None => "signed in".to_string(),
+                    None => SIGNED_IN.to_string(),
                 }
             }
         };
@@ -2337,8 +2337,8 @@ impl Config {
                 let from = crate::claude_accounts::default_dir(self)
                     .map_or_else(|| "~/.claude".into(), |d| crate::claude_accounts::tilde(&d));
                 return format!(
-                    "A new config dir with its own login; then asks whether to share {from}'s \
-                     CLAUDE.md, settings, skills…"
+                    "Another Claude account: type its email and sign in. It shares {from}'s \
+                     CLAUDE.md, settings and skills; its login and history are its own"
                 );
             }
             AccountRow::Account(id) => id,
@@ -2346,15 +2346,20 @@ impl Config {
         let entry = self.effective_harness_by_id(id);
         let dir = crate::claude_accounts::dir_of(&entry)
             .map_or_else(|| "?".into(), |d| crate::claude_accounts::tilde(&d));
-        if AgentKind::parse(id) == Some(AgentKind::Claude) {
-            format!(
-                "The default account, in Claude Code's own {dir} — sign in again to switch logins"
-            )
+        let links = match self.link_browser(id) {
+            None => "the default browser".to_string(),
+            browser => crate::open_url::label(browser),
+        };
+        let what = if AgentKind::parse(id) == Some(AgentKind::Claude) {
+            format!("The default account, in Claude Code's own {dir}")
         } else if self.is_extra_account(id) {
-            format!("{id}, in {dir} — an email typed at sign-in fills Claude's login page")
+            format!("{id}, in {dir}")
         } else {
             format!("config.json's harnesses entry {id}, in {dir} — edit the file to remove it")
-        }
+        };
+        format!(
+            "{what}. Signing in as someone else keeps its sessions. Links from them open in {links}"
+        )
     }
 
     /// The warning lines under the CLAUDE ACCOUNTS section: a
@@ -2401,17 +2406,17 @@ impl Config {
                     descriptor.effort.default.clone()
                 }
             }
-            HarnessField::Browser => crate::open_url::label(self.link_browser(id)),
         }
     }
 
-    /// Account `id`'s **Open links in** (`harnesses.<id>.browser`); None
-    /// is the default browser.
+    /// The browser links from account `id`'s sessions open in
+    /// (`harnesses.<id>.browser`); None is the default one.
     pub fn link_browser(&self, id: &str) -> Option<&orion_core::harness::LinkBrowser> {
         self.harnesses.get(id)?.browser.as_ref()
     }
 
-    /// Write account `id`'s **Open links in**; None puts the default back.
+    /// Write account `id`'s [`Config::link_browser`]; None puts the
+    /// default back.
     pub fn set_link_browser(
         &mut self,
         id: &str,
@@ -2460,9 +2465,6 @@ impl Config {
                     format!("Reserved until the {label} CLI documents a reasoning flag (default = unset)")
                 }
             }
-            HarnessField::Browser => format!(
-                "The browser links from {label}'s sessions open in — this Mac's browsers first, then ones i installs; type a profile after Safari, Chrome, Brave, Edge, Vivaldi, Firefox or Zen (Safari Work, Chrome Profile 1). Other links open in the default browser"
-            ),
         };
         if let Some(problem) = descriptor.problem() {
             hint.push_str(&format!(" — broken: {problem}"));
@@ -2524,15 +2526,6 @@ impl Config {
                 }
                 let next = cycle_owned(&descriptor.effort.default, &choices, step);
                 self.set_harness_effort(id, next);
-            }
-            // A profile belongs to the browser it was typed after, so a
-            // step drops it.
-            HarnessField::Browser => {
-                let current = self
-                    .link_browser(id)
-                    .map_or(crate::open_url::DEFAULT.to_string(), |b| b.app.clone());
-                let next = cycle_owned(&current, &crate::open_url::choices(), step);
-                self.set_link_browser(id, crate::open_url::parse(&next));
             }
         }
     }
@@ -3591,9 +3584,7 @@ impl Config {
         match field {
             HarnessField::Model => self.set_harness_model(id, value.into()),
             HarnessField::Effort => self.set_harness_effort(id, value.into()),
-            HarnessField::Enabled | HarnessField::Browser => {
-                panic!("a default is a model or an effort")
-            }
+            HarnessField::Enabled => panic!("a default is a model or an effort"),
         }
     }
 
@@ -3604,9 +3595,7 @@ impl Config {
         let value = match field {
             HarnessField::Model => over.and_then(|o| o.model_default.clone()),
             HarnessField::Effort => over.and_then(|o| o.effort_default.clone()),
-            HarnessField::Enabled | HarnessField::Browser => {
-                panic!("a default is a model or an effort")
-            }
+            HarnessField::Enabled => panic!("a default is a model or an effort"),
         };
         value.unwrap_or_else(|| DEFAULT_CHOICE.into())
     }
@@ -4903,53 +4892,33 @@ mod tests {
         assert_eq!(saved["harnesses"]["grok"]["effort_default"], "high");
     }
 
-    /// **Open links in** is on every Claude account and on nothing else:
-    /// ←/→ step the browser, dropping a profile typed for the last one, and
-    /// the choice is `harnesses.<id>.browser`, round-tripped by a save.
+    /// The browser an account's links open in is `harnesses.<id>.browser`,
+    /// round-tripped by a save, and shown on the account's own row and in
+    /// its hint; nothing picked writes nothing and says nothing.
     #[test]
-    fn each_claude_account_picks_the_browser_its_links_open_in() {
-        // Chrome and Firefox are on this Mac; Arc isn't.
-        crate::open_url::with_installed(&["Chrome", "Firefox"], || {
+    fn each_claude_account_has_its_own_link_browser() {
+        crate::open_url::with_installed(&["Chrome"], || {
             let mut cfg: Config = serde_json::from_str(
                 r#"{"claude_accounts": [{"id": "claude-b", "config_dir": "~/.claude-b"}]}"#,
             )
             .unwrap();
-            let browsers: Vec<String> = cfg
-                .agent_rows()
-                .into_iter()
-                .filter(|(_, field)| *field == HarnessField::Browser)
-                .map(|(id, _)| id)
-                .collect();
-            assert_eq!(browsers, ["claude", "claude-b"]);
-            assert_eq!(
-                cfg.agent_value("claude-b", HarnessField::Browser),
-                "default"
-            );
-            // Nothing chosen writes nothing.
+            let row = AccountRow::Account("claude-b".into());
             cfg.set_link_browser("claude-b", None);
             assert!(!cfg.harnesses.contains_key("claude-b"));
+            assert!(!cfg.account_value(&row).contains("links in"));
+            let hint = cfg.account_hint(&row);
+            assert!(hint.ends_with("open in the default browser"), "{hint}");
 
-            let (tab, row) = locate_in(&cfg, "claude-b", HarnessField::Browser).unwrap();
-            cfg.cycle(tab, row, 1);
-            assert_eq!(cfg.agent_value("claude-b", HarnessField::Browser), "Safari");
-            cfg.cycle(tab, row, -1);
-            assert_eq!(
-                cfg.agent_value("claude-b", HarnessField::Browser),
-                "default"
+            cfg.set_link_browser("claude-b", crate::open_url::parse("Chrome Work"));
+            let value = cfg.account_value(&row);
+            assert!(
+                value.starts_with("on · links in Chrome · Work · "),
+                "{value}"
             );
-            assert_eq!(cfg.harnesses["claude-b"].browser, None);
-            cfg.cycle(tab, row, -1);
-            assert_eq!(
-                cfg.agent_value("claude-b", HarnessField::Browser),
-                "Arc · not installed"
-            );
+            let hint = cfg.account_hint(&row);
+            assert!(hint.ends_with("open in Chrome · Work"), "{hint}");
+            assert_eq!(cfg.link_browser("claude"), None, "its alone");
 
-            cfg.set_link_browser("claude-b", crate::open_url::parse("Chrome Profile 2"));
-            assert_eq!(
-                cfg.agent_value("claude-b", HarnessField::Browser),
-                "Chrome · Profile 2"
-            );
-            assert_eq!(cfg.agent_value("claude", HarnessField::Browser), "default");
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("config.json");
             cfg.save_to(&path).unwrap();
@@ -4957,18 +4926,11 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(
                 saved["harnesses"]["claude-b"]["browser"],
-                serde_json::json!({"app": "Chrome", "profile": "Profile 2"})
+                serde_json::json!({"app": "Chrome", "profile": "Work"})
             );
-            let mut loaded = load_from(&path);
             assert_eq!(
-                loaded.link_browser("claude-b"),
+                load_from(&path).link_browser("claude-b"),
                 cfg.link_browser("claude-b")
-            );
-            // A step moves to the next browser, without Chrome's profile.
-            loaded.cycle(tab, row, 1);
-            assert_eq!(
-                loaded.agent_value("claude-b", HarnessField::Browser),
-                "Firefox"
             );
         });
     }
@@ -5679,8 +5641,7 @@ mod tests {
                         vec![
                             "Enabled".to_string(),
                             "Model".to_string(),
-                            "Effort".to_string(),
-                            "Open links in".to_string()
+                            "Effort".to_string()
                         ]
                     ),
                     (

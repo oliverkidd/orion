@@ -2,7 +2,7 @@
 //! or the terminal it was started from. orion needs it for one thing,
 //! opening a window in one of Safari's profiles when none is open
 //! ([`crate::safari_profile`]), so it is asked for where that comes up:
-//! setup's Permissions page, a Safari profile typed on **Open links in**,
+//! setup's Permissions page, a Safari profile picked for an account's links,
 //! and a link that couldn't have its window.
 //!
 //! [`ask`] puts up macOS's own dialog, which lists the app under System

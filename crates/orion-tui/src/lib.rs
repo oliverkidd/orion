@@ -7,6 +7,7 @@ pub mod automations;
 pub mod base_sync;
 pub mod branch_list;
 pub mod branch_name;
+pub mod browser_profiles;
 pub mod build_cache;
 pub mod checkout_read;
 pub mod chores;

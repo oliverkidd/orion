@@ -28,7 +28,6 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::app::{App, Overlay};
-use crate::claude_accounts::NewAccount;
 use crate::config::{persist, program_installed, AccountRow, Config, SettingKind};
 use crate::install::{Plan, Tools};
 use crate::keymap::{Action, Keymap};
@@ -116,8 +115,8 @@ pub struct OnboardView {
 }
 
 /// The Claude page's questions, one at a time — the same flow as
-/// Settings → Accounts: an email to sign in as, or a new account's name
-/// and then whether it shares the default account's setup.
+/// Settings → Accounts: an email to sign an account in as, or to add one
+/// by.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AccountStep {
     /// The rows: nothing asked.
@@ -126,10 +125,8 @@ pub enum AccountStep {
     /// The email to sign account `id` in as; empty leaves it to the
     /// browser.
     Email { id: String, input: TextInput },
-    /// A new account's short name; empty for the next `claude-N`.
-    Name(TextInput),
-    /// Whether the new account shares the default one's setup.
-    Share(NewAccount),
+    /// The email of an account to add; empty leaves it to the browser.
+    Add(TextInput),
 }
 
 impl OnboardView {
@@ -249,11 +246,8 @@ pub(crate) mod keys {
     /// The Claude CLI while it isn't on PATH: its installer.
     pub const INSTALL: Key = Key::new(&["i"], "install");
     pub const SKIP: Key = crate::nav::CLOSE.doing("skip");
-    /// The account question's answers.
-    pub const YES: Key = Key::new(&["enter", "y"], "share").show(2);
-    pub const NO: Key = Key::new(&["n"], "start empty");
     #[cfg(test)]
-    pub const ALL: &[Key] = &[NEXT_PAGE, PREV_PAGE, ENTER, TOGGLE, INSTALL, SKIP, YES, NO];
+    pub const ALL: &[Key] = &[NEXT_PAGE, PREV_PAGE, ENTER, TOGGLE, INSTALL, SKIP];
 }
 
 /// The keys on the wizard's bottom border, for the page it is on and the
@@ -277,14 +271,12 @@ pub(crate) fn hints(cfg: &Config, view: &OnboardView) -> Vec<crate::hints::Hint>
     }
     match &view.account {
         AccountStep::Rows => {}
-        AccountStep::Email { .. } => {
+        AccountStep::Email { .. } | AccountStep::Add(_) => {
             return vec![
                 keys::ENTER.hint_as("run claude auth login here").kept(),
                 back,
             ]
         }
-        AccountStep::Name(_) => return vec![keys::ENTER.hint_as("next").kept(), back],
-        AccountStep::Share(_) => return vec![keys::YES.hint().kept(), keys::NO.hint(), back],
     }
     let page = view.current();
     let mut hints = match page {
@@ -341,8 +333,8 @@ fn explanation(app: &App, cfg: &Config, view: &OnboardView) -> String {
     }
     match view.current() {
         Page::Welcome | Page::Ready => String::new(),
-        Page::Permissions => "Only for links that open in a Safari profile (Settings → Accounts → \
-                              Open links in): without it they open in the profile used last. You \
+        Page::Permissions => "Only for links that open in a Safari profile (b on an account in \
+                              Settings → Accounts): without it they open in the profile used last. You \
                               can turn it on later"
             .into(),
         Page::Claude => match claude_rows(cfg).get(view.row) {
@@ -795,43 +787,14 @@ fn claude(body: &mut Body, cfg: &Config, view: &OnboardView, th: Theme, width: u
             );
             body.lines.push(field(input));
         }
-        AccountStep::Name(input) => {
-            let next = crate::claude_accounts::plan_new(cfg, "").map_or_else(
-                |_| "~/.claude-2".into(),
-                |new| crate::claude_accounts::tilde(&new.dir),
-            );
+        AccountStep::Add(input) => {
             body.blank();
             body.prose(
-                &format!(
-                    "Name it — it goes by that name, its dir is ~/.claude-<name> (empty = \
-                     {next}, no name):"
-                ),
+                &format!("Add an account: {}:", crate::event_loop::EMAIL_LABEL),
                 width,
                 text,
             );
             body.lines.push(field(input));
-        }
-        AccountStep::Share(new) => {
-            let from = crate::claude_accounts::default_dir(cfg)
-                .map_or_else(|| "~/.claude".into(), |d| crate::claude_accounts::tilde(&d));
-            body.blank();
-            body.prose(
-                &format!(
-                    "Share {from}'s setup with {}, as links?",
-                    crate::claude_accounts::tilde(&new.dir)
-                ),
-                width,
-                text,
-            );
-            body.indented(
-                &format!(
-                    "{} — its login and history stay its own",
-                    crate::claude_accounts::shareable(cfg).join(", ")
-                ),
-                3,
-                width,
-                dim,
-            );
         }
     }
 }
@@ -1115,10 +1078,12 @@ fn activate(app: &mut App, out: &mut Vec<ClientRequest>) {
             let step = match claude_rows(&cfg).into_iter().nth(row) {
                 Some(ClaudeRow::Cli) => return ask_install(app),
                 Some(ClaudeRow::Account(AccountRow::Account(id))) => AccountStep::Email {
+                    input: TextInput::with_text(crate::claude_accounts::email_to_sign_in(
+                        &cfg, &id,
+                    )),
                     id,
-                    input: TextInput::new(),
                 },
-                Some(ClaudeRow::Account(AccountRow::Add)) => AccountStep::Name(TextInput::new()),
+                Some(ClaudeRow::Account(AccountRow::Add)) => AccountStep::Add(TextInput::new()),
                 None => return,
             };
             set_view(app, |view| {
@@ -1212,47 +1177,36 @@ fn account_step_key(app: &mut App, key: KeyEvent) {
             });
             crate::claude_accounts::sign_in(app, &id, Some(&email));
         }
-        AccountStep::Name(input) => {
+        AccountStep::Add(input) => {
             if key.code != KeyCode::Enter {
                 input.handle_key(&key);
                 return;
             }
-            let cfg = Config::load();
-            match crate::claude_accounts::plan_new(&cfg, input.as_str()) {
-                Err(why) => view.note = Some(why),
-                Ok(new) if crate::claude_accounts::shareable(&cfg).is_empty() => {
-                    add_account(app, new, false);
-                }
-                Ok(new) => view.account = AccountStep::Share(new),
-            }
-        }
-        AccountStep::Share(new) => {
-            let share = match key.code {
-                _ if keys::YES.matches(&key) => true,
-                _ if keys::NO.matches(&key) => false,
-                _ => return,
-            };
-            let new = new.clone();
-            add_account(app, new, share);
+            let email = input.as_str().trim().to_string();
+            add_account(app, &email);
         }
     }
 }
 
-/// Add `new` from the wizard and land on its row, ready to sign in.
-fn add_account(app: &mut App, new: NewAccount, share: bool) {
-    let result = crate::claude_accounts::add(&new, share);
+/// Add an account for `email` from the wizard, land on its row and sign it
+/// in over the page. A refused email stays in its field, with why.
+fn add_account(app: &mut App, email: &str) {
+    let added = match crate::claude_accounts::add(email) {
+        Ok(added) => added,
+        Err(why) => return set_view(app, |view| view.note = Some(why)),
+    };
     let row = claude_rows(&Config::load()).iter().position(
-        |row| matches!(row, ClaudeRow::Account(AccountRow::Account(id)) if *id == new.id),
+        |row| matches!(row, ClaudeRow::Account(AccountRow::Account(id)) if *id == added.id),
     );
     set_view(app, |view| {
         view.account = AccountStep::Rows;
         view.row = row.unwrap_or(view.row);
-        view.note = Some(match result {
-            Ok(note) => note,
-            Err(why) => why,
-        });
+        view.note = Some(added.note);
     });
     crate::claude_accounts::request_refresh(app, true);
+    if added.sign_in {
+        crate::claude_accounts::sign_in(app, &added.id, Some(email));
+    }
 }
 
 /// Space: an account on or off; the next project.
@@ -1437,7 +1391,7 @@ mod tests {
                 for needle in [
                     "On Config dir Signed in",
                     "› Claude Code claude install…",
-                    "Add account ~/.claude-2",
+                    "Add account by its email",
                 ] {
                     assert!(inner.contains(needle), "{needle}:\n{shot}");
                 }
@@ -1498,10 +1452,11 @@ mod tests {
         });
     }
 
-    /// **Add account** on the wizard: a name, the share question, and the
-    /// new account's row under the cursor, ready to sign in.
+    /// **Add account** on the wizard: an email, and the new account's row
+    /// under the cursor with its sign-in over the page; what is no email
+    /// stays in the field.
     #[test]
-    fn add_account_on_the_wizard_names_and_shares() {
+    fn add_account_on_the_wizard_takes_an_email_and_signs_it_in() {
         with_temp_home(|root| {
             let mut app = App::new();
             open(&mut app);
@@ -1509,24 +1464,30 @@ mod tests {
             press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Enter);
-            assert!(matches!(view(&app).account, AccountStep::Name(_)));
+            for c in "c@".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
             press(&mut app, KeyCode::Enter);
-            assert!(
-                matches!(&view(&app).account, AccountStep::Share(new) if new.id == "claude-2"),
-                "empty is the next number"
-            );
-            press(&mut app, KeyCode::Char('y'));
+            assert!(matches!(&view(&app).account, AccountStep::Add(i) if i.as_str() == "c@"));
+            assert!(draw_text(&mut app).contains("is no email"));
+            for c in "d.co".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Enter);
+            let ran = crate::claude_accounts::take_ran();
+            assert_eq!(ran.len(), 1);
+            assert_eq!(ran[0].args, ["auth", "login", "--email", "c@d.co"]);
             assert_eq!(view(&app).account, AccountStep::Rows);
             assert_eq!(view(&app).row, 2, "on the new account");
             assert!(view(&app)
                 .note
                 .as_deref()
-                .is_some_and(|n| n.contains("sharing CLAUDE.md")));
+                .is_some_and(|n| n.contains("shares CLAUDE.md")));
             assert_eq!(
-                std::fs::read_link(root.join(".claude-2/CLAUDE.md")).unwrap(),
+                std::fs::read_link(root.join(".claude-c-d-co/CLAUDE.md")).unwrap(),
                 root.join(".claude/CLAUDE.md")
             );
-            assert_eq!(Config::load().claude_accounts[0].id, "claude-2");
+            assert_eq!(Config::load().claude_accounts[0].id, "claude-c-d-co");
         });
     }
 
@@ -1559,9 +1520,9 @@ mod tests {
             let text = draw_text(&mut app);
             let inner = words(&text);
             for needle in [
-                "› Claude (a@b.co) on ~/.claude same as ~/.claude-2",
-                "Claude (a@b.co) on ~/.claude-2 same as ~/.claude",
-                "Add account ~/.claude-3",
+                "› a@b.co on ~/.claude same as ~/.claude-2",
+                "a@b.co on ~/.claude-2 same as ~/.claude",
+                "Add account by its email",
                 "⚠ ~/.claude and ~/.claude-2 are signed in as one account,",
             ] {
                 assert!(inner.contains(needle), "{needle}:\n{text}");

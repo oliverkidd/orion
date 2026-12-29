@@ -203,6 +203,10 @@ fn close_menu(app: &mut App) {
     while let Some(parent) = menu.parent.take() {
         *menu = *parent;
     }
+    // The list of browsers stood in for Settings.
+    if menu.link_browser_of().is_some() {
+        return crate::event_loop::reopen_settings(app);
+    }
     let back = crate::event_loop::menu_quick_return(menu).filter(|back| back.from_box);
     app.overlay = None;
     if let Some(back) = back {

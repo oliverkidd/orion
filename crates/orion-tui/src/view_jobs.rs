@@ -125,6 +125,12 @@ pub enum Answer {
     /// The outcome of something a key started and did not wait for, in the
     /// footer's words (`Shift+G`: which page was opened, or why not).
     Flash(String),
+    /// Safari's profiles, for the list account `id`'s browser is picked
+    /// from (`event_loop::link_browser`).
+    SafariProfiles {
+        id: String,
+        listed: crate::safari_profile::Listed,
+    },
     /// A pull request's conflicted files, or the CONFLICT RESOLVER's merge
     /// or commit, landed (`crate::conflicts`).
     Conflicts(crate::conflicts::Answer),

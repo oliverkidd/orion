@@ -32,6 +32,7 @@ mod dictation_input;
 mod focus_walk;
 mod host_terminal;
 mod launcher;
+mod link_browser;
 mod menus;
 mod optimistic;
 mod pacing;
@@ -4617,6 +4618,10 @@ fn select_launch_worktree(app: &mut App) {
     launcher::open_worktree_picker(app, back);
 }
 
+/// What asks for the email a Claude account signs in with, wherever one is
+/// added or signed in.
+pub(crate) const EMAIL_LABEL: &str = "email to sign in with (empty = choose in the browser)";
+
 pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
     use std::borrow::Cow;
     // A launch box shows what its account has left: read it, when the
@@ -4748,41 +4753,23 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
                     .display_label()
             )
             .into(),
-            "email to sign in as — fills Claude's login page (empty = choose in the browser)"
-                .into(),
+            EMAIL_LABEL.into(),
+            crate::claude_accounts::email_to_sign_in(&crate::config::Config::load(), id),
+        ),
+        PromptKind::AddClaudeAccount => (
+            "Add a Claude account".into(),
+            EMAIL_LABEL.into(),
             String::new(),
         ),
-        PromptKind::AddClaudeAccount => {
-            let cfg = crate::config::Config::load();
-            let next = crate::claude_accounts::plan_new(&cfg, "").map_or_else(
-                |_| "~/.claude-2".into(),
-                |new| crate::claude_accounts::tilde(&new.dir),
-            );
-            (
-                "Add a Claude account".into(),
-                format!(
-                    "name it goes by — its config dir is ~/.claude-<name> (empty = {next}, \
-                     no name)"
-                )
-                .into(),
-                String::new(),
-            )
-        }
         PromptKind::RenameClaudeAccount { id } => {
             let cfg = crate::config::Config::load();
-            let dir = cfg
-                .harness_registry()
-                .iter()
-                .find(|entry| entry.id == *id)
-                .and_then(crate::claude_accounts::dir_of)
-                .map_or_else(|| id.clone(), |d| crate::claude_accounts::tilde(&d));
             (
-                format!("Rename · {dir}").into(),
                 format!(
-                    "name it goes by, before its email (empty = {}) — {id} and {dir} stay",
-                    crate::claude_accounts::DEFAULT_NAME
+                    "Nickname · {}",
+                    cfg.effective_harness_by_id(id).display_label()
                 )
                 .into(),
+                "short name for cards and rows (empty = its email)".into(),
                 crate::claude_accounts::current_name(&cfg, id),
             )
         }
@@ -4818,9 +4805,7 @@ pub(crate) fn open_prompt(app: &mut App, kind: PromptKind) {
                     cfg.effective_harness_by_id(id).display_label()
                 )
                 .into(),
-                "Safari, Chrome, Firefox, Arc or an app's name; a profile after Safari, \
-                 Chrome or Firefox (empty = default browser)"
-                    .into(),
+                "browser, then profile: Safari Work (empty = default)".into(),
                 crate::open_url::typed(cfg.link_browser(id)),
             )
         }
@@ -5826,6 +5811,7 @@ fn land_view_answer(app: &mut App, answer: crate::view_jobs::Answer) {
         }
         Answer::ClipboardImage(pasted) => land_clipboard_image(app, pasted),
         Answer::Flash(message) => app.flash = Some(crate::flash::Flash::failed(message)),
+        Answer::SafariProfiles { id, listed } => link_browser::land(app, &id, listed),
         Answer::Conflicts(answer) => crate::conflicts::land(app, answer),
         Answer::FixerContext { agent, used, said } => {
             crate::automations::pr_fixer::router::land_context(app, agent, used, said)
@@ -8080,26 +8066,6 @@ pub(crate) fn handle_overlay_key(app: &mut App, key: KeyEvent, out: &mut Vec<Cli
             }
         },
         Overlay::Confirm(confirm) => match key.code {
-            // **Add account**'s "no": add it, sharing nothing.
-            _ if ui::confirm_keys::NO.matches(&key)
-                && matches!(confirm.action, PendingAction::AddClaudeAccount(_)) =>
-            {
-                let PendingAction::AddClaudeAccount(new) = confirm.action.clone() else {
-                    unreachable!("guarded above");
-                };
-                app.overlay = None;
-                add_claude_account(app, new, false);
-            }
-            // A removed account's config dir to the Trash too.
-            _ if ui::confirm_keys::TRASH.matches(&key)
-                && matches!(confirm.action, PendingAction::RemoveClaudeAccount { .. }) =>
-            {
-                let PendingAction::RemoveClaudeAccount { id } = confirm.action.clone() else {
-                    unreachable!("guarded above");
-                };
-                app.overlay = None;
-                remove_claude_account(app, &id, true);
-            }
             _ if ui::confirm_keys::CANCEL.matches(&key) => {
                 // Backing out lands where you were: a dialog the settings
                 // overlay opened reopens it — not the panels.
@@ -8519,8 +8485,9 @@ fn handle_settings_key(app: &mut App, key: KeyEvent) {
     let tabs = crate::config::tab_count();
     let hotkeys = view.is_hotkeys();
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-    // A CLAUDE ACCOUNTS row's own verbs: `r` renames it, `o` signs it
-    // out, `⌫` removes it, `c` and `g` change its ACCOUNT CHIP.
+    // A CLAUDE ACCOUNTS row's own verbs: `r` gives it a nickname, `b` picks
+    // its links' browser, `⌫` removes it, `c` and `g` change its ACCOUNT
+    // CHIP.
     let account_row = || {
         (!on_tabs && tab == crate::config::accounts_tab())
             .then(|| crate::config::Config::load().account_row(selected))
@@ -8611,8 +8578,8 @@ fn handle_settings_key(app: &mut App, key: KeyEvent) {
             SettingsCmd::RewriteAbout(selected)
         }
         _ if keys::INSTALL.matches(&key) && !hotkeys => SettingsCmd::Install(selected),
-        _ if keys::RENAME.matches(&key) && account() => SettingsCmd::RenameAccount(selected),
-        _ if keys::SIGN_OUT.matches(&key) && account() => SettingsCmd::SignOut(selected),
+        _ if keys::NICKNAME.matches(&key) && account() => SettingsCmd::RenameAccount(selected),
+        _ if keys::BROWSER.matches(&key) && account() => SettingsCmd::LinkBrowser(selected),
         _ if keys::REMOVE.matches(&key) && account() => SettingsCmd::RemoveAccount(selected),
         _ if keys::CHIP_TINT.matches(&key) && account() => SettingsCmd::ChipTint(selected),
         _ if keys::CHIP_MARK.matches(&key) && account() => SettingsCmd::ChipMark(selected),
@@ -8685,7 +8652,12 @@ fn run_settings_cmd(app: &mut App, cmd: SettingsCmd) {
                 open_prompt(app, PromptKind::RenameClaudeAccount { id });
             }
         }
-        SettingsCmd::SignOut(i) => confirm_sign_out(app, i),
+        SettingsCmd::LinkBrowser(i) => {
+            if let Some(id) = account_at(i) {
+                app.remember_settings_row(tab, i);
+                link_browser::open(app, &id);
+            }
+        }
         SettingsCmd::RemoveAccount(i) => confirm_remove_account(app, i),
         SettingsCmd::ChipTint(i) => {
             if let Some(id) = account_at(i) {
@@ -8817,8 +8789,8 @@ enum SettingsCmd {
     Install(usize),
     /// `r` on a CLAUDE ACCOUNTS row.
     RenameAccount(usize),
-    /// `o` on a CLAUDE ACCOUNTS row.
-    SignOut(usize),
+    /// `b` on a CLAUDE ACCOUNTS row.
+    LinkBrowser(usize),
     /// `⌫` on a CLAUDE ACCOUNTS row.
     RemoveAccount(usize),
     /// `c` on a CLAUDE ACCOUNTS row: its chip's next tint.
@@ -8860,15 +8832,10 @@ fn apply_setting_at(app: &mut App, tab: usize, index: usize, delta: i32) {
     // A CLAUDE ACCOUNTS row: Enter signs the account in, asking first for
     // the email that fills Claude's login page; ←/→ are its switch, which
     // the cycle below flips like any harness's. **Add account** asks for
-    // the new one's name. Enter on **Open links in** types the browser and
-    // its profile; ←/→ step the browser in the cycle below.
+    // the new one's email.
     if tab == crate::config::accounts_tab() {
         use crate::config::AccountRow;
         let cfg = crate::config::Config::load();
-        if let (Some((id, crate::config::HarnessField::Browser)), 0) = (cfg.agent_row(index), delta)
-        {
-            return open_prompt(app, PromptKind::LinkBrowser { id });
-        }
         match (cfg.account_row(index), delta) {
             (Some(AccountRow::Account(id)), 0) => {
                 return open_prompt(app, PromptKind::ClaudeSignIn { id });
@@ -8876,7 +8843,7 @@ fn apply_setting_at(app: &mut App, tab: usize, index: usize, delta: i32) {
             (Some(AccountRow::Add), 0) => return open_prompt(app, PromptKind::AddClaudeAccount),
             (Some(AccountRow::Add), _) => {
                 if let Some(view) = settings_mut(app) {
-                    view.info("Enter: name a new account");
+                    view.info("Enter: add an account by its email");
                 }
                 return;
             }
@@ -9166,9 +9133,11 @@ pub(crate) fn open_claude_accounts(app: &mut App, id: Option<&str>) {
     reopen_settings(app);
 }
 
-/// `o` on a CLAUDE ACCOUNTS row: sign it out, behind a confirm that
-/// stands in for the overlay — both answers put it back.
-fn confirm_sign_out(app: &mut App, index: usize) {
+/// `⌫` on a CLAUDE ACCOUNTS row: sign an added account out and take it out
+/// of config.json, behind a confirm that says which sessions it strands.
+/// The default account is not orion's to remove, so there it is only
+/// signed out.
+fn confirm_remove_account(app: &mut App, index: usize) {
     let cfg = crate::config::Config::load();
     let Some(crate::config::AccountRow::Account(id)) = cfg.account_row(index) else {
         return;
@@ -9176,49 +9145,73 @@ fn confirm_sign_out(app: &mut App, index: usize) {
     let entry = cfg.effective_harness_by_id(&id);
     let dir = crate::claude_accounts::dir_of(&entry)
         .map_or_else(|| id.clone(), |d| crate::claude_accounts::tilde(&d));
+    let email = crate::claude_accounts::email_of(&entry);
+    let shown = entry.display_label();
+    let (title, message, action) = if !cfg.is_extra_account(&id) {
+        if email.is_none() {
+            if let Some(view) = settings_mut(app) {
+                view.warn("the default account stays — ←/→ switches it off".to_string());
+            }
+            return;
+        }
+        let message = format!(
+            "Sign {shown} out of Claude Code?\nIt is the default account, so it stays on the \
+             list. {dir} keeps its settings\nand history; its sessions can't reach Claude until \
+             it is signed in again."
+        );
+        ("Sign out", message, PendingAction::SignOutClaude { id })
+    } else {
+        let sessions = stranded_by_removing(app, &cfg, &id, email.as_deref());
+        // Its email is what an add finds the dir by.
+        let back = match (&email, crate::claude_accounts::email_to_sign_in(&cfg, &id)) {
+            (Some(email), _) => format!(": add {email} again\nto pick up where it left off."),
+            (None, noted) if !noted.is_empty() => {
+                format!(": add {noted} again\nto pick up where it left off.")
+            }
+            _ => ".\nSign it in first if you may want it back: an account comes back by its \
+                  email."
+                .to_string(),
+        };
+        let ask = match email {
+            Some(_) => format!("Sign {shown} out and remove it from orion?"),
+            None => format!("Remove {shown} from orion?"),
+        };
+        let message = format!("{ask}\n{sessions}\n{dir} keeps its settings and history{back}");
+        (
+            "Remove account",
+            message,
+            PendingAction::RemoveClaudeAccount { id },
+        )
+    };
     app.remember_settings_row(crate::config::accounts_tab(), index);
     app.overlay = Some(Overlay::Confirm(ConfirmDialog {
-        title: "Sign out".into(),
-        message: format!(
-            "Sign {} out of Claude Code?\n{dir} keeps its settings and transcripts; its sessions \
-             can't\nreach Claude until it is signed in again.",
-            entry.display_label()
-        ),
-        action: PendingAction::SignOutClaude { id },
+        title: title.into(),
+        message,
+        action,
         area: ratatui::layout::Rect::default(),
     }));
 }
 
-/// `⌫` on a CLAUDE ACCOUNTS row: take an added account out of
-/// config.json, behind a confirm asking whether its config dir goes to
-/// the Trash too — kept unless `t` says so. The default account is not
-/// orion's to remove: the notice says to switch it off instead.
-fn confirm_remove_account(app: &mut App, index: usize) {
-    let cfg = crate::config::Config::load();
-    let id = match cfg.account_row(index) {
-        Some(crate::config::AccountRow::Account(id)) => id,
-        _ => return,
-    };
-    if !cfg.is_extra_account(&id) {
-        if let Some(view) = settings_mut(app) {
-            view.warn("the default account stays — ←/→ switches it off".to_string());
-        }
-        return;
-    }
-    let entry = cfg.effective_harness_by_id(&id);
-    let dir = crate::claude_accounts::dir_of(&entry)
-        .map_or_else(|| id.clone(), |d| crate::claude_accounts::tilde(&d));
-    // Name what it strands, and where those sessions can go instead.
-    let names: Vec<String> = crate::claude_accounts::sessions_on(&app.tree.agents, &id)
+/// The sessions removing account `id`, signed in as `email`, strands, and
+/// where they can go instead.
+fn stranded_by_removing(
+    app: &App,
+    cfg: &crate::config::Config,
+    id: &str,
+    email: Option<&str>,
+) -> String {
+    let names: Vec<String> = crate::claude_accounts::sessions_on(&app.tree.agents, id)
         .iter()
         .map(|a| a.name.clone())
         .collect();
-    let email = crate::claude_accounts::email_of(&entry);
+    if names.is_empty() {
+        return "No session runs on it.".into();
+    }
     let same = cfg.harness_registry().into_iter().find(|other| {
         other.id != id
-            && email.is_some()
             && crate::claude_accounts::email_of(other)
-                .is_some_and(|e| Some(e.to_lowercase()) == email.as_ref().map(|m| m.to_lowercase()))
+                .zip(email)
+                .is_some_and(|(theirs, ours)| theirs.eq_ignore_ascii_case(ours))
     });
     let how = crate::hints::act(
         &app.keymap,
@@ -9229,112 +9222,37 @@ fn confirm_remove_account(app: &mut App, index: usize) {
         || "Continue on (right-click a session)".to_string(),
         |h| format!("Continue on ({})", h.key),
     );
-    let stranded = crate::claude_accounts::stranded_note(
-        &names,
-        &how,
-        same.as_ref().map(|s| s.display_label()),
-    );
-    let sessions = if stranded.is_empty() {
-        "Its sessions stop resuming until it is added back.".to_string()
-    } else {
-        stranded
-    };
-    app.remember_settings_row(crate::config::accounts_tab(), index);
-    app.overlay = Some(Overlay::Confirm(ConfirmDialog {
-        title: "Remove account".into(),
-        message: format!(
-            "Remove {} ({id}) from orion?\n{sessions}\n{dir} — its login, settings and \
-             transcripts — stays on disk, for an account added by the same name\nto pick \
-             up, unless it goes to the Trash now.",
-            entry.display_label()
-        ),
-        action: PendingAction::RemoveClaudeAccount { id },
-        area: ratatui::layout::Rect::default(),
-    }));
+    crate::claude_accounts::stranded_note(&names, &how, same.as_ref().map(|s| s.display_label()))
 }
 
-/// **Add account**, its name typed: ask whether to share the default
-/// account's setup — when it has any to share — then add it.
-fn ask_to_share(app: &mut App, name: &str) {
-    let cfg = crate::config::Config::load();
-    let new = match crate::claude_accounts::plan_new(&cfg, name) {
-        Ok(new) => new,
+/// **Add account**, its email typed: add it, land on its row and sign it
+/// in over that — or land on the account the email already has.
+fn add_claude_account(app: &mut App, email: &str) {
+    let added = match crate::claude_accounts::add(email) {
+        Ok(added) => added,
         Err(why) => {
             reopen_settings(app);
-            if let Some(view) = settings_mut(app) {
-                view.warn(why);
-            }
-            return;
+            return settings_note(app, Err(why));
         }
     };
-    let shared = crate::claude_accounts::shareable(&cfg);
-    if shared.is_empty() {
-        return add_claude_account(app, new, false);
+    back_on_the_account(app, &added.id, Ok(added.note));
+    if added.sign_in {
+        crate::claude_accounts::sign_in(app, &added.id, Some(email));
     }
-    let from = crate::claude_accounts::default_dir(&cfg)
-        .map_or_else(|| "~/.claude".into(), |d| crate::claude_accounts::tilde(&d));
-    let shown = crate::claude_accounts::tilde(&new.dir);
-    // A dir already there is adopted, login and all: say so before it is.
-    let own = if new.dir.is_dir() {
-        let who = match crate::claude_accounts::dir_state(&new.dir) {
-            Some(crate::claude_accounts::SignIn::As(email)) => format!(", signed in as {email}"),
-            _ => String::new(),
-        };
-        format!(
-            "{shown} is already on this machine{who}: its login, history and transcripts \
-             come with it."
-        )
-    } else {
-        "Its login, history and transcripts stay its own.".to_string()
-    };
-    let named = match new.name.as_str() {
-        "" => new.id.clone(),
-        name => format!("{name} ({})", new.id),
-    };
-    app.overlay = Some(Overlay::Confirm(ConfirmDialog {
-        title: "Add a Claude account".into(),
-        message: format!(
-            "Add {named} in {shown}, and share {from}'s setup with it?\nLinked, so an edit in \
-             either account is an edit in both: {}.\n{own}",
-            shared.join(", ")
-        ),
-        action: PendingAction::AddClaudeAccount(new),
-        area: ratatui::layout::Rect::default(),
-    }));
 }
 
-/// Add `new` — sharing the default account's setup when `share` says so
-/// — and land on its row, the notice saying what happened.
-fn add_claude_account(app: &mut App, new: crate::claude_accounts::NewAccount, share: bool) {
-    let result = crate::claude_accounts::add(&new, share);
-    open_claude_accounts(app, Some(&new.id));
-    crate::claude_accounts::request_refresh(app, true);
-    settings_note(app, result);
-}
-
-/// Remove account `id` — its config dir to the Trash when `trash` says
-/// so — and land back on the section.
-fn remove_claude_account(app: &mut App, id: &str, trash: bool) {
-    // The Trash would take the transcripts of the sessions still on it.
-    let left = crate::claude_accounts::sessions_on(&app.tree.agents, id).len();
-    if trash && left > 0 {
-        open_claude_accounts(app, Some(id));
-        let sessions = match left {
-            1 => "1 session still runs".to_string(),
-            n => format!("{n} sessions still run"),
-        };
-        return settings_note(
-            app,
-            Err(format!(
-                "kept {id}: {sessions} on it, transcripts in its dir — \
-                 continue them on another account first, or remove it without the Trash"
-            )),
-        );
-    }
-    let result = crate::claude_accounts::remove(id, trash);
+/// Take account `id` out, land back on the section, and sign it out.
+fn remove_claude_account(app: &mut App, id: &str) {
+    let removed = crate::claude_accounts::remove(id);
     open_claude_accounts(app, None);
     crate::claude_accounts::request_refresh(app, true);
-    settings_note(app, result);
+    let note = removed.map(|removed| {
+        if let Some(command) = removed.sign_out {
+            crate::claude_accounts::sign_out_removed(app, command);
+        }
+        removed.note
+    });
+    settings_note(app, note);
 }
 
 /// The answer of an account verb in the overlay's notice: what happened,
@@ -9348,8 +9266,8 @@ fn settings_note(app: &mut App, result: Result<String, String>) {
     }
 }
 
-/// `r`'s name typed: give account `id` it — only the name; its id and dir
-/// stay — and land back on its row, the cards renamed at the next read.
+/// `r`'s nickname typed: give account `id` it — its id and dir stay — and
+/// land back on its row, the cards renamed at the next read.
 fn rename_claude_account(app: &mut App, id: &str, name: &str) {
     let result = crate::claude_accounts::rename(id, name);
     back_on_the_account(app, id, result);
@@ -9656,7 +9574,7 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
             reopen_settings(app);
             crate::claude_accounts::sign_in(app, &id, Some(&value));
         }
-        PromptKind::AddClaudeAccount => ask_to_share(app, &value),
+        PromptKind::AddClaudeAccount => add_claude_account(app, &value),
         PromptKind::RenameClaudeAccount { id } => rename_claude_account(app, &id, &value),
         PromptKind::AccountChipMark { id } => {
             let result = crate::claude_accounts::set_chip_mark(&id, &value);
@@ -9666,26 +9584,7 @@ fn submit_prompt(app: &mut App, prompt: PromptDialog, out: &mut Vec<ClientReques
             crate::automations::settings_tab::write_text(app, which, row, &value)
         }
         PromptKind::LinkBrowser { id } => {
-            let mut cfg = crate::config::Config::load();
-            cfg.set_link_browser(&id, crate::open_url::parse(&value));
-            let saved = save_config(app, &cfg);
-            reopen_settings(app);
-            if saved {
-                let asks = crate::open_url::needs_accessibility(cfg.link_browser(&id));
-                if asks {
-                    crate::accessibility::ask();
-                }
-                let shown = cfg.agent_value(&id, crate::config::HarnessField::Browser);
-                if let Some(view) = settings_mut(app) {
-                    view.info(match asks {
-                        true => format!(
-                            "So Orion can open that profile's window, {}",
-                            crate::accessibility::WHERE
-                        ),
-                        false => format!("Open links in: {shown}"),
-                    });
-                }
-            }
+            link_browser::choose(app, &id, crate::open_url::parse(&value))
         }
     }
 }
@@ -9738,14 +9637,13 @@ fn run_pending_action(app: &mut App, action: PendingAction, out: &mut Vec<Client
         PendingAction::DeletePreset { index } => crate::presets_tab::delete(app, index),
         PendingAction::RestorePresetText { index } => crate::presets_tab::restore(app, index),
         PendingAction::ResetSettings => reset_settings(app),
-        PendingAction::AddClaudeAccount(new) => add_claude_account(app, new, true),
         PendingAction::SignOutClaude { id } => {
             // The overlay goes back under the modal, so its row reads the
             // account again once `claude auth logout` exits.
             reopen_settings(app);
             crate::claude_accounts::sign_out(app, &id);
         }
-        PendingAction::RemoveClaudeAccount { id } => remove_claude_account(app, &id, false),
+        PendingAction::RemoveClaudeAccount { id } => remove_claude_account(app, &id),
         PendingAction::Quit => app.should_quit = true,
         PendingAction::Restart => {
             app.restart = true;
@@ -9869,6 +9767,8 @@ fn confirm_force_delete_worktrees(app: &App, ids: Vec<WorktreeId>, files: usize)
 fn run_menu_action(app: &mut App, action: MenuAction, out: &mut Vec<ClientRequest>) {
     match action {
         MenuAction::Attach(sref) => activate::attach(app, sref, out),
+        MenuAction::SetLinkBrowser { id, browser } => link_browser::choose(app, &id, browser),
+        MenuAction::TypeLinkBrowser(id) => open_prompt(app, PromptKind::LinkBrowser { id }),
         MenuAction::RestartAgent(id) => {
             send(app, out, |req_id| ClientRequest::RestartAgent {
                 req_id,
@@ -10718,7 +10618,7 @@ fn leave_terminal_lock(app: &mut App) {
 /// failure would read as "orion did nothing". A pull request is marked
 /// read on the way out: the conversation is about to be on screen, so the
 /// row's unread count starts again from here. `account` is the session's
-/// the link belongs to, whose **Open links in** picks the browser
+/// the link belongs to, whose account picks the browser
 /// ([`crate::open_url`]); None for the default browser.
 pub(crate) fn open_link(
     app: &mut App,
@@ -27490,8 +27390,8 @@ mod tests {
         });
     }
 
-    /// **Open links in** on a browser this Mac doesn't have: the footer
-    /// offers `i`, and `i` then Enter run its Homebrew cask in the modal.
+    /// An account whose links open in a browser this Mac doesn't have: its
+    /// row says so and offers `i`, and `i` then Enter run its Homebrew cask in the modal.
     #[test]
     fn settings_installs_a_missing_link_browser() {
         with_config_json(
@@ -27499,18 +27399,17 @@ mod tests {
             || {
                 let dir = tempfile::tempdir().unwrap();
                 std::fs::write(dir.path().join("brew"), "#!/bin/sh\n").unwrap();
+                std::fs::write(dir.path().join("claude"), "#!/bin/sh\n").unwrap();
                 let path = std::env::join_paths([dir.path()]).unwrap();
                 crate::config::with_search_path(path, || {
-                    let (tab, row) =
-                        crate::config::locate_agent("claude", crate::config::HarnessField::Browser)
-                            .unwrap();
+                    let (tab, row) = crate::config::locate_accounts();
                     let mut app = App::new();
                     let mut out = Vec::new();
                     app.overlay = Some(Overlay::Settings(SettingsView::new(tab, row, false)));
                     let mut terminal = Terminal::new(TestBackend::new(140, 34)).unwrap();
                     terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
                     let text = buffer_text(&terminal);
-                    assert!(text.contains("Vivaldi · not installed"), "{text}");
+                    assert!(text.contains("links in Vivaldi · not installed"), "{text}");
                     assert!(text.contains("i install"), "{text}");
 
                     press(&mut app, KeyCode::Char('i'), KeyModifiers::NONE, &mut out);
@@ -28622,52 +28521,85 @@ mod tests {
         });
     }
 
-    /// `o` signs an account out behind a confirm; `Esc` there changes
-    /// nothing and lands back on the row.
+    /// `⌫` on the default account, which stays on the list, signs it out
+    /// behind a confirm; `Esc` there changes nothing and lands back on the
+    /// row.
     #[test]
-    fn o_signs_an_account_out_behind_a_confirm() {
-        with_two_accounts(|_| {
+    fn backspace_on_the_default_account_signs_it_out() {
+        with_two_accounts(|root| {
             let mut app = App::new();
             let mut out = Vec::new();
             open_account_row(&mut app, 0, &mut out);
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
+            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
             assert!(matches!(&app.overlay, Some(Overlay::Confirm(c))
                 if c.action == PendingAction::SignOutClaude { id: "claude".into() }));
             press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
             assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
             assert!(crate::claude_accounts::take_ran().is_empty());
-            press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE, &mut out);
+            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
             let ran = crate::claude_accounts::take_ran();
             assert_eq!(ran.len(), 1);
             assert_eq!(ran[0].args, ["auth", "logout"]);
             assert!(ran[0].env.is_empty(), "the default account's own dir");
-        });
-    }
 
-    /// `⌫` removes an added account behind a confirm that keeps its dir
-    /// unless asked; the default account is not orion's to remove.
-    #[test]
-    fn backspace_removes_an_added_account_and_keeps_its_dir() {
-        with_two_accounts(|root| {
-            let mut app = App::new();
-            let mut out = Vec::new();
-            open_account_row(&mut app, 0, &mut out);
+            // Signed out, there is nothing left to do to it.
+            std::fs::write(root.join(".claude.json"), "{}").unwrap();
+            crate::claude_accounts::refresh_now();
             press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
             assert!(settings_view(&app)
                 .notice
                 .as_ref()
                 .is_some_and(|(n, _)| n.contains("the default account stays")));
-            press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
+        });
+    }
+
+    /// `⌫` on an added account signs it out and takes it off the list in
+    /// one go, behind a confirm that names the sessions still on it; its
+    /// dir stays.
+    #[test]
+    fn backspace_removes_an_added_account_and_signs_it_out() {
+        with_two_accounts(|root| {
+            std::fs::write(
+                root.join(".claude-2/.claude.json"),
+                r#"{"oauthAccount": {"emailAddress": "c@d.co"}}"#,
+            )
+            .unwrap();
+            crate::claude_accounts::refresh_now();
+            let mut app = App::new();
+            let mut out = Vec::new();
+            on_the_second_account(&mut app);
+            app.tree.agents[0].name = "fix the build".into();
+            open_account_row(&mut app, 1, &mut out);
             press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
             assert!(matches!(&app.overlay, Some(Overlay::Confirm(c))
                 if c.action == PendingAction::RemoveClaudeAccount { id: "claude-2".into() }));
+            let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+            let text = buffer_text(&terminal);
+            for needle in [
+                "Sign c@d.co out and remove it from orion?",
+                "1 session runs on it — fix the build",
+                "~/.claude-2 keeps its settings and history",
+                "Enter/y remove",
+            ] {
+                assert!(text.contains(needle), "{needle}:\n{text}");
+            }
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
             assert!(matches!(app.overlay, Some(Overlay::Settings(_))));
             assert!(crate::config::Config::load().claude_accounts.is_empty());
-            assert!(root.join(".claude-2").is_dir(), "kept unless asked");
+            let ran = crate::claude_accounts::take_ran();
+            assert_eq!(ran.len(), 1);
+            assert_eq!(ran[0].args, ["auth", "logout"]);
+            assert_eq!(
+                ran[0].env,
+                [(
+                    "CLAUDE_CONFIG_DIR".to_string(),
+                    root.join(".claude-2").display().to_string()
+                )]
+            );
+            assert!(root.join(".claude-2").is_dir(), "its history stays");
             assert_eq!(
                 settings_view(&app).selected,
                 crate::config::ACCOUNTS_HEAD.len(),
@@ -28676,44 +28608,66 @@ mod tests {
         });
     }
 
-    /// **Add account**: a name, then whether to share the default
-    /// account's setup — `n` adds it empty — and the cursor lands on it.
+    /// **Add account** asks for an email and nothing else: the account is
+    /// there, sharing the default one's setup, with its sign-in running
+    /// over its row. An email already here lands on its account, and what
+    /// is no email is refused in the notice.
     #[test]
-    fn add_account_names_it_then_asks_to_share() {
+    fn add_account_asks_for_an_email_and_signs_it_in() {
         with_two_accounts(|root| {
             std::fs::write(root.join(".claude/CLAUDE.md"), "be terse").unwrap();
             let mut app = App::new();
             let mut out = Vec::new();
+            let notice = |app: &App| {
+                settings_view(app)
+                    .notice
+                    .clone()
+                    .map_or(String::new(), |(n, _)| n)
+            };
             open_account_row(&mut app, 2, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Prompt(p))
-                if p.kind == PromptKind::AddClaudeAccount));
-            type_text(&mut app, "work", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(matches!(&app.overlay, Some(Overlay::Confirm(c))
-                if matches!(&c.action, PendingAction::AddClaudeAccount(new) if new.id == "claude-work")));
-            press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE, &mut out);
+            let mut add = |app: &mut App, email: &str| {
+                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+                assert!(matches!(&app.overlay, Some(Overlay::Prompt(p))
+                    if p.kind == PromptKind::AddClaudeAccount));
+                type_text(app, email, &mut out);
+                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+            };
+            add(&mut app, "me@corp.co");
+            let ran = crate::claude_accounts::take_ran();
+            assert_eq!(ran.len(), 1);
+            assert_eq!(ran[0].args, ["auth", "login", "--email", "me@corp.co"]);
             let cfg = crate::config::Config::load();
-            assert_eq!(cfg.claude_accounts.last().unwrap().id, "claude-work");
-            assert!(root.join(".claude-work").is_dir());
+            assert_eq!(cfg.claude_accounts[1].id, "claude-me-corp-co");
+            assert!(root.join(".claude-me-corp-co/CLAUDE.md").is_symlink());
+            let first = crate::config::ACCOUNTS_HEAD.len();
+            assert_eq!(settings_view(&app).selected, first + 2, "on its own row");
+            assert!(notice(&app).contains("added me@corp.co"));
+
+            // That sign-in was closed: Enter has the email ready.
+            press(
+                &mut app,
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+                &mut Vec::new(),
+            );
             assert!(
-                !root.join(".claude-work/CLAUDE.md").exists(),
-                "started empty"
+                matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.input.as_str() == "me@corp.co")
             );
-            assert_eq!(
-                settings_view(&app).selected,
-                crate::config::ACCOUNTS_HEAD.len() + 2,
-                "on its own row"
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut Vec::new());
+
+            press(
+                &mut app,
+                KeyCode::Char('j'),
+                KeyModifiers::NONE,
+                &mut Vec::new(),
             );
-            // A name the registry already holds is refused in the notice.
-            press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            type_text(&mut app, "2", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(settings_view(&app)
-                .notice
-                .as_ref()
-                .is_some_and(|(n, _)| n.contains("`claude-2` is already a harness")));
+            add(&mut app, "work");
+            assert!(notice(&app).contains("`work` is no email"));
+            add(&mut app, "a@b.co");
+            assert_eq!(settings_view(&app).selected, first, "the default account");
+            assert!(notice(&app).contains("a@b.co is already signed in"));
+            assert_eq!(crate::config::Config::load().claude_accounts.len(), 2);
+            assert!(crate::claude_accounts::take_ran().is_empty());
         });
     }
 
@@ -28750,16 +28704,15 @@ mod tests {
             let text = buffer_text(&terminal);
             for needle in [
                 "Claude accounts",
-                "Claude (a@b.co)",
-                " A  Claude (a@b.co)",
+                " A  a@b.co",
                 "[on · ~/.claude · same as ~/.claude-2]",
-                " 2  Claude (a@b.co)",
+                " 2  a@b.co",
                 "[on · ~/.claude-2 · same as ~/.claude]",
                 "Add account",
                 "⚠ ~/.claude and ~/.claude-2 are signed in as one account,",
                 "private browser window",
-                "Claude (a@b.co) · ~/.claude-2",
-                "Enter sign in · r rename · o sign out",
+                "a@b.co · ~/.claude-2",
+                "Enter sign in · r nickname · b browser · ⌫ sign out",
             ] {
                 assert!(text.contains(needle), "{needle}:\n{text}");
             }
@@ -28825,84 +28778,148 @@ mod tests {
         });
     }
 
-    /// Enter on an account's **Open links in** asks for the browser and a
-    /// profile after it, prefilled with the one it has; Enter saves it to
-    /// `harnesses.<id>.browser` and puts the overlay back on the row, and
-    /// an empty answer is the default browser again.
+    /// `b` on an account lists this Mac's browsers with their profiles, the
+    /// one it has ticked and under the cursor; Enter saves the pick to
+    /// `harnesses.<id>.browser` and Esc keeps it, both back on the row,
+    /// which says it.
     #[test]
-    fn enter_on_open_links_in_types_the_browser_and_profile() {
-        with_two_accounts(|_| {
-            use crate::config::{locate_agent, HarnessField};
-            let mut app = App::new();
-            let mut out = Vec::new();
-            let (tab, row) = locate_agent("claude-2", HarnessField::Browser).unwrap();
-            open_settings_on(&mut app, tab, &mut out);
-            while settings_view(&app).selected < row {
-                press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE, &mut out);
-            }
-            let mut terminal = Terminal::new(TestBackend::new(140, 60)).unwrap();
-            terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
-            let text = buffer_text(&terminal);
-            assert!(text.contains("Open links in"), "{text}");
-            assert!(text.contains("Enter type browser and profile"), "{text}");
+    fn b_on_an_account_picks_its_links_browser() {
+        use crate::safari_profile::Listed;
+        with_two_accounts(|root| {
+            crate::open_url::with_installed(&["Chrome"], || {
+                crate::browser_profiles::write_chrome(
+                    root,
+                    &[("Default", "Home"), ("Profile 1", "Work")],
+                );
+                let mut app = App::new();
+                let mut out = Vec::new();
+                let menu = |app: &App| -> (Vec<String>, usize) {
+                    match &app.overlay {
+                        Some(Overlay::Menu(m)) => {
+                            (m.items.iter().map(|i| i.label.clone()).collect(), m.hover)
+                        }
+                        other => panic!("no list: {other:?}"),
+                    }
+                };
+                let stored = || {
+                    let cfg = crate::config::Config::load();
+                    crate::open_url::name(cfg.link_browser("claude-2"))
+                };
+                open_account_row(&mut app, 1, &mut out);
+                let row = settings_view(&app).selected;
+                press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
+                assert_eq!(
+                    menu(&app),
+                    (
+                        [
+                            "Default browser ✓",
+                            "Safari",
+                            "Chrome",
+                            "Chrome · Home",
+                            "Chrome · Work",
+                            "Type a browser and profile…"
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                        0
+                    )
+                );
+                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
+                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
 
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p))
-                    if p.kind == PromptKind::LinkBrowser { id: "claude-2".into() }
-                        && p.input.as_str().is_empty()),
-                "{:?}",
-                app.overlay
-            );
-            type_text(&mut app, "chrome Profile 1", &mut out);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            let stored = || {
-                crate::config::Config::load()
-                    .link_browser("claude-2")
-                    .cloned()
-            };
-            assert_eq!(
-                stored(),
-                Some(orion_core::harness::LinkBrowser {
-                    app: "Chrome".into(),
-                    profile: Some("Profile 1".into()),
-                })
-            );
-            assert_eq!(settings_view(&app).selected, row, "back on its row");
+                // Safari answers: its profiles come in above the cursor,
+                // which stays on Chrome.
+                let names = ["Home (Test)", "Work"].map(String::from).to_vec();
+                link_browser::land(&mut app, "claude", Listed::Names(names.clone()));
+                assert_eq!(menu(&app).0.len(), 6, "another account's list");
+                link_browser::land(&mut app, "claude-2", Listed::Names(names));
+                let (rows, hover) = menu(&app);
+                assert_eq!(
+                    rows[1..4],
+                    ["Safari", "Safari · Home (Test)", "Safari · Work"]
+                );
+                assert_eq!(rows[hover], "Chrome");
 
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert!(
-                matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.input.as_str() == "Chrome Profile 1")
-            );
-            for _ in 0.."Chrome Profile 1".len() {
-                press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-            }
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            assert_eq!(stored(), None, "empty is the default browser");
-
-            // A Safari profile may need its window opened, so orion asks
-            // for the permission there and then; a bare Safari never does.
-            let mut answer = |text: &str| {
+                // Letters narrow it, and Enter picks.
+                type_text(&mut app, "work", &mut out);
+                press(&mut app, KeyCode::Down, KeyModifiers::NONE, &mut out);
+                let (rows, hover) = menu(&app);
+                assert_eq!(rows[hover], "Chrome · Work", "{rows:?}");
                 press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-                for _ in 0..40 {
-                    press(&mut app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
-                }
-                type_text(&mut app, text, &mut out);
-                press(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
-            };
-            let ((), asked) = crate::accessibility::without(|| answer("safari"));
-            assert_eq!(asked, 0);
-            let ((), asked) = crate::accessibility::without(|| answer("safari Work"));
-            assert_eq!(asked, 1);
+                assert_eq!(stored(), "Chrome · Work");
+                assert_eq!(settings_view(&app).selected, row, "back on its row");
+                let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+                let text = buffer_text(&terminal);
+                assert!(text.contains("links in Chrome · Work"), "{text}");
+                assert!(!text.contains("Open links in"), "no row of its own: {text}");
+
+                // Ticked next time; Safari closed says how to see more, and
+                // Esc goes back to the row.
+                press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
+                link_browser::land(&mut app, "claude-2", Listed::Closed);
+                let (rows, hover) = menu(&app);
+                assert_eq!(rows[hover], "Chrome · Work ✓");
+                terminal.draw(|f| ui::draw(f, &mut app)).unwrap();
+                let text = buffer_text(&terminal);
+                assert!(text.contains("open it to list its profiles"), "{text}");
+                press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+                assert_eq!(settings_view(&app).selected, row);
+                assert_eq!(stored(), "Chrome · Work");
+            });
         });
     }
 
-    /// `r` asks for a name, prefilled with the one it has; Enter keeps it
-    /// — the id and the dir unmoved — and Esc leaves it. The default
-    /// account is renamed the same way, and an empty name puts it back on
-    /// `Claude`.
+    /// The list's last row types one instead, prefilled with the one it
+    /// has: a profile orion couldn't list, or any app by name. A Safari
+    /// profile asks for the permission its window needs there and then; a
+    /// bare Safari never does.
     #[test]
-    fn r_renames_an_account_and_only_its_name() {
+    fn a_links_browser_can_be_typed() {
+        with_two_accounts(|_| {
+            let mut app = App::new();
+            let mut out = Vec::new();
+            open_account_row(&mut app, 1, &mut out);
+            let row = settings_view(&app).selected;
+            let mut answer = |app: &mut App, was: &str, text: &str| {
+                press(app, KeyCode::Char('b'), KeyModifiers::NONE, &mut out);
+                type_text(app, "type", &mut out);
+                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+                assert!(
+                    matches!(&app.overlay, Some(Overlay::Prompt(p))
+                        if p.kind == PromptKind::LinkBrowser { id: "claude-2".into() }
+                            && p.input.as_str() == was),
+                    "{:?}",
+                    app.overlay
+                );
+                for _ in 0..was.len() {
+                    press(app, KeyCode::Backspace, KeyModifiers::NONE, &mut out);
+                }
+                type_text(app, text, &mut out);
+                press(app, KeyCode::Enter, KeyModifiers::NONE, &mut out);
+                assert_eq!(settings_view(app).selected, row, "back on its row");
+                let cfg = crate::config::Config::load();
+                crate::open_url::typed(cfg.link_browser("claude-2"))
+            };
+            assert_eq!(answer(&mut app, "", "chrome Profile 1"), "Chrome Profile 1");
+            assert_eq!(
+                answer(&mut app, "Chrome Profile 1", ""),
+                "",
+                "empty is the default browser"
+            );
+            let (_, asked) = crate::accessibility::without(|| answer(&mut app, "", "safari"));
+            assert_eq!(asked, 0);
+            let (typed, asked) =
+                crate::accessibility::without(|| answer(&mut app, "Safari", "safari Work"));
+            assert_eq!((typed.as_str(), asked), ("Safari Work", 1));
+        });
+    }
+
+    /// `r` asks for a nickname, prefilled with the one it has; Enter keeps
+    /// it — the id and the dir unmoved — and Esc leaves it. The default
+    /// account takes one the same way, and an empty one leaves its email.
+    #[test]
+    fn r_gives_an_account_a_nickname_and_changes_nothing_else() {
         with_two_accounts(|root| {
             let mut app = App::new();
             let mut out = Vec::new();
@@ -28953,7 +28970,7 @@ mod tests {
             let cfg = crate::config::Config::load();
             assert_eq!(
                 cfg.effective_harness_by_id("claude").display_label(),
-                "Personal (a@b.co)"
+                "a@b.co (Personal)"
             );
             press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE, &mut out);
             for _ in 0.."Personal".len() {
@@ -28963,7 +28980,7 @@ mod tests {
             let cfg = crate::config::Config::load();
             assert_eq!(
                 cfg.effective_harness_by_id("claude").display_label(),
-                "Claude (a@b.co)"
+                "a@b.co"
             );
             assert!(!cfg.harnesses.contains_key("claude"));
         });

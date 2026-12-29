@@ -102,7 +102,7 @@ pub(crate) const GHOSTTY_LINK: &str = "https://ghostty.org/download";
 /// The program [`ghostty_plan`] installs.
 pub const GHOSTTY: &str = "ghostty";
 
-/// Whether `program` is here: a browser **Open links in** names, in an
+/// Whether `program` is here: a browser an account's links open in, in an
 /// Applications folder ([`crate::open_url::installed`]); on PATH — or
 /// Ghostty's app in an Applications folder, which is what ⇧T opens, whatever PATH holds (a
 /// cask install leaves `ghostty` off a PATH without Homebrew's bin). A
@@ -222,7 +222,7 @@ pub fn tailscale_plan(brew: Option<&Path>) -> Plan {
 /// The program [`tailscale_plan`] installs.
 pub const TAILSCALE: &str = "tailscale";
 
-/// How the browser **Open links in** stores as `name` gets onto a Mac:
+/// How the browser an account stores as `name` gets onto a Mac:
 /// its cask. None for one that's installed, or that orion doesn't know.
 pub fn browser_plan(name: &str, brew: Option<&Path>) -> Option<Plan> {
     let (name, cask, link) = crate::open_url::missing_cask(name)?;
@@ -402,8 +402,8 @@ impl Tools {
 }
 
 /// The plan behind a SETTINGS OVERLAY row whose program isn't on PATH —
-/// a CLAUDE ACCOUNT's or a harness's CLI on its Enabled row — or whose
-/// **Open links in** browser isn't on this Mac. None on any other row, or
+/// a CLAUDE ACCOUNT's or a harness's CLI on its Enabled row — or, on an
+/// account whose CLI is there, whose links' browser isn't on this Mac. None on any other row, or
 /// when the program is there.
 pub fn settings_row_plan(
     cfg: &crate::config::Config,
@@ -416,15 +416,14 @@ pub fn settings_row_plan(
         let id = match (cfg.account_row(index), cfg.agent_row(index)) {
             (Some(AccountRow::Account(id)), _) => id,
             (None, Some((id, HarnessField::Enabled))) => id,
-            (None, Some((id, HarnessField::Browser))) => {
-                return tools.browser_plan(&cfg.link_browser(&id)?.app);
-            }
             _ => return None,
         };
         let program = cfg.effective_harness_by_id(&id).program;
-        return (!crate::config::program_installed(&program))
-            .then(|| tools.agent_plan(&program))
-            .flatten();
+        if !crate::config::program_installed(&program) {
+            return tools.agent_plan(&program);
+        }
+        cfg.account_row(index)?;
+        return tools.browser_plan(&cfg.link_browser(&id)?.app);
     }
     let spec = crate::config::setting_at(tab, index)?;
     match spec.kind {

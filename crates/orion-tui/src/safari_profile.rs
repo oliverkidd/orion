@@ -12,6 +12,68 @@
 use std::process::{Command, Stdio};
 
 const SCRIPT: &str = include_str!("safari_profile.applescript");
+const LIST_SCRIPT: &str = include_str!("safari_profiles.applescript");
+
+/// What Safari says of its profiles, for the list a browser is picked from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listed {
+    /// Their names: all of them, or, without ACCESSIBILITY, the ones with a
+    /// window open. Empty when Safari has one profile, or wouldn't say.
+    Names(Vec<String>),
+    /// Safari isn't open to be asked.
+    Closed,
+}
+
+/// Ask Safari for its profiles and wait: a second or so, or for as long as
+/// macOS's AUTOMATION prompt is up.
+pub fn profiles() -> Listed {
+    if crate::accessibility::granted() {
+        match list("menu", from_menu) {
+            Listed::Names(names) if names.is_empty() => {}
+            listed => return listed,
+        }
+    }
+    list("titles", |line| Some(line.to_string()))
+}
+
+/// Run the listing script `how`, each line of its answer read by `name`.
+fn list(how: &str, name: fn(&str) -> Option<String>) -> Listed {
+    let out = Command::new("osascript")
+        .args(["-e", LIST_SCRIPT, "--", how])
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(out) if out.status.success() => read_list(&String::from_utf8_lossy(&out.stdout), name),
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!(how, stderr = stderr.trim(), "Safari's profiles not listed");
+            Listed::Names(Vec::new())
+        }
+        Err(err) => {
+            tracing::warn!(%err, "osascript did not run");
+            Listed::Names(Vec::new())
+        }
+    }
+}
+
+fn read_list(stdout: &str, name: fn(&str) -> Option<String>) -> Listed {
+    if stdout.trim() == "closed" {
+        return Listed::Closed;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for found in stdout.lines().map(str::trim).filter_map(name) {
+        if !found.is_empty() && !names.contains(&found) {
+            names.push(found);
+        }
+    }
+    Listed::Names(names)
+}
+
+/// The profile a `New Work Window` menu item is for. None in another
+/// language, where the windows' titles have to do.
+fn from_menu(label: &str) -> Option<String> {
+    Some(label.strip_prefix("New ")?.strip_suffix(" Window")?.into())
+}
 
 /// Why a link did not open in the profile it was meant for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,21 +191,44 @@ mod tests {
         );
     }
 
-    /// The script compiles, which `osacompile` checks without running it.
+    /// The menu's labels and the windows' titles come to the same names,
+    /// each once, and a closed Safari says so.
+    #[test]
+    fn the_profiles_are_read_off_the_menu_or_the_titles() {
+        let names = |names: &[&str]| Listed::Names(names.iter().map(|n| n.to_string()).collect());
+        assert_eq!(
+            read_list(
+                "New Home (Test) Window\nNew Work Window\nmissing value\n",
+                from_menu
+            ),
+            names(&["Home (Test)", "Work"])
+        );
+        let titles = |line: &str| Some(line.to_string());
+        assert_eq!(
+            read_list("Work\nHome\nWork\n", titles),
+            names(&["Work", "Home"])
+        );
+        assert_eq!(read_list("\n", titles), names(&[]));
+        assert_eq!(read_list("closed\n", titles), Listed::Closed);
+    }
+
+    /// The scripts compile, which `osacompile` checks without running them.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_script_compiles() {
+    fn the_scripts_compile() {
         let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("osacompile")
-            .arg("-o")
-            .arg(dir.path().join("x.scpt"))
-            .args(["-e", SCRIPT])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        for script in [SCRIPT, LIST_SCRIPT] {
+            let out = Command::new("osacompile")
+                .arg("-o")
+                .arg(dir.path().join("x.scpt"))
+                .args(["-e", script])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
