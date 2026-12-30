@@ -1112,7 +1112,7 @@ fn fetched(app: &mut App, which: Automation, projects: Vec<ProjectId>, issues: V
     let shared = &mut app.automations.linear_builder;
     shared.claimed.extend(tickets.iter().map(|t| t.id.clone()));
     let cfg = crate::config::Config::load();
-    let ask = crate::oneshot::factory_account(&cfg).map(|a| intake_ask(&cfg.automations, a));
+    let ask = crate::oneshot::background_account(&cfg).map(|a| intake_ask(&cfg.automations, a));
     tokio::spawn(async move {
         let answer = place(which, tickets, candidates, ask, extras).await;
         let _ = tx.send(super::Answer::LinearBuilder(answer));
@@ -3540,8 +3540,8 @@ mod tests {
 
     /// A session that crashes is relaunched with a short prompt, twice in
     /// six hours; the third crash parks it quietly — no card, listed in
-    /// Needs you as stopped. A usage limit's crash, or one while the
-    /// factory is paused, is left alone.
+    /// Needs you as stopped. A usage limit's crash, or one while every
+    /// account is at its limit, is left alone.
     #[test]
     fn a_crashed_session_is_relaunched_twice_then_parked_quietly() {
         use crate::needs_you::model::CardSource;
@@ -3583,7 +3583,7 @@ mod tests {
             stages::crashed(&[now - 20, now - 10], now - 5, false, now),
             stages::Crashed::GiveUp
         );
-        // A usage limit, or the factory paused at one: left to the pause.
+        // A usage limit, or every account at one: left to the reset.
         assert_eq!(
             stages::crashed(&[], now - 5, true, now),
             stages::Crashed::Leave

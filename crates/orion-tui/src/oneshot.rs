@@ -100,6 +100,9 @@ pub struct Reply {
     pub text: String,
     /// What the ask cost, in US dollars, when the command said.
     pub cost: Option<f64>,
+    /// The account that answered: the ask's own, or the one it moved on
+    /// to past a usage limit.
+    pub account: Account,
 }
 
 /// Whether background work that calls out — a model, `gh`, Linear — is
@@ -119,15 +122,20 @@ impl Account {
             label: entry.display_label().to_string(),
         }
     }
+
+    /// Whether `other` is this account, whatever either is called.
+    pub fn same_login(&self, other: &Account) -> bool {
+        self.program == other.program && self.env == other.env
+    }
 }
 
 /// The account `cfg` answers an automation `preset`'s asks through: the
 /// Claude account the preset pins (`Config::review_account`), or the
-/// factory account when it follows the box ([`factory_account`]). None
+/// background account when it follows the box ([`background_account`]). None
 /// with no Claude account switched on.
 pub fn account_for(cfg: &Config, preset: &AgentPreset) -> Option<Account> {
     match preset.follows_box() {
-        true => factory_account(cfg),
+        true => background_account(cfg),
         false => through(
             cfg,
             orion_core::harness::registry_id(preset.kind, preset.custom_harness.as_deref()),
@@ -135,12 +143,12 @@ pub fn account_for(cfg: &Config, preset: &AgentPreset) -> Option<Account> {
     }
 }
 
-/// The factory's own account — what the harvest, the backfill and a
-/// ticket's intake ask through: **Factory account** in Settings ›
-/// Factory, else the default agent's (`automations::account::ask_entry`).
-/// None with no Claude account switched on.
-pub fn factory_account(cfg: &Config) -> Option<Account> {
-    crate::automations::account::ask_entry(cfg).map(|entry| Account::of(&entry))
+/// The background account — what the harvest, the backfill and a ticket's
+/// intake ask through: **Background account** in Settings › Factory, else
+/// the default agent's (`automations::account::picked`). None with no
+/// Claude account switched on.
+pub fn background_account(cfg: &Config) -> Option<Account> {
+    crate::automations::account::picked(cfg).map(|entry| Account::of(&entry))
 }
 
 /// The default agent's Claude account — what an ask with no preset of its
@@ -164,24 +172,50 @@ pub async fn run(ask: Ask) -> Result<Reply, String> {
 }
 
 /// [`run`], in `cwd` when given, with `tools` (`Read,Grep,Glob`) allowed
-/// and nothing else; None allows none. While the factory is paused on the
-/// ask's account the ask is refused at once with the pause's line; an ask
-/// on the factory's account refused for a usage limit pauses it
-/// (`automations::limit`).
+/// and nothing else; None allows none. An account at its usage limit is
+/// stepped past to the next Claude account in Settings' order
+/// (`automations::account::asks_in_order`), before the ask or as it is
+/// refused; with every one at its limit, that is the failure
+/// (`automations::limit::all_line`). Any other failure is the ask's.
 pub(crate) async fn run_in(
     ask: Ask,
     cwd: Option<&Path>,
     tools: Option<&str>,
 ) -> Result<Reply, String> {
-    if let Some(why) = crate::automations::limit::refusal(&ask.account) {
-        return Err(why);
+    past_limits(&ask.account, |account| {
+        let one = Ask {
+            account,
+            ..ask.clone()
+        };
+        run_cli(one, cwd, tools)
+    })
+    .await
+}
+
+/// `ask` put to `first`, then to each account after it while they refuse
+/// it for a usage limit ([`run_in`]).
+pub(crate) async fn past_limits<F: std::future::Future<Output = Result<Reply, String>>>(
+    first: &Account,
+    ask: impl Fn(Account) -> F,
+) -> Result<Reply, String> {
+    use crate::automations::{account, limit};
+    let mut refused = None;
+    for account in account::asks_in_order(&Config::load(), first) {
+        if limit::held().iter().any(|p| p.is_on(&account)) {
+            continue;
+        }
+        match ask(account.clone()).await {
+            Err(why) if limit::is_limit(&why) => {
+                limit::note_refusal(&account, &why);
+                refused = Some(why);
+            }
+            reply => return reply.map(|reply| Reply { account, ..reply }),
+        }
     }
-    let account = ask.account.clone();
-    let reply = run_cli(ask, cwd, tools).await;
-    if let Err(why) = &reply {
-        crate::automations::limit::note_refusal(&account, why);
-    }
-    reply
+    let held = limit::held();
+    let all = account::all_held(&Config::load(), &held).unwrap_or(held);
+    let every = limit::all_line(&all, chrono::Local::now());
+    Err(every.or(refused).unwrap_or_default())
 }
 
 /// What every ask adds so that it runs as the CLI alone, not as the
@@ -305,6 +339,7 @@ pub fn parse_reply(json: &str) -> Result<Reply, String> {
     Ok(Reply {
         text: text.to_string(),
         cost: answer.get("total_cost_usd").and_then(|c| c.as_f64()),
+        account: Account::default(),
     })
 }
 
@@ -459,7 +494,8 @@ mod tests {
             reply,
             Reply {
                 text: "hi".into(),
-                cost: Some(0.25)
+                cost: Some(0.25),
+                account: Account::default(),
             }
         );
     }

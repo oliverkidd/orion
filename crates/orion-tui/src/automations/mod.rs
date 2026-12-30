@@ -297,7 +297,7 @@ pub struct Engine {
     pub linear_builder: linear_builder::Shared,
     /// Meeting takeaways' meetings, and its looks and reads under way.
     pub meetings: meeting_takeaways::Shared,
-    /// The factory account's move under way, and the pause at its limit.
+    /// The accounts at their usage limit, and the sessions going on past one.
     pub account: account::State,
 }
 
@@ -378,9 +378,10 @@ pub fn with_runner<T>(
     Some(out)
 }
 
-/// The automations' turn (the `Automations` CHORE): the factory account's turn first ([`account::tick`]),
-/// then every runner of an automation that is on looks for work — none
-/// while the factory is paused at its account's limit ([`limit`]). The
+/// The automations' turn (the `Automations` CHORE): the background
+/// account's turn first ([`account::tick`]), then every runner of an
+/// automation that is on looks for work — none while every Claude account
+/// is at its limit ([`paused`]). The
 /// bug fixer and the feature builder share one ledger: it is brought up
 /// to date once before they look, and the Linear writes they made are
 /// sent once after.
@@ -394,7 +395,10 @@ pub fn tick(app: &mut App, out: &mut Vec<ClientRequest>) {
     }
     // Cards whose work moved on close themselves, here and on Slack.
     crate::factory::cards::reconcile(app);
-    let paused = app.automations.account.paused.is_some();
+    let paused = paused(app);
+    if !paused {
+        crate::week_review::resend_held(app);
+    }
     for which in Automation::ALL {
         if app.automations.is_on(which) && !paused {
             with_runner(app, which, |runner, app| runner.tick(app, out));
@@ -427,14 +431,13 @@ pub fn running(app: &App) -> usize {
 
 /// Whether `which` stands outside the cap: the PR fixer mends pull
 /// requests already open, so it never waits for a place and holds none.
-/// Only the factory's pause at its account's limit ([`paused`]) holds it
-/// back.
+/// Only every Claude account at its limit ([`paused`]) holds it back.
 pub const fn uncapped(which: Automation) -> bool {
     matches!(which, Automation::PrFixer)
 }
 
-/// Whether the factory is paused at its account's usage limit
-/// ([`limit`]): nothing starts, the PR fixer included.
+/// Whether every Claude account is at its usage limit ([`limit`]):
+/// nothing starts, the PR fixer included.
 pub fn paused(app: &App) -> bool {
     app.automations.account.paused.is_some()
 }
@@ -469,8 +472,8 @@ pub(crate) fn on_task(agent: &Agent) -> bool {
     occupies(agent) || agent.status == AgentStatus::NeedsFeedback
 }
 
-/// Whether one more capped automation's session may start: the factory
-/// not paused at its account's limit ([`paused`]), and under the cap. The
+/// Whether one more capped automation's session may start: an account
+/// with room for it ([`paused`]), and under the cap. The
 /// PR fixer asks only [`paused`] ([`uncapped`]).
 pub fn may_start(app: &App) -> bool {
     !paused(app) && running(app) < app.automations.settings.cap()
@@ -855,8 +858,8 @@ mod tests {
     }
 
     /// The PR fixer stands outside the cap: its sessions at work, and its
-    /// creates on their way, hold no place — and only the factory's pause
-    /// at its account's limit holds it back.
+    /// creates on their way, hold no place — and only every
+    /// account at its limit holds it back.
     #[test]
     fn the_pr_fixer_neither_waits_for_nor_holds_a_place() {
         let mut app = App::new();

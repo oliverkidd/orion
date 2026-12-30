@@ -20,8 +20,8 @@
 //! A usage limit stops it at the first pull request it refuses
 //! ([`harvest_each`]): what was harvested is committed and proposed, and
 //! the rest wait for a run after the reset — none of them is tried
-//! against a limit that would refuse it too. The factory pauses on that
-//! account (`crate::automations::limit`).
+//! against a limit that would refuse it too. By then every Claude account
+//! is at its limit: an ask moves on past one that is (`oneshot::run_in`).
 
 use std::path::Path;
 

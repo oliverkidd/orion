@@ -260,7 +260,7 @@ pub(crate) struct ClaudeCli {
 }
 
 impl ClaudeCli {
-    /// The factory's Claude account (`oneshot::factory_account`), when one
+    /// The background account (`oneshot::background_account`), when one
     /// is on and its CLI is installed — and never while `ORION_AGENT_CMD`
     /// stands in for the agents (orion's own tests).
     pub(crate) fn from_config() -> Result<Self, String> {
@@ -268,7 +268,7 @@ impl ClaudeCli {
             return Err("off while ORION_AGENT_CMD stands in for the agents".into());
         }
         let cfg = crate::config::Config::load();
-        let account = oneshot::factory_account(&cfg)
+        let account = oneshot::background_account(&cfg)
             .ok_or("no Claude account is switched on — Settings → Accounts")?;
         if !crate::config::program_installed(&account.program) {
             return Err(format!("{} is not on your PATH", account.program));

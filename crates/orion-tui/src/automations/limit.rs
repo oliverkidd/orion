@@ -1,24 +1,20 @@
-//! THE FACTORY AT ITS LIMIT: when the account the factory runs on
-//! ([`super::account`]) reports a usage limit — a model ask refused with
-//! `You've hit your weekly limit · resets Nov 20, 9am`, or a factory
-//! session stopped with a `usage_limit` — the factory pauses until that
-//! limit resets:
+//! ACCOUNTS AT THEIR LIMIT: which Claude accounts have hit a usage limit,
+//! and until when — read off a model ask refused with `You've hit your
+//! weekly limit · resets Nov 20, 9am`, or a session stopped with a
+//! `usage_limit` ([`note`]). Background work steps past an account held
+//! here to the next one (`super::account`):
 //!
-//! - **Nothing new starts.** No automation starts a session
-//!   (`super::may_start`) and no runner looks for work (`super::tick`);
-//!   an ask on the paused account is refused at once with the pause's
-//!   own line ([`refusal`], in `oneshot::run_in`), so the backfill and a
-//!   queued harvest stop at the first limit rather than failing every
-//!   pull request after it.
-//! - **One notice.** The app says it once, in orion, never in Slack, and
-//!   offers to move the factory to the next account (`super::account`).
-//!   orion never switches accounts on its own.
-//! - **It lifts itself.** Past the reset time the pause reads as none
-//!   ([`current`]), and the factory carries on where it was.
+//! - **An ask** moves on inside `oneshot::run_in`; a **session** launches
+//!   on, or is carried to, the next account by `super::account`.
+//! - **Every account held**: nothing starts (`super::may_start`), no
+//!   runner looks for work (`super::tick`), and an ask is refused with
+//!   [`all_line`], until the first of them resets ([`next_reset`]).
+//! - **It lifts itself.** Past its reset an account is no longer held
+//!   ([`held_at`]), and work goes back to it.
 //!
-//! The pause lives in `<data_dir>/automations/factory-pause.json`, so the
+//! They live in `<data_dir>/automations/account-limits.json`, so the
 //! `orion knowledge backfill` command — another process — and the app see
-//! the same one.
+//! the same ones.
 
 use std::path::PathBuf;
 
@@ -27,11 +23,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::oneshot::Account;
 
-/// How long the factory waits when a limit says no reset time it can
-/// read: then it tries again, and pauses again if the limit still holds.
+/// How long an account is held when its limit says no reset time orion
+/// can read: then it is tried again, and held again if the limit is.
 pub const UNREAD_RESET: Duration = Duration::hours(1);
 
-/// The factory paused on one account.
+/// One account held at its usage limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
     /// The account's registry id (`claude`, `claude-2`).
@@ -39,7 +35,7 @@ pub struct Pause {
     /// What the screens call it: `Work (a@b.co)`.
     pub label: String,
     /// The account's CLI and its environment, as an ask on it runs them
-    /// (`oneshot::Account`): what [`refusal`] knows it by.
+    /// (`oneshot::Account`): what [`Pause::is_on`] knows it by.
     pub program: String,
     pub env: Vec<(String, String)>,
     /// When the limit resets, in ms since the epoch.
@@ -49,8 +45,8 @@ pub struct Pause {
 }
 
 impl Pause {
-    /// The factory paused on the account registered as `account`, asked
-    /// through `ask`, for what was `said` at `at`: the reset read from it
+    /// The account registered as `account`, asked through `ask`, held for
+    /// what was `said` at `at`: the reset read from it
     /// as of then, else [`UNREAD_RESET`] after.
     pub fn of(account: &str, ask: &Account, said: &str, at: DateTime<Local>) -> Self {
         let until_ms = reset_at(said, at).unwrap_or_else(|| (at + UNREAD_RESET).timestamp_millis());
@@ -64,7 +60,7 @@ impl Pause {
         }
     }
 
-    /// Whether an ask through `ask` is one on this paused account.
+    /// Whether an ask through `ask` is one on this account.
     pub fn is_on(&self, ask: &Account) -> bool {
         self.program == ask.program && self.env == ask.env
     }
@@ -74,20 +70,16 @@ impl Pause {
         when(self.until_ms, now)
     }
 
-    /// The pause's own line: what a refused ask says.
+    /// `Work is at its limit until 3:45pm`.
     pub fn line(&self, now: DateTime<Local>) -> String {
-        format!(
-            "{} is at its limit until {}, so the factory is paused",
-            self.label,
-            self.until(now)
-        )
+        format!("{} is at its limit until {}", self.label, self.until(now))
     }
 }
 
 /// Whether `why` — a refused ask's reason, a session's limit line — is a
 /// usage limit: Claude's `You've hit your … limit · resets …`, `… limit
 /// reached ∙ resets …`, `Claude AI usage limit reached|<epoch>`, running
-/// out of extra usage — or the factory's own pause ([`Pause::line`]).
+/// out of extra usage — or orion's own words for one ([`all_line`]).
 pub fn is_limit(why: &str) -> bool {
     let why = why.to_ascii_lowercase();
     if why.contains("out of extra usage") {
@@ -291,15 +283,15 @@ pub fn when(when_ms: i64, now: DateTime<Local>) -> String {
     }
 }
 
-// ---- the pause on disk ----
+// ---- the accounts held, on disk ----
 
 #[cfg(test)]
 thread_local! {
     static TEST_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Run `f` with the pause kept at `path`. Under test, with none named,
-/// nothing is kept: a test never reads or writes the real one.
+/// Run `f` with the held accounts kept at `path`. Under test, with none
+/// named, nothing is kept: a test never reads or writes the real ones.
 #[cfg(test)]
 pub fn with_file<T>(path: PathBuf, f: impl FnOnce() -> T) -> T {
     let before = TEST_FILE.with(|p| p.replace(Some(path)));
@@ -315,80 +307,87 @@ fn file() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        Some(super::state_dir().join("factory-pause.json"))
+        Some(super::state_dir().join("account-limits.json"))
     }
 }
 
-/// The pause as it stands, while its reset is still ahead of `now`.
-pub fn current_at(now: DateTime<Local>) -> Option<Pause> {
-    let text = std::fs::read_to_string(file()?).ok()?;
-    let pause: Pause = serde_json::from_str(&text).ok()?;
-    (pause.until_ms > now.timestamp_millis()).then_some(pause)
+/// The accounts whose reset is still ahead of `now`.
+pub fn held_at(now: DateTime<Local>) -> Vec<Pause> {
+    let read = || {
+        let text = std::fs::read_to_string(file()?).ok()?;
+        serde_json::from_str::<Vec<Pause>>(&text).ok()
+    };
+    let mut held = read().unwrap_or_default();
+    held.retain(|p| p.until_ms > now.timestamp_millis());
+    held
 }
 
-/// The pause as it stands now.
-pub fn current() -> Option<Pause> {
-    current_at(Local::now())
+/// The accounts held now.
+pub fn held() -> Vec<Pause> {
+    held_at(Local::now())
 }
 
-/// Keep `pause`.
-pub fn set(pause: &Pause) {
+/// The first of `held` to reset.
+pub fn next_reset(held: &[Pause]) -> Option<&Pause> {
+    held.iter().min_by_key(|p| p.until_ms)
+}
+
+/// Why nothing in the background runs with every account in `held`: the
+/// first to reset, and when. None with none held.
+pub fn all_line(held: &[Pause], now: DateTime<Local>) -> Option<String> {
+    let first = next_reset(held)?;
+    Some(match held.len() {
+        1 => first.line(now),
+        _ => format!(
+            "Every Claude account is at its limit until {} ({} resets first)",
+            first.until(now),
+            first.label
+        ),
+    })
+}
+
+/// Hold `pause`'s account, in place of what was known of it.
+pub fn note(pause: &Pause) {
+    // One write at a time: asks refused together each hold their own.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = file() else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match serde_json::to_string_pretty(pause) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text) {
-                tracing::warn!("factory: couldn't keep the pause: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("factory: couldn't write the pause: {e}"),
+    let mut held = held();
+    held.retain(|p| p.account != pause.account);
+    held.push(pause.clone());
+    if let Err(e) = crate::pr_cache::write_json_atomic(&path, &held) {
+        tracing::warn!("background: couldn't keep an account's limit: {e}");
     }
 }
 
-/// Lift the pause.
-pub fn clear() {
-    if let Some(path) = file() {
-        let _ = std::fs::remove_file(path);
-    }
+/// Whether work that failed with `why` waits for a reset rather than
+/// fails: a usage limit, with every account held, so nothing asks again
+/// until the first resets.
+pub fn waits(why: &str) -> bool {
+    is_limit(why) && super::account::all_held(&crate::config::Config::cached(), &held()).is_some()
 }
 
-/// An ask through `ask` refused with `why`: when that is a usage limit
-/// and `ask` is the factory's account, the factory pauses. The pause, when
-/// it did.
+/// An ask through `ask` refused with `why`: when that is a usage limit,
+/// its account is held until it resets. The hold, when it is one.
 pub fn note_refusal(ask: &Account, why: &str) -> Option<Pause> {
     if !is_limit(why) {
         return None;
     }
-    let cfg = crate::config::Config::load();
-    let entry = super::account::ask_entry(&cfg)?;
-    if crate::oneshot::Account::of(&entry) != *ask {
-        return None;
-    }
     let now = Local::now();
-    if let Some(held) = current_at(now).filter(|p| p.account == entry.id) {
+    if let Some(held) = held_at(now).into_iter().find(|p| p.is_on(ask)) {
         return Some(held);
     }
+    let cfg = crate::config::Config::load();
+    let entry = cfg
+        .harness_registry()
+        .into_iter()
+        .find(|entry| entry.is_claude_account() && Account::of(entry).same_login(ask))?;
     let pause = Pause::of(&entry.id, ask, why, now);
-    tracing::warn!(
-        "factory: {} is at its limit until {}, pausing: {why}",
-        pause.label,
-        pause.until(now)
-    );
-    set(&pause);
+    tracing::warn!("background: {}: {why}", pause.line(now));
+    note(&pause);
     Some(pause)
-}
-
-/// Why an ask through `ask` doesn't run: the factory is paused on that
-/// very account. None when it may run.
-pub fn refusal(ask: &Account) -> Option<String> {
-    let now = Local::now();
-    current_at(now)
-        .filter(|p| p.is_on(ask))
-        .map(|p| p.line(now))
 }
 
 #[cfg(test)]
@@ -419,7 +418,8 @@ mod tests {
             "5-hour limit reached ∙ resets 3pm",
             "Claude AI usage limit reached|1763650800",
             "You're out of extra usage · resets 4pm",
-            "Work (a@b.co) is at its limit until 3:00pm, so the factory is paused",
+            "Work (a@b.co) is at its limit until 3:00pm",
+            "Every Claude account is at its limit until 3:00pm (Work resets first)",
         ] {
             assert!(is_limit(said), "{said}");
         }
@@ -500,37 +500,43 @@ mod tests {
         }
     }
 
-    /// A pause read from a limit's line holds until its reset, refuses
-    /// asks on its own account only, and lifts itself after.
+    /// A limit's line holds its own account until the reset it names, and
+    /// no longer; each account is held on its own, the first to reset
+    /// named when all are.
     #[test]
-    fn the_pause_holds_until_the_reset_and_lifts_itself() {
+    fn each_account_is_held_until_its_own_reset() {
         let dir = tempfile::tempdir().unwrap();
-        with_file(dir.path().join("pause.json"), || {
-            let now = monday_ten();
-            let work = account("Work", "/w");
-            let said = "You've hit your weekly limit · resets 3pm";
-            let pause = Pause::of("claude-work", &work, said, now);
-            assert_eq!(pause.until_ms, at(2026, 11, 16, 15, 0));
-            set(&pause);
-            assert_eq!(current_at(now), Some(pause.clone()));
-            assert!(pause.is_on(&work));
-            assert!(!pause.is_on(&account("Personal", "/p")));
-            assert_eq!(
-                pause.line(now),
-                "Work is at its limit until 3:00pm, so the factory is paused"
-            );
-            assert!(
-                is_limit(&pause.line(now)),
-                "its refusal reads as a limit too"
-            );
-            let after = Local
-                .with_ymd_and_hms(2026, 11, 16, 15, 0, 1)
-                .single()
-                .unwrap();
-            assert_eq!(current_at(after), None, "resumed after the reset");
-            clear();
-            assert_eq!(current_at(now), None);
+        with_file(dir.path().join("limits.json"), || {
+            // Read back against the real clock by `note`: next year's.
+            let now = Local::now();
+            let hours = |n| now + Duration::hours(n);
+            let held_for = |id: &str, label: &str, n: i64| Pause {
+                until_ms: hours(n).timestamp_millis(),
+                ..Pause::of(id, &account(label, id), "You've hit your limit", now)
+            };
+            let (work, own) = (held_for("w", "Work", 5), held_for("p", "Personal", 2));
+            note(&work);
+            assert_eq!(held_at(now), std::slice::from_ref(&work));
+            assert!(work.is_on(&account("Work", "w")));
+            assert!(!work.is_on(&account("Personal", "p")));
+            let line = all_line(&held_at(now), now).unwrap();
+            assert_eq!(line, work.line(now));
+            assert!(is_limit(&line), "its words read as a limit too: {line}");
+
+            note(&own);
+            // Noted again, it is held once.
+            note(&own);
+            let held = held_at(now);
+            assert_eq!(held.len(), 2);
+            assert_eq!(next_reset(&held), Some(&own));
+            let line = all_line(&held, now).unwrap();
+            assert!(line.ends_with("(Personal resets first)"), "{line}");
+            assert!(is_limit(&line), "{line}");
+
+            assert_eq!(held_at(hours(3)), [work], "Personal has reset");
+            assert!(held_at(hours(6)).is_empty());
         });
+        assert_eq!(all_line(&[], monday_ten()), None);
     }
 
     #[test]
@@ -546,14 +552,14 @@ mod tests {
     }
 
     #[test]
-    fn with_no_file_named_a_test_keeps_no_pause() {
+    fn with_no_file_named_a_test_keeps_no_limit() {
         let now = monday_ten();
-        set(&Pause::of(
+        note(&Pause::of(
             "claude",
             &account("Work", "/w"),
             "resets 3pm",
             now,
         ));
-        assert_eq!(current_at(now), None);
+        assert!(held_at(now).is_empty());
     }
 }

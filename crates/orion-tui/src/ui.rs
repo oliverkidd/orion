@@ -689,17 +689,10 @@ pub(crate) mod confirm_keys {
     }
 }
 
-/// The answers a confirm dialog asking `action` takes, as its bottom
-/// border spells them.
-pub(crate) fn confirm_hints(action: &crate::app::PendingAction) -> Vec<crate::hints::Hint> {
-    use crate::app::PendingAction;
+/// The answers a confirm dialog takes, as its bottom border spells them.
+pub(crate) fn confirm_hints() -> Vec<crate::hints::Hint> {
     use confirm_keys::{CANCEL, YES};
-    match action {
-        PendingAction::MoveFactory { .. } => {
-            vec![YES.hint_as("move it"), CANCEL.show(2).hint_as("not now")]
-        }
-        _ => vec![YES.hint(), CANCEL.show(2).hint()],
-    }
+    vec![YES.hint(), CANCEL.show(2).hint()]
 }
 
 /// A menu's own keys — every context menu, picker, the COMMAND PALETTE
@@ -1334,7 +1327,7 @@ fn draw_overlay_over_backdrop(f: &mut Frame, app: &mut App) {
             // The answers are the dialog's keys, on its bottom border like
             // every modal's — each kept, however narrow, since a question
             // with an answer missing is a trap.
-            let hints: Vec<crate::hints::Hint> = confirm_hints(&confirm.action)
+            let hints: Vec<crate::hints::Hint> = confirm_hints()
                 .into_iter()
                 .map(crate::hints::Hint::kept)
                 .collect();

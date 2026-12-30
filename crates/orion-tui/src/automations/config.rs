@@ -30,8 +30,9 @@ pub struct AutomationsSettings {
     /// Whether automation agents run end-to-end tests on this machine
     /// ([`LocalE2e::rule`], added to every automation agent's prompt).
     pub local_e2e: LocalE2e,
-    /// The Claude account the factory runs on, by registry id: **Factory
-    /// account** ([`super::account`]). None is the default agent's.
+    /// The Claude account background work starts on, by registry id:
+    /// **Background account** ([`super::account`]). None is the default
+    /// agent's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// The model a ticket's intake asks — one call for a look's new

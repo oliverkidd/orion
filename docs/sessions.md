@@ -143,9 +143,9 @@ itself. Four belong to one automation each and are described with it: **Bug fixe
 three:
 
 - **PR autofix** wraps what broke for the agent the **PR fixer** sends to a broken pull request.
-  Its **Runs on** row starts on **the PR's own agent** — the session that did the work on its
-  branch — and, with none, your default agent at this preset's model and effort; pin a harness
-  there and the agent runs on that instead, at this preset's model and effort, while it is on. orion's text: fix only what is
+  It has no **Runs on** row: the agent runs on the account, model and effort of the last session on
+  the pull request's branch — with none, your default agent at this preset's model and effort (see
+  [The PR fixer](#the-pr-fixer)). orion's text: fix only what is
   listed; resolve conflicts; reproduce each failing unit test locally and fix it; re-run only the
   e2e specs that failed, never the full suite, unless earlier attempts failed the same way; push;
   watch the PR until it is green and go round again.
@@ -363,7 +363,7 @@ otherwise: the sessions it starts or steers still reach you as they always do, t
 - **It lives** in the main checkout of the project you worked in last (the one whose session moved
   most recently), as a session called `check-in` you can open like any other, and starts on the
   Claude account with the fewest sessions at work, the default account among equals, skipping any
-  at a usage limit. It is the one session orion moves off a usage limit by itself: to the next such
+  at a usage limit. Reaching one, it moves by itself to the next such
   account, carrying the turn it was on. When every account is at its limit it says
   so once and tries again every 30 minutes.
 
@@ -766,7 +766,7 @@ Automations                                       2 of at most 3 running · caps
   page, every word matching a row; `Esc` clears the filter, then goes back to the list, then
   closes. On the list `Space` turns the automation on or off; `⌘,` opens its settings.
 - **Settings › Factory.** **Limits and account** has the factory's own rows — **Agents working at
-  once**, **Factory account** and **E2E tests on this machine** — then a page per automation, saying
+  once**, **Background account** and **E2E tests on this machine** — then a page per automation, saying
   beside its name what it is doing. Each has **On**, its **Preset** and an
   **Extra steer**; the bug fixer and the feature builder their **Labels**; week
   in review its **When** and **Whose**. The preset says what the agent is told and what it runs on:
@@ -780,30 +780,27 @@ Automations                                       2 of at most 3 running · caps
   Slack to pick up at the desk and the factory carries on meanwhile. Work that comes while the cap
   is full waits for a place — a ticket reads `queued, N running`. The PR fixer stands outside the
   cap: its agents start the moment a breakage or a Cubic finding needs one, and they hold no place
-  either. Only the factory's pause at its account's usage limit holds them back.
-- **The factory account.** <a id="factory-account"></a>**Factory account** picks the Claude account
-  everything the factory runs goes through: its sessions, the knowledge harvest and backfill, and
-  its model asks (a ticket's intake, the week in review, the meeting takeaways). It lists
-  **Default agent** — the account new agents start on, as before there was a choice — and
-  every Claude account that is on. An automation whose preset pins an account or a harness keeps
-  it; the factory account is what the others run on. Changing it moves every live factory session
-  (one an automation started, not archived) onto the new account, so they all stay on one: each is
-  carried over as **Continue on** does — its conversation copied into the new account's config dir
-  and resumed there under the same session — once its turn is over. A session mid-turn waits, and
-  its turn is never cut short; the row reads `moving, N waiting for their turn to end` meanwhile.
-  One waiting on you comes back at its input box, so once it is up on the new account it is told
-  to put its plan up for approval again, or ask its question again; its card stays as it was. A
-  move under way is kept across a restart of orion.
-- **At the limit.** When the factory account hits a usage limit — a model ask refused with
-  `You've hit your weekly limit · resets …`, or a factory session stopped on it — the factory
-  pauses until the limit resets: no automation starts a session or looks for work, asks on that
-  account are refused at once, the backfill stops at the first pull request it can't harvest (the
-  rest wait for the next run) and a harvest waits on its queue. orion says so once, in orion and
-  never on Slack: "Factory account Work is at its limit until Thu 9:00am. Move the factory to
-  Personal?", where `Enter` (or `y`) sets **Factory account** to that account, which moves the
-  factory there, and `Esc` leaves it paused. orion never switches accounts on its own. Past the
-  reset the factory carries on by itself; a limit that names no reset time is tried again after an
-  hour.
+  either. Only every Claude account being at its usage limit holds them back.
+- **The background account.** <a id="background-account"></a>**Background account** picks the Claude
+  account background work starts on: the bug fixer's, feature builder's and Blue sky builder's
+  sessions, the knowledge harvest and backfill, and the model asks (a ticket's intake, the week in
+  review, the meeting takeaways). It lists **Default agent** — the account new agents start on — and
+  every Claude account that is on; the one picked reads `background` in Settings' menu. An
+  automation whose preset pins an account starts on that one instead; one that pins another harness
+  keeps it. Changing it changes where new work starts, and sessions already running stay where they
+  are. The PR fixer isn't on it: it [picks its own](#the-pr-fixer).
+- **At the limit.** <a id="at-the-limit"></a>When that account hits a usage limit — a model ask
+  refused with `You've hit your weekly limit · resets …`, or any session stopped on it — background
+  work goes on on the next Claude account with room: the account picked first, then the others in
+  the order Settings lists them. New sessions start there, an ask that was refused is asked again
+  there, and a session an automation started that the limit stopped is carried there as **Continue
+  on** does, its conversation with it, and told to carry on; it stays there. Sessions you started
+  are never moved. orion says once where background work runs now, and the setting's row reads
+  `Work · at its limit, on Personal`. Past the reset new work starts on the account picked again; a
+  limit that names no reset time is tried again after an hour. Only with every account at its limit
+  does background work wait: no automation starts a session or looks for work, the backfill stops at the first
+  pull request it can't harvest (run it again for the rest), a harvest waits on its queue, and a week in review or a meeting's takeaways are held where they are; all but
+  the backfill carry on by themselves once the first account resets.
 - **Tagged sessions.** Every session an automation starts is an ordinary row on the grid, its
   automation's name ahead of what it runs on (`PR fixer · opus high`), and Needs you labels it the
   same way. orion keeps the tag with the session, across restarts.
@@ -862,11 +859,17 @@ Automations                                       2 of at most 3 running · caps
 
 When one of your pull requests that is ready for review hits merge conflicts or failing checks, the
 PR fixer sends the fix at once, nothing to confirm. One branch, one agent: the branch's own session
-gets it as a new turn when it is idle and under 75% of its context; while that session is at work
-or waiting on you, the fix waits and goes the moment it is idle; when it is fuller than that, or
-there is no session, a fresh `autofix-<n>` starts, on the agent, account, model and effort of the
-session that did the work on its branch — your default agent with none — told the **PR autofix**
-preset's text with what broke, the last two things the old session said and the plan as approved.
+gets it as a new turn when it is idle and under 85% of its context; while that session is at work
+or waiting on you, the fix waits and goes the moment it is idle; when it is fuller than that, its
+account is at its usage limit, or there is no session, a fresh `autofix-<n>` starts, told the **PR
+autofix** preset's text with what broke, the last two things the old session said and the plan as
+approved. The footer says why a new one started (`new fixer: RIPLO-1's context is 96% full`).
+
+There is no account to set for it. A fresh `autofix-<n>` runs on the agent, account, model and
+effort of the last session on the branch, one since archived included; while that account is at its
+usage limit, on the next Claude account with room, in the order Settings lists them; and on your
+default agent (**New agents on**) when no session ever ran there. A pull request the bug fixer or
+the feature builder opened is no different.
 An `autofix-<n>` already on the branch keeps it.
 
 A session counts as the branch's even when it was started somewhere else: one in another project
@@ -1007,8 +1010,8 @@ request. They work the same way; each has its own labels and its own preset (**B
   dead, with no card. A session that crashes while planning or building is relaunched — the same
   session resumed with "You were interrupted; carry on from where you left off" — at most twice in 6
   hours; a third crash parks it quietly, its session left as it is, and Needs you lists it as
-  "Stopped after 2 restarts". A crash on a usage limit, or while the factory is paused at its
-  account's limit, is left to that pause. A session that stops while planning or building with no
+  "Stopped after 2 restarts". A crash on a usage limit, or while every account
+  is at its limit, is left until one has room. A session that stops while planning or building with no
   pull request and no question for 10 minutes is nudged once ("You've stopped without asking or
   opening a PR. If you need the owner, ask with AskUserQuestion; otherwise carry on."); still idle
   after that, it is left in its waiting state. None of these is a card or goes to Slack, and a

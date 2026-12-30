@@ -22,7 +22,7 @@
 //!   timer of its own, but two scoped ones: a breakage whose checks are
 //!   still settling is read every [`SETTLE_RECHECK`], and one whose branch
 //!   agent's context is being measured every [`MEASURE_RECHECK`]. One held
-//!   back — a session at work on the branch, the factory paused — asks
+//!   back — a session at work on the branch, no account with room — asks
 //!   nothing; it is looked at again from the body in hand
 //!   ([`HOLD_RELOOK`]).
 //! * **Once per breakage.** What broke is a [`Fingerprint`] — the head
@@ -41,13 +41,13 @@
 //!   opens the AUTOFIX MODAL for any PR — the issues as a checklist and a
 //!   note — whatever the setting. An unasked send never waits for a
 //!   place under `automations.max_running` and holds none
-//!   ([`super::uncapped`]); only the factory's pause at its account's
-//!   usage limit holds it back ([`super::paused`]).
+//!   ([`super::uncapped`]); only every Claude account at its usage limit
+//!   holds it back ([`super::paused`]).
 //! * **One branch, one agent.** [`dispatch`] hands the breakage to the
 //!   FIX ROUTER ([`router`]): an `autofix-<n>` already live there keeps
-//!   it; the branch's own agent, idle and under 75% of its context, gets
-//!   it as a new turn; busy, it is queued until idle; too full, or with no
-//!   agent, a fresh fixer starts with a handover. An `autofix-<n>` whose
+//!   it; the branch's own agent, idle and under 85% of its context, gets
+//!   it as a new turn; busy, it is queued until idle; too full, its account
+//!   at its limit, or with no agent, a fresh fixer starts with a handover. An `autofix-<n>` whose
 //!   pull request has gone green, its turn done, is archived
 //!   ([`archive_green`]).
 //! * **Cancelled checks.** A cancelled job is no failure: a pull request
@@ -85,10 +85,11 @@
 //!   the tries start over), Park (left alone until it goes green).
 //! * **A fresh fixer.** [`launch_fresh`] launches a PR SESSION
 //!   (`CreatePrAgent`, so the DAEMON finds or cuts the PR's worktree) named
-//!   `autofix-<n>` on the harness, account, model and effort of the session
-//!   that did the work on the branch ([`source_agent`]) — with none, the
-//!   default agent at the **PR autofix** SYSTEM PRESET's model and effort,
-//!   and a harness that preset pins over both ([`launch_of`]) — its first
+//!   `autofix-<n>` on the harness, account, model and effort of the last
+//!   session on the branch ([`source_agent`]) — with none, the default
+//!   agent at the **PR autofix** SYSTEM PRESET's model and effort — and on
+//!   the next account while that one is at its limit ([`launch_of`]). There
+//!   is no account to set for it. Its first
 //!   prompt [`prompt`]: the pull request and what failed, at that preset's
 //!   `{task}`, its text orion's own rules
 //!   ([`PRESET_TEXT`]) while it holds none of the user's, and the
@@ -118,7 +119,7 @@ use crate::pull_request::{CheckState, Checks, OpenPr, PrCheck, PrDetail, PrLaunc
 use crate::text_input::TextInput;
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-use orion_core::{AgentKind, AgentStatus, ClientRequest, ProjectId, SessionRef};
+use orion_core::{AgentStatus, ClientRequest, ProjectId, SessionRef};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -142,9 +143,9 @@ pub const SETTLE_RECHECK: Duration = Duration::from_secs(60);
 /// How soon a body is read again while its branch agent's context is
 /// being measured ([`router::measure`]).
 const MEASURE_RECHECK: Duration = Duration::from_secs(3);
-/// How often a breakage held back — a session at work on its branch, the
-/// factory paused, a peer whose conversation can't be read — is looked at
-/// again, from the body in hand: no GitHub, a local decision.
+/// How often a breakage held back — a session at work on its branch, no
+/// account with room, a peer whose conversation can't be read — is looked
+/// at again, from the body in hand: no GitHub, a local decision.
 pub const HOLD_RELOOK: Duration = Duration::from_secs(30);
 /// How long `gh run rerun` is given to start a cancelled run again.
 const RERUN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -439,7 +440,7 @@ pub struct State {
     pub want: HashMap<String, String>,
     /// By PR URL: fresh fixers launched and not in the tree yet.
     pub launches: HashMap<String, router::Launch>,
-    /// By PR URL: Cubic findings held back — the factory paused at its
+    /// By PR URL: Cubic findings held back — every account at its
     /// limit, or the owner in the session — and when to try again
     /// ([`retry_cubic`]).
     pub cubic_retry: HashMap<String, Instant>,
@@ -892,7 +893,7 @@ fn relay_comments(app: &mut App, url: &str, detail: &PrDetail, out: &mut Vec<Cli
 /// that were never sent go to the branch's agent through the router, in
 /// one turn ([`router::cubic_turn`]) — its own agent first, since it
 /// knows what was left out on purpose. Each thread goes once. A fresh
-/// fixer waits out the factory's pause at its limit — never the cap — and
+/// fixer waits while every account is at its limit — never for the cap — and
 /// a turn waits while the owner is using the session ([`in_use`]); once
 /// [`CUBIC_ROUNDS`] rounds have gone, the owner is told instead.
 fn relay_cubic(app: &mut App, url: &str, detail: &PrDetail, out: &mut Vec<ClientRequest>) {
@@ -932,8 +933,8 @@ fn relay_cubic(app: &mut App, url: &str, detail: &PrDetail, out: &mut Vec<Client
         app.dirty = true;
         return;
     }
-    // A fresh fixer is a new session, outside the cap: only the
-    // factory's pause at its account's limit holds it back.
+    // A fresh fixer is a new session, outside the cap: only every
+    // account at its limit holds it back.
     // The owner's own conversation with the branch's agent isn't cut into
     // either: it waits while they are using that session — tried again
     // from the body in hand ([`retry_cubic`]).
@@ -1028,7 +1029,7 @@ fn repo_dir(app: &App, project: &ProjectId) -> Option<PathBuf> {
 /// beats: a breakage settling every [`SETTLE_RECHECK`], one whose branch
 /// agent is being measured every [`MEASURE_RECHECK`]. A breakage held
 /// back needs nothing ([`HOLD_RELOOK`] looks again from the body in
-/// hand), and none while the factory is paused at its account's limit:
+/// hand), and none while every account is at its limit:
 /// nothing could be sent.
 pub fn detail_needs(app: &App) -> Vec<(String, Duration)> {
     let paused = super::paused(app);
@@ -1200,7 +1201,7 @@ fn decide(app: &mut App, url: &str, detail: &PrDetail, out: &mut Vec<ClientReque
         return;
     }
     // Only a fresh fixer is a new session: it alone checks with the
-    // branch's other live sessions, and waits out the factory's pause.
+    // branch's other live sessions, and waits for an account with room.
     // Whether it is one waits on the branch agent's context, read off the
     // loop: the body is read again shortly, by when it is in.
     let mut to = router::route(app, &watch.project, &pr.head, pr.number, url);
@@ -1277,8 +1278,8 @@ fn decide(app: &mut App, url: &str, detail: &PrDetail, out: &mut Vec<ClientReque
         return;
     }
     let record = app.autofix.ledger.get(url).cloned().unwrap_or_default();
-    // Never the cap ([`super::uncapped`]): only the factory paused at its
-    // account's limit keeps the breakage waiting, still watched.
+    // Never the cap ([`super::uncapped`]): only every account at its
+    // limit keeps the breakage waiting, still watched.
     let on = app.automations.is_on(Automation::PrFixer);
     if fresh && on && record.attempts < AUTO_ATTEMPTS && super::paused(app) {
         app.autofix.relook_later(url);
@@ -1674,6 +1675,8 @@ fn live_on_branch<'a>(
                     agent.status,
                     AgentStatus::Running | AgentStatus::NeedsFeedback
                 )
+                // It is handed over from.
+                && !router::left_at_limit(agent)
                 && works_on(app, agent, project, &pr.head)
         })
         .collect()
@@ -1707,8 +1710,8 @@ pub(crate) fn transcript_of(
 }
 
 /// The session whose harness, account, model and effort the agent copies:
-/// the one that did the work on the branch — the most recently active
-/// there, `autofix-<n>`s aside. None when nothing has run on it here.
+/// the last one at work on the branch, archived ones too, `autofix-<n>`s
+/// aside. None when nothing has run on it here.
 fn source_agent<'a>(
     app: &'a App,
     project: &ProjectId,
@@ -1717,10 +1720,18 @@ fn source_agent<'a>(
     app.tree
         .agents
         .iter()
-        .filter(|a| {
-            !a.archived && !a.name.starts_with("autofix-") && works_on(app, a, project, &pr.head)
-        })
-        .max_by_key(|a| crate::app::last_interaction_ms(a))
+        .filter(|a| !a.name.starts_with("autofix-") && works_on(app, a, project, &pr.head))
+        .max_by_key(|a| last_at_work(a))
+}
+
+/// When `agent` was last at work, for telling the last session on a
+/// branch: one archived, or left at a usage limit, isn't at work now,
+/// whatever its status.
+fn last_at_work(agent: &orion_core::Agent) -> i64 {
+    match agent.archived || router::left_at_limit(agent) {
+        true => agent.status_changed_at,
+        false => crate::app::last_interaction_ms(agent),
+    }
 }
 
 /// The name `orion autofix stand-down` gives the session it archives,
@@ -1893,7 +1904,7 @@ pub fn archive_green(app: &mut App, out: &mut Vec<ClientRequest>) {
         .tree
         .agents
         .iter()
-        .filter(|a| !a.archived && !router::busy(a.status) && !in_use(app, &a.id))
+        .filter(|a| !a.archived && !router::busy(a) && !in_use(app, &a.id))
         .filter(|a| {
             let Some(number) = a
                 .name
@@ -2487,33 +2498,32 @@ fn launch_fresh(
     true
 }
 
-/// What a fresh fixer on `pr` runs on, by the PR autofix `preset`'s Runs on row:
-/// following — the default — the harness, account, model and effort of
-/// the session that did the work on the branch ([`source_agent`]) — on the
-/// factory account in place of its Claude account while one is chosen
-/// ([`super::account::onto`]) — and the preset's own with none; a harness
-/// the preset pins, while it is on, at
-/// the preset's model and effort ([`crate::config::Config::autofix_launch`]).
-/// `(kind, custom, model, effort)`.
+/// What a fresh fixer on `pr` runs on: the harness, account, model and
+/// effort of the last session on its branch ([`source_agent`]) while that
+/// account is still on, else the default agent at the PR autofix `preset`'s
+/// model and effort
+/// ([`crate::config::Config::autofix_launch`]) — on the next Claude account
+/// while that one is at its usage limit ([`super::account::with_room`]).
 fn launch_of(
     app: &App,
     project: &ProjectId,
     pr: &OpenPr,
     preset: &AgentPreset,
     cfg: &crate::config::Config,
-) -> (AgentKind, Option<String>, Option<String>, Option<String>) {
-    match source_agent(app, project, pr).filter(|_| !cfg.autofix_pins(preset)) {
-        Some(a) => super::account::onto(
-            cfg,
-            (
-                a.kind,
-                a.custom_harness.clone(),
-                a.model.clone(),
-                a.effort.clone(),
-            ),
+) -> super::account::Launch {
+    let offered = cfg.offered_harnesses();
+    let last = source_agent(app, project, pr)
+        .filter(|a| offered.contains(&(a.kind, a.custom_harness.clone())));
+    let launch = match last {
+        Some(a) => (
+            a.kind,
+            a.custom_harness.clone(),
+            a.model.clone(),
+            a.effort.clone(),
         ),
         None => cfg.autofix_launch(preset),
-    }
+    };
+    super::account::with_room(cfg, launch)
 }
 
 pub mod keys {
@@ -2834,6 +2844,7 @@ pub(crate) fn sample_form() -> AutofixForm {
 mod tests {
     use super::*;
     use crate::pull_request::Answered;
+    use orion_core::AgentKind;
 
     /// [`diagnose`] with the conflicts the body itself answered.
     fn diag(detail: &PrDetail) -> Diagnosis {
@@ -3185,41 +3196,62 @@ mod tests {
         id
     }
 
-    /// The PR autofix preset's Runs on row: following, the agent runs on
-    /// the session that did the work on the branch — Codex here — and on
-    /// the default agent with none; a harness it pins wins over both while
-    /// it is on, and while it is off the following rule comes back.
+    /// A fresh fixer runs on the last session on the branch's own harness
+    /// and account — an archived one's too, never one a preset pins — and
+    /// on the default agent only when nothing has run there.
     #[test]
-    fn the_autofix_agent_runs_on_the_prs_own_agent_unless_the_preset_pins_one() {
+    fn a_fresh_fixer_runs_on_the_account_of_the_branchs_last_session() {
         let mut app = App::new();
-        session_on_branch(&mut app, "did-the-work", AgentStatus::Finished);
-        let detail = detail(true, Vec::new());
-        let form = AutofixForm::new(ProjectId("p".into()), pr(), &detail, false);
+        let old = session_on_branch(&mut app, "old", AgentStatus::Finished);
+        let last = session_on_branch(&mut app, "last", AgentStatus::NeedsFeedback);
+        session_on_branch(&mut app, "autofix-7", AgentStatus::Finished);
+        let set = |app: &mut App, id: &orion_core::AgentId, account: &str, at: i64| {
+            let agent = app.tree.agents.iter_mut().find(|a| &a.id == id).unwrap();
+            agent.kind = AgentKind::Claude;
+            agent.custom_harness = Some(account.into());
+            agent.status_changed_at = at;
+            agent.archived = true;
+        };
+        set(&mut app, &old, "claude-old", 10);
+        set(&mut app, &last, "claude-last", 20);
+        let project = ProjectId("p".into());
         let mut cfg = crate::config::Config::default();
-        let follows = orions();
-        assert_eq!(
-            launch_of(&app, &form.project, &form.pr, &follows, &cfg).0,
-            AgentKind::Codex
-        );
-        assert_eq!(
-            launch_of(&App::new(), &form.project, &form.pr, &follows, &cfg).0,
-            cfg.quick_prompt_harness().0,
-            "no session on the branch: the default agent"
-        );
+        cfg.automations.account = Some("claude".into());
+        for id in ["claude-old", "claude-last"] {
+            cfg.claude_accounts
+                .push(orion_core::claude_account::ClaudeAccount {
+                    id: id.into(),
+                    config_dir: format!("/{id}"),
+                    name: String::new(),
+                    enabled: true,
+                });
+        }
+        let on = |app: &App, preset: &AgentPreset, cfg: &crate::config::Config| {
+            let (kind, custom, ..) = launch_of(app, &project, &pr(), preset, cfg);
+            (kind, custom)
+        };
         let pinned = AgentPreset {
             kind: AgentKind::Cursor,
             follow_box: Some(false),
+            system: None,
             ..orions()
         };
+        for preset in [orions(), pinned] {
+            assert_eq!(
+                on(&app, &preset, &cfg),
+                (AgentKind::Claude, Some("claude-last".into()))
+            );
+            assert_eq!(on(&App::new(), &preset, &cfg), cfg.quick_prompt_harness());
+        }
+        // At work again, the older one is the last.
+        let agent = app.tree.agents.iter_mut().find(|a| a.id == old).unwrap();
+        (agent.archived, agent.status) = (false, AgentStatus::Running);
+        assert_eq!(on(&app, &orions(), &cfg).1.as_deref(), Some("claude-old"));
+        cfg.claude_accounts.clear();
         assert_eq!(
-            launch_of(&app, &form.project, &form.pr, &pinned, &cfg).0,
-            AgentKind::Cursor
-        );
-        cfg.cursor_enabled = false;
-        assert_eq!(
-            launch_of(&app, &form.project, &form.pr, &pinned, &cfg).0,
-            AgentKind::Codex,
-            "a pinned harness switched off: the PR's own agent again"
+            on(&app, &orions(), &cfg),
+            cfg.quick_prompt_harness(),
+            "its account gone since"
         );
     }
 
@@ -3675,7 +3707,7 @@ mod tests {
         assert!(app.autofix.queued.is_empty());
     }
 
-    /// The router's fourth branch: an agent past 75% of its context hands
+    /// The router's fourth branch: an agent past 85% of its context hands
     /// over to a fresh `autofix-<n>` — told the last two things it said
     /// and the plan as approved.
     #[test]
@@ -3688,7 +3720,7 @@ mod tests {
             "RIPLO-1",
             AgentStatus::Finished,
             &["First.", "Pushed the fix for the flag.", "Draft PR is up."],
-            800_000,
+            860_000,
         );
         listed(&mut app);
         let mut page = detail(false, vec![check("unit", "CI", CheckState::Failed)]);
@@ -3720,7 +3752,90 @@ mod tests {
             r,
             ClientRequest::CreatePrAgent { name, .. } if name == "autofix-7"
         )));
+        let said = app.flash.as_deref().unwrap_or_default();
+        assert!(
+            said.ends_with("new fixer: RIPLO-1's context is 86% full"),
+            "{said}"
+        );
         assert_eq!(app.autofix.ledger[&pr().url].attempts, 1);
+    }
+
+    /// A session left at a usage limit isn't the branch's last one once
+    /// another has worked there since; one an automation will carry on is
+    /// still at work.
+    #[test]
+    fn a_session_left_at_a_limit_gives_way_to_a_later_one() {
+        let mut app = App::new();
+        let stopped = session_on_branch(&mut app, "stopped", AgentStatus::NeedsFeedback);
+        let later = session_on_branch(&mut app, "later", AgentStatus::Finished);
+        app.tree.agents[0].usage_limit = Some(orion_core::UsageLimit {
+            reason: orion_core::LimitReason::RateLimit,
+            message: None,
+        });
+        app.tree.agents[1].status_changed_at = 2;
+        let project = ProjectId("p".into());
+        let last = |app: &App| {
+            let source = source_agent(app, &project, &pr()).unwrap().id.clone();
+            let own = router::branch_agent(app, &project, &pr().head).unwrap();
+            assert_eq!(own.id, source);
+            (source, live_on_branch(app, &project, &pr()).len())
+        };
+        assert_eq!(last(&app), (later, 0));
+        app.tree.agents[0].automation = Some("bug_fixer".into());
+        assert_eq!(last(&app), (stopped, 1));
+    }
+
+    /// A branch agent stopped at its account's usage limit isn't waited
+    /// for: a fresh fixer takes over, told why, and so is the footer. One
+    /// an automation started goes on by itself, so it is.
+    #[test]
+    fn a_branch_agent_at_its_limit_hands_over() {
+        for tagged in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let mut app = app_with(vec![broken(false, true)], true);
+            let (id, places) = claude_on_branch(
+                &mut app,
+                &home,
+                "RIPLO-1",
+                AgentStatus::NeedsFeedback,
+                &["Draft PR is up."],
+                10_000,
+            );
+            let agent = app.tree.agents.iter_mut().find(|a| a.id == id).unwrap();
+            agent.usage_limit = Some(orion_core::UsageLimit {
+                reason: orion_core::LimitReason::RateLimit,
+                message: None,
+            });
+            agent.automation = tagged.then(|| "bug_fixer".into());
+            let account =
+                orion_core::harness::registry_id(agent.kind, agent.custom_harness.as_deref())
+                    .to_string();
+            app.automations.account.held = vec![super::super::limit::Pause {
+                account,
+                label: "Work".into(),
+                program: "claude".into(),
+                env: Vec::new(),
+                until_ms: i64::MAX,
+                said: String::new(),
+            }];
+            listed(&mut app);
+            let page = detail(false, vec![check("unit", "CI", CheckState::Failed)]);
+            let out = crate::paths_util::with_places(places, || landed(&mut app, &page));
+            assert!(sent_turn(&out).is_none(), "{out:?}");
+            if tagged {
+                assert!(out.is_empty(), "{out:?}");
+                assert_eq!(app.autofix.queued.len(), 1, "waits for it");
+                continue;
+            }
+            let prompt = sent_prompt(&out).expect("a fresh fixer");
+            assert!(prompt.contains("whose account is at its usage limit"));
+            assert!(!prompt.contains("Before you change anything"), "{prompt}");
+            let said = app.flash.as_deref().unwrap_or_default();
+            assert!(
+                said.ends_with("new fixer: RIPLO-1's account is at its limit"),
+                "{said}"
+            );
+        }
     }
 
     /// The router's first branch, asked directly: a live `autofix-<n>`
@@ -4682,8 +4797,8 @@ mod tests {
     }
 
     /// The cap never holds the PR fixer back: with every place taken, a
-    /// breakage still launches its fixer at once. Only the factory paused
-    /// at its account's limit keeps it waiting, still watched.
+    /// breakage still launches its fixer at once. Only every account at its
+    /// limit keeps it waiting, still watched.
     #[test]
     fn a_full_cap_never_holds_the_fixer_back() {
         let launched = |out: &[ClientRequest]| {
@@ -4996,7 +5111,7 @@ mod tests {
             "RIPLO-1",
             AgentStatus::Running,
             &["Working."],
-            800_000,
+            860_000,
         );
         listed(&mut app);
         let page = detail(false, vec![check("unit", "CI", CheckState::Failed)]);
@@ -5129,7 +5244,10 @@ mod tests {
         let project = ProjectId("p".into());
         assert_eq!(
             router::route(&app, &project, "feat", 7, &pr().url),
-            router::Route::Fresh { from: Some(id) },
+            router::Route::Fresh {
+                from: Some(id),
+                why: router::Why::Unread,
+            },
             "kept"
         );
         let out = beat(&mut app);

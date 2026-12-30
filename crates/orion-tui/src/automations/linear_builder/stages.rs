@@ -25,8 +25,8 @@
 //!   [`RELAUNCH_WINDOW_MS`]. Past that it is parked quietly, its session
 //!   left as it is, and listed in Needs you as "Stopped after 2 restarts"
 //!   (`needs_you::factory`): no card, nothing on Slack. One stopped by a
-//!   usage limit, or while the factory is paused at its account's limit
-//!   (`automations::limit`), is left to that pause.
+//!   usage limit, or while every account is at its limit
+//!   (`automations::limit`), is left until there is room.
 //! - **Idle** (not a stage): a session stopped while planning or building
 //!   with no pull request and no question for [`STALL_MS`] is nudged once
 //!   ([`NUDGE_PROMPT`]); still idle after that, it is left in its waiting
@@ -274,7 +274,7 @@ struct Ctx<'a> {
     reasons: &'a HashMap<AgentId, WaitReason>,
     open_prs: &'a HashMap<orion_core::ProjectId, crate::app::OpenPrs>,
     lists: &'a HashMap<orion_core::ProjectId, crate::linear::LinearList>,
-    /// The factory is paused at its account's limit.
+    /// Every Claude account is at its limit.
     paused: bool,
 }
 
@@ -291,7 +291,7 @@ pub(crate) enum Crashed {
 
 /// What a session that crashed at `crashed_at` gets, `restarts` the
 /// times it was relaunched: nothing while `limited` (a usage limit, or
-/// the factory paused at one) or when relaunched since the crash; else a
+/// every account at one) or when relaunched since the crash; else a
 /// relaunch while fewer than [`RELAUNCHES`] fall in the last
 /// [`RELAUNCH_WINDOW_MS`]; else it is given up on.
 pub(crate) fn crashed(restarts: &[i64], crashed_at: i64, limited: bool, now: i64) -> Crashed {

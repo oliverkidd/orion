@@ -3,7 +3,7 @@
 //!
 //! | Key | Asked | Lands in |
 //! |---|---|---|
-//! | `Usage(account)` | the ACCOUNT USAGE modal (`⇧U`); once as an agent picker or a launch box opens, or the factory is about to choose an account ([`glance_usage`]); 10 min stale | `usage::land` |
+//! | `Usage(account)` | the ACCOUNT USAGE modal (`⇧U`); once as an agent picker or a launch box opens ([`glance_usage`]); 10 min stale | `usage::land` |
 //! | `Calendar` (this week) | every 30 min while MEETING TAKEAWAYS is on; else as the footer's next meeting or the NEEDS YOU board's calendar comes on screen or the window takes focus back, 30 min stale | `microsoft::land_calendar` |
 //! | `Transcript(meeting)` | at 2, 10 and 30 minutes after a meeting ends, while MEETING TAKEAWAYS is on | `meeting_takeaways::land` |
 //! | `SlackRead` | while the NEEDS YOU board is open (2 min stale), and every [`SLACK_READ_EVERY`] while Slack cards wait | `needs_you::slack::land_reads` |
@@ -73,9 +73,8 @@ pub fn needs(app: &App) -> Vec<(QueryKey, Duration)> {
     needs
 }
 
-/// One look at every account's usage, as something about to show or use
-/// what each has left opens: an agent picker, a launch box, the factory
-/// choosing where to move. Read when older than 10 minutes, and not
+/// One look at every account's usage, as something about to show what
+/// each has left opens: an agent picker, a launch box. Read when older than 10 minutes, and not
 /// otherwise. The account list is read again first when it is old.
 pub fn glance_usage(app: &mut App) {
     if crate::usage::usage_off() {

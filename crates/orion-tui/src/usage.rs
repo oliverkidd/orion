@@ -20,9 +20,8 @@
 //! Both endpoints are undocumented, and Anthropic's answers a client that
 //! asks every minute with 429s for good — so nothing here asks often, and
 //! nothing asks on a beat. The RESOLVER reads an account (`QueryKey::Usage`,
-//! `sync::services`) as the modal opens, as an agent picker or a launch
-//! box opens, and as the factory is about to choose an account — each
-//! only when the last reading is [`STALE`] old — and on `r`, which still
+//! `sync::services`) as the modal opens, and as an agent picker or a
+//! launch box opens — each only when the last reading is [`STALE`] old — and on `r`, which still
 //! waits [`RETRY_GAP`] between two asks of one account. A 429 holds every
 //! usage read off for an hour. A failed ask keeps the last reading on
 //! screen, marked with why.

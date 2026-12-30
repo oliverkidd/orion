@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 /// What a preset that follows the box says where a harness goes: the
 /// editor's Runs on row, the presets list's line.
 pub const FOLLOW_BOX: &str = "the box's agent";
-/// What the PR autofix preset runs on while it follows: the agent that
-/// did the work on the pull request's branch.
+/// What the PR autofix preset runs on, always: the last session on the
+/// pull request's branch.
 pub const FOLLOW_PR: &str = "the PR's own agent";
 /// What the week review is written through while it follows: the `⌘N`
 /// default's account.
@@ -270,10 +270,14 @@ impl AgentPreset {
     /// ([`Self::follow_box`]). An entry an older release wrote names a
     /// harness and no more; one left on the default Claude account — where
     /// every preset started, with nothing to say "follow" — follows, and
-    /// one put on anything else keeps it.
+    /// one put on anything else keeps it. The PR autofix preset always
+    /// follows: the PR fixer runs on the pull request's own agent, whatever
+    /// an older release let it pin.
     pub fn follows_box(&self) -> bool {
-        self.follow_box
-            .unwrap_or(self.kind == AgentKind::Claude && self.custom_harness.is_none())
+        self.system == Some(SystemPreset::PrAutofix)
+            || self
+                .follow_box
+                .unwrap_or(self.kind == AgentKind::Claude && self.custom_harness.is_none())
     }
 
     /// The preset with the text it sends: a SYSTEM PRESET whose list holds
@@ -615,6 +619,7 @@ mod tests {
         let mut presets = vec![
             AgentPreset {
                 text: "Fix it my way.".into(),
+                follow_box: Some(true),
                 ..preset("pr AUTOFIX", AgentKind::Claude)
             },
             preset("reviewer", AgentKind::Codex),

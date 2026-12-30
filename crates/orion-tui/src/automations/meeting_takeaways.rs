@@ -844,6 +844,10 @@ pub fn land(app: &mut App, answer: Answer) {
         }
         Answer::Read { id, reply, places } => {
             shared.in_flight.remove(&id);
+            // Still to be read: asked again once an account resets.
+            if matches!(&reply, Err(why) if super::limit::waits(why)) {
+                return;
+            }
             let Some(meeting) = shared.meeting_mut(&id) else {
                 return;
             };
@@ -1819,6 +1823,24 @@ mod tests {
             assert!(read_in
                 .transcript
                 .contains("\nGrace Hopper: Thanks & I'll write"));
+
+            // Every account at its limit: still to be read, not failed.
+            let limited = |app: &mut App| {
+                let reply = Err("You've hit your weekly limit".to_string());
+                let places = places();
+                let id = "evt-1".to_string();
+                land(app, Answer::Read { id, reply, places });
+                app.automations
+                    .meetings
+                    .meeting("evt-1")
+                    .unwrap()
+                    .stage
+                    .clone()
+            };
+            crate::automations::account::tests::with_all_held(
+                || assert_eq!(limited(&mut app), Stage::Reading),
+                || (),
+            );
 
             // The model's answer, canned.
             let reply: Reply = serde_json::from_str(

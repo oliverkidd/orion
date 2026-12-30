@@ -13,9 +13,10 @@
 //!    together ([`IN_PROGRESS_RULE`]);
 //! 3. that agent busy — at work, starting, or waiting on the owner: the
 //!    work is queued and routed again once it is idle ([`deliver_queued`]);
-//! 4. that agent too full, its context unreadable, or no agent at all: a
-//!    fresh `autofix-<n>` with a handover ([`handover`]) — the last two
-//!    things the old agent said, and the plan as approved.
+//! 4. that agent too full, its context unreadable, its account at its
+//!    usage limit, or no agent at all: a fresh `autofix-<n>` with a
+//!    handover ([`handover`]) — the last two things the old agent said, and
+//!    the plan as approved. The footer and the log say which ([`Why`]).
 //!
 //! How full an agent's context is comes off its transcript, read on the
 //! blocking pool ([`measure`]) and kept for [`CONTEXT_TTL`]: until it is
@@ -33,6 +34,7 @@ use serde_json::Value;
 
 use super::{AutofixForm, Issue};
 use crate::app::App;
+use crate::automations::account;
 use crate::flash::Flash;
 use crate::pr_review::github::ReviewThread;
 use crate::pull_request::{OpenPr, PrDetail};
@@ -40,7 +42,7 @@ use crate::ui::truncate;
 
 /// Past this share of its model's window, the branch's agent hands over to
 /// a fresh fixer rather than take another turn.
-pub const CONTEXT_LIMIT: f64 = 0.75;
+pub const CONTEXT_LIMIT: f64 = 0.85;
 /// A model's context window, in tokens: [`WINDOW_1M`] when its id says
 /// `[1m]`.
 pub const WINDOW: u64 = 200_000;
@@ -89,6 +91,31 @@ pub struct Launch {
     pub before: Vec<AgentId>,
 }
 
+/// Why a fresh fixer goes in rather than the branch's own agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// No session works on the branch.
+    NoAgent,
+    /// Its agent's context is this full, in percent.
+    Full(u8),
+    /// How full its agent's context is can't be read.
+    Unread,
+    /// Its agent's account is at its usage limit.
+    AtLimit,
+}
+
+impl Why {
+    /// The reason, its agent called `name`.
+    fn says(self, name: &str) -> String {
+        match self {
+            Why::NoAgent => "no session works on its branch".into(),
+            Why::Full(used) => format!("{name}'s context is {used}% full"),
+            Why::Unread => format!("{name}'s context can't be read"),
+            Why::AtLimit => format!("{name}'s account is at its limit"),
+        }
+    }
+}
+
 /// Where work on a pull request goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -98,9 +125,9 @@ pub enum Route {
     Turn(AgentId),
     /// The branch's agent is busy: queued until it is idle.
     Queue(AgentId),
-    /// A fresh `autofix-<n>`, handed over from the agent that was too
-    /// full (None: there was none).
-    Fresh { from: Option<AgentId> },
+    /// A fresh `autofix-<n>`, handed over from the branch's agent (None:
+    /// there was none).
+    Fresh { from: Option<AgentId>, why: Why },
     /// The branch's agent is idle, but how full its context is has not
     /// been read lately: [`measure`] it, and wait.
     Measure(AgentId),
@@ -119,19 +146,29 @@ pub fn route(app: &App, project: &ProjectId, branch: &str, number: u64, url: &st
         return Route::Launching;
     }
     let Some(agent) = branch_agent(app, project, branch) else {
-        return Route::Fresh { from: None };
+        return Route::Fresh {
+            from: None,
+            why: Why::NoAgent,
+        };
     };
-    if busy(agent.status) {
+    if busy(agent) {
         return Route::Queue(agent.id.clone());
     }
     let Some(context) = cached(app, &agent.id) else {
         return Route::Measure(agent.id.clone());
     };
-    match context.used {
-        Some(used) if used < CONTEXT_LIMIT => Route::Turn(agent.id.clone()),
-        _ => Route::Fresh {
-            from: Some(agent.id.clone()),
-        },
+    let why = if account::at_limit(app, agent) {
+        Why::AtLimit
+    } else {
+        match context.used {
+            Some(used) if used < CONTEXT_LIMIT => return Route::Turn(agent.id.clone()),
+            Some(used) => Why::Full((used * 100.0).round() as u8),
+            None => Why::Unread,
+        }
+    };
+    Route::Fresh {
+        from: Some(agent.id.clone()),
+        why,
     }
 }
 
@@ -246,15 +283,24 @@ pub fn branch_agent<'a>(
         .agents
         .iter()
         .filter(|a| !a.archived && super::works_on(app, a, project, branch))
-        .max_by_key(|a| crate::app::last_interaction_ms(a))
+        .max_by_key(|a| super::last_at_work(a))
 }
 
 /// Starting, at work, or waiting on the owner: not taking a new turn now.
-pub fn busy(status: AgentStatus) -> bool {
-    matches!(
-        status,
-        AgentStatus::Fresh | AgentStatus::Running | AgentStatus::NeedsFeedback
-    )
+/// One left at a usage limit ([`left_at_limit`]) is none of these.
+pub fn busy(agent: &orion_core::Agent) -> bool {
+    !left_at_limit(agent)
+        && matches!(
+            agent.status,
+            AgentStatus::Fresh | AgentStatus::Running | AgentStatus::NeedsFeedback
+        )
+}
+
+/// Stopped at a usage limit with nothing to carry it on. One an automation
+/// started goes on by itself, up to a day past the reset
+/// (`automations::account`); after that it waits for the owner.
+pub fn left_at_limit(agent: &orion_core::Agent) -> bool {
+    agent.limit_reached().is_some() && crate::automations::kind_of(agent).is_none()
 }
 
 /// [`context_used`] on a transcript's `tail`: the newest assistant
@@ -390,12 +436,16 @@ fn is_plan(body: &str) -> bool {
 /// What a fresh fixer is told about the work before it: what `from`
 /// last said (`said`, oldest first) and the plan as approved. Empty with
 /// neither.
-pub fn handover(from: Option<&str>, said: &[String], plan: Option<&str>) -> String {
+pub fn handover(from: Option<&str>, why: Why, said: &[String], plan: Option<&str>) -> String {
     let mut parts = Vec::new();
     if !said.is_empty() {
         let name = from.unwrap_or("the session before you");
+        let whose = match why {
+            Why::AtLimit => "whose account is at its usage limit",
+            _ => "whose context is nearly full",
+        };
         parts.push(format!(
-            "Handover: you take over this branch from the session \"{name}\", whose context is nearly full. The last things it said:"
+            "Handover: you take over this branch from the session \"{name}\", {whose}. The last things it said:"
         ));
         parts.extend(said.iter().map(|s| quote(&truncate(s, HANDOVER_CHARS))));
     }
@@ -619,10 +669,10 @@ fn deliver_with(
             };
             if crate::event_loop::send_turn(app, &id, text, false, out) {
                 let name = agent_label(app, &id);
-                sent(app, &work, &name, false);
+                sent(app, &work, &name, None);
             }
         }
-        Route::Fresh { from } => {
+        Route::Fresh { from, why } => {
             let said = from
                 .as_ref()
                 .and_then(|id| cached(app, id))
@@ -633,7 +683,7 @@ fn deliver_with(
                 Work::Fix(form) => form.plan.clone(),
                 Work::Words { plan, .. } => plan.clone(),
             };
-            let handover = handover(from_name.as_deref(), &said, plan.as_deref());
+            let handover = handover(from_name.as_deref(), why, &said, plan.as_deref());
             let before = autofix_ids(app, &project, &pr.head, pr.number);
             let cfg = cfg.get_or_insert_with(crate::config::Config::load);
             if super::launch_fresh(app, &work, &handover, cfg, out) {
@@ -647,7 +697,9 @@ fn deliver_with(
                         before,
                     },
                 );
-                sent(app, &work, &super::agent_name(pr.number), true);
+                let why = why.says(from_name.as_deref().unwrap_or_default());
+                tracing::info!("PR fixer: a new fixer on {}: {why}", pr.url);
+                sent(app, &work, &super::agent_name(pr.number), Some(&why));
             }
         }
     }
@@ -750,7 +802,7 @@ pub fn deliver_queued(app: &mut App, out: &mut Vec<ClientRequest>) {
                 .tree
                 .agents
                 .iter()
-                .any(|a| &a.id == agent && !a.archived && busy(a.status));
+                .any(|a| &a.id == agent && !a.archived && busy(a));
         if waiting {
             app.autofix.queued.push(q);
         } else {
@@ -776,8 +828,9 @@ fn visited_checkout(
 }
 
 /// What the ledger, the flash and the run record keep of work sent to
-/// `to` (`fresh`: a new `autofix-<n>`).
-fn sent(app: &mut App, work: &Work, to: &str, fresh: bool) {
+/// `to` (`fresh`: a new `autofix-<n>`, and why).
+fn sent(app: &mut App, work: &Work, to: &str, fresh: Option<&str>) {
+    let new = fresh.map_or_else(String::new, |why| format!(" · new fixer: {why}"));
     let pr = work.pr().clone();
     let reason = match work {
         Work::Fix(form) => {
@@ -802,14 +855,17 @@ fn sent(app: &mut App, work: &Work, to: &str, fresh: bool) {
                 })
                 .collect();
             app.flash = Some(Flash::working(format!(
-                "{to} on #{}: {}",
+                "{to} on #{}: {}{new}",
                 pr.number,
                 form.diagnosis.summary()
             )));
             what.join("; ")
         }
         Work::Words { reason, .. } => {
-            app.flash = Some(Flash::working(format!("{to} on #{}: {reason}", pr.number)));
+            app.flash = Some(Flash::working(format!(
+                "{to} on #{}: {reason}{new}",
+                pr.number
+            )));
             reason.clone()
         }
     };
@@ -821,7 +877,7 @@ fn sent(app: &mut App, work: &Work, to: &str, fresh: bool) {
         at_ms: orion_core::clock::now_ms(),
         reason,
         to: to.to_string(),
-        fresh,
+        fresh: fresh.is_some(),
     };
     crate::factory::runs::update(&identifier, |r| r.fixer_sends.push(send));
 }
@@ -1090,16 +1146,17 @@ mod tests {
         assert_eq!(last_said(&tail, 2), ["two", "three\n\nthree more"]);
         let text = handover(
             Some("RIPLO-1"),
+            Why::Full(90),
             &last_said(&tail, 2),
             Some("## Plan as approved\n1. Do it"),
         );
         assert!(text.contains("\"RIPLO-1\""), "{text}");
         assert!(text.contains("> two\n\n> three"), "{text}");
         assert!(text.contains("1. Do it"), "{text}");
-        assert_eq!(handover(None, &[], None), "");
+        assert_eq!(handover(None, Why::NoAgent, &[], None), "");
         // A long message is clipped to its cap, the `…` included.
         let long = "x".repeat(HANDOVER_CHARS + 10);
-        let text = handover(None, &[long], None);
+        let text = handover(None, Why::NoAgent, &[long], None);
         let quoted = text.lines().last().unwrap().trim_start_matches("> ");
         assert_eq!(quoted.chars().count(), HANDOVER_CHARS);
         assert!(quoted.ends_with('…'));

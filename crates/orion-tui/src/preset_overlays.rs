@@ -293,7 +293,8 @@ impl PresetField {
     /// Whether the form offers the field at all: Model and Effort follow
     /// the harness (with its model chosen); a SYSTEM PRESET's name is
     /// orion's, never renamed, and its task orion's to supply, so neither
-    /// is a field there.
+    /// is a field there; nor is what the PR fixer runs on, the PR's branch
+    /// saying that.
     pub fn available(self, editor: &AgentPresetEditor) -> bool {
         let (kind, custom) = (editor.kind, editor.custom.as_deref());
         match self {
@@ -305,7 +306,8 @@ impl PresetField {
             PresetField::Delete => {
                 editor.is_edit() && editor.system.is_none() && editor.back.is_none()
             }
-            PresetField::Kind | PresetField::Text => true,
+            PresetField::Kind => editor.system != Some(SystemPreset::PrAutofix),
+            PresetField::Text => true,
         }
     }
 
@@ -355,8 +357,7 @@ pub struct AgentPresetEditor {
     pub editing: Option<usize>,
     pub name: TextInput,
     /// FOLLOW THE BOX (`AgentPreset::follow_box`): the Runs on row's
-    /// first choice, and where every preset starts — the PR autofix
-    /// preset's reads the PR's own agent. Off, `kind` and `custom` are the
+    /// first choice, and where every preset starts. Off, `kind` and `custom` are the
     /// harness it pins.
     pub follow: bool,
     pub kind: AgentKind,
@@ -435,6 +436,7 @@ impl AgentPresetEditor {
             text: TextInput::multiline_with_text(preset.text.clone()),
             skip_task: preset.skip_task,
             field: match preset.system {
+                Some(SystemPreset::PrAutofix) => PresetField::Model,
                 Some(_) => PresetField::Kind,
                 None => PresetField::Name,
             },
@@ -1589,7 +1591,8 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, editor: &AgentPresetEdit
 
     let label_w = 9usize;
     let top = usize::from(banner);
-    // The rows above the box. A SYSTEM PRESET's task is orion's: no row.
+    // The rows above the box. A SYSTEM PRESET's task is orion's, and what
+    // the PR fixer runs on its branch's: no row for either.
     let single: Vec<(PresetField, usize)> = [
         PresetField::Name,
         PresetField::Kind,
@@ -1598,7 +1601,11 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, editor: &AgentPresetEdit
         PresetField::Task,
     ]
     .into_iter()
-    .filter(|field| editor.system.is_none() || *field != PresetField::Task)
+    .filter(|field| match field {
+        PresetField::Task => editor.system.is_none(),
+        PresetField::Kind => field.available(editor),
+        _ => true,
+    })
     .enumerate()
     .map(|(row, field)| (field, top + row))
     .collect();
@@ -2343,8 +2350,8 @@ mod tests {
             );
             assert!(!text.contains("Task "), "no task row:\n{text}");
             assert!(
-                text.contains("Runs on  ◂ the PR's own agent ▸"),
-                "PR autofix runs on the PR's own agent by default:\n{text}"
+                !text.contains("Runs on "),
+                "the PR's branch says what it runs on:\n{text}"
             );
             assert!(text.contains("{task} is where what broke goes"), "{text}");
             assert!(

@@ -244,8 +244,8 @@ fn enqueue(job: Job) {
 
 /// Run one job, and take it off the queue — or put it back for one more
 /// try when it failed. One refused at a usage limit stays queued as it
-/// was, its tries untouched, and goes again once the factory's pause
-/// lifts (`automations::limit`).
+/// was, its tries untouched, and goes again once the first account resets
+/// (`automations::limit`).
 async fn work(job: Job) {
     // Queued before **Learn from merged PRs** went off: dropped unrun.
     if !crate::config::Config::load().knowledge_on(&job.root) {
@@ -322,12 +322,13 @@ async fn work(job: Job) {
     }
 }
 
-/// Hand `job` — still on its queue — back to the worker once the factory's
-/// pause lifts, or after [`crate::automations::limit::UNREAD_RESET`] when
+/// Hand `job` — still on its queue — back to the worker once the first
+/// account at its limit resets, or after [`crate::automations::limit::UNREAD_RESET`] when
 /// none is kept.
 fn hold_for_reset(job: Job) {
     let now = chrono::Local::now();
-    let until = crate::automations::limit::current_at(now)
+    let held = crate::automations::limit::held_at(now);
+    let until = crate::automations::limit::next_reset(&held)
         .map(|p| p.until_ms)
         .unwrap_or_else(|| (now + crate::automations::limit::UNREAD_RESET).timestamp_millis());
     let wait = u64::try_from(until - now.timestamp_millis()).unwrap_or(0);

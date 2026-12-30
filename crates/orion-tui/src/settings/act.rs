@@ -165,7 +165,7 @@ fn options(app: &App, cfg: &Config, page: &Page, set: &Set) -> (Vec<Choice>, Str
             let choices = MAX_RUNNING_RANGE.map(|n| Choice::plain(&n.to_string()));
             (choices.collect(), settings.cap().to_string())
         }
-        (Set::FactoryAccount, _) => {
+        (Set::BackgroundAccount, _) => {
             use crate::automations::account;
             let choices = account::choices(cfg).into_iter().map(|id| match id {
                 None => Choice::new("", account::DEFAULT_AGENT),
@@ -270,7 +270,7 @@ pub(super) fn choose(app: &mut App) {
             let cap = word.parse().ok();
             return change_settings(app, |s| s.max_running = cap.unwrap_or(s.max_running));
         }
-        (Set::FactoryAccount, _) => {
+        (Set::BackgroundAccount, _) => {
             let id = (!word.is_empty()).then_some(word);
             return crate::automations::account::set(app, id);
         }

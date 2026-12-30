@@ -6136,19 +6136,17 @@ async fn agents_now(sock: &Path) -> Vec<orion_core::Agent> {
         .unwrap()
 }
 
-/// **Factory account** changed: the factory's sessions move to the new
-/// account through the planner the app runs on every tick
-/// (`automations::account::plan`). A session at rest goes at once — its
-/// transcript copied to the same place under the new account's config dir,
-/// the row on the new account, and `claude --resume` of the same session
-/// relaunched with that dir as its `CLAUDE_CONFIG_DIR` — while one
-/// mid-turn waits, nothing of it copied and its turn left running, and
-/// goes the same way once its turn is over. A scripted `claude`, no real
-/// one.
+/// A background session a usage limit stops goes on on the next account,
+/// as the app sends it there (`automations::account`): its transcript
+/// copied to the same place under that account's config dir, the row on
+/// that account with its limit gone, and `claude --resume` of the same
+/// session relaunched with that dir as its `CLAUDE_CONFIG_DIR`, told to
+/// carry on — while one mid-turn is left as it is. A scripted `claude`, no
+/// real one.
 #[tokio::test]
-async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends() {
+async fn a_background_session_at_its_limit_carries_on_on_the_next_account() {
     use orion_core::AgentStatus;
-    use orion_tui::automations::account::plan;
+    use orion_tui::automations::account::CARRY_ON;
     let env = TestEnv::new();
     let repo = env.make_repo();
     let dir = env.tmp.path().to_path_buf();
@@ -6194,7 +6192,7 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
     handshake(&mut c).await;
     let worktree = add_project_get_main_worktree(&mut c, &repo).await;
     let mut ids = Vec::new();
-    for (req_id, name) in [(2, "busy"), (3, "idle")] {
+    for (req_id, name) in [(2, "busy"), (3, "limited")] {
         write_frame(
             &mut c,
             &ClientRequest::CreateAgent {
@@ -6224,7 +6222,7 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
         };
         ids.push(id.clone());
     }
-    let (busy, idle) = (ids[0].clone(), ids[1].clone());
+    let (busy, limited) = (ids[0].clone(), ids[1].clone());
     let runs = |id: &orion_core::AgentId| -> Vec<String> {
         std::fs::read_to_string(dir.join(format!("runs-{}", id.as_str())))
             .unwrap_or_default()
@@ -6250,10 +6248,10 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
         }
     };
     wait_runs(busy.clone(), 1).await;
-    wait_runs(idle.clone(), 1).await;
+    wait_runs(limited.clone(), 1).await;
 
-    // A turn on each, its transcript under the first account; the idle
-    // one's turn ends.
+    // A turn on each, its transcript under the first account; one
+    // stopped by the limit.
     let hooks = read_env_file(&dir.join(format!("env-{}", busy.as_str()))).await;
     let port: u16 = hooks[env::API_URL]
         .rsplit(':')
@@ -6275,8 +6273,8 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
         }
     };
     let slug = account_a.join("projects").join("-repo");
-    std::fs::create_dir_all(slug.join("sid-idle").join("subagents")).unwrap();
-    for (id, sid) in [(&busy, "sid-busy"), (&idle, "sid-idle")] {
+    std::fs::create_dir_all(slug.join("sid-limited").join("subagents")).unwrap();
+    for (id, sid) in [(&busy, "sid-busy"), (&limited, "sid-limited")] {
         std::fs::write(slug.join(format!("{sid}.jsonl")), "{\"type\":\"user\"}\n").unwrap();
         hook(
             id,
@@ -6286,113 +6284,75 @@ async fn the_factory_moves_its_sessions_to_the_new_account_each_as_its_turn_ends
         .await;
     }
     std::fs::write(
-        slug.join("sid-idle/subagents/agent-1.jsonl"),
+        slug.join("sid-limited/subagents/agent-1.jsonl"),
         "{\"type\":\"assistant\"}\n",
     )
     .unwrap();
     read_events_until(&mut c, SLOW_TIMEOUT, |evs| {
         status_change_at(evs, &busy, AgentStatus::Running).is_some()
-            && status_change_at(evs, &idle, AgentStatus::Running).is_some()
+            && status_change_at(evs, &limited, AgentStatus::Running).is_some()
     })
     .await;
-    hook(&idle, "Stop", r#"{"session_id":"sid-idle"}"#.into()).await;
-    read_events_until(&mut c, SLOW_TIMEOUT, |evs| {
-        status_change_at(evs, &idle, AgentStatus::Finished).is_some()
+    hook(
+        &limited,
+        "StopFailure",
+        r#"{"session_id":"sid-limited","error":"rate_limit","last_assistant_message":"You have hit your session limit · resets 3:45pm"}"#.into(),
+    )
+    .await;
+    let events = read_events_until(&mut c, SLOW_TIMEOUT, |evs| {
+        status_change_at(evs, &limited, AgentStatus::NeedsFeedback).is_some()
     })
     .await;
+    let stopped = upserted_agent(&events, &limited).unwrap();
+    assert!(stopped.usage_limit.is_some());
+    assert_eq!(stopped.automation.as_deref(), Some("bug_fixer"));
 
-    // The first look: the idle session goes, the busy one waits.
-    let waiting = vec![busy.clone(), idle.clone()];
-    let (send, waiting) = plan(&agents_now(&env.sock()).await, &waiting, "claude-b");
-    assert_eq!(send, std::slice::from_ref(&idle));
-    assert_eq!(waiting, std::slice::from_ref(&busy));
     let moved_slug = account_b.join("projects").join("-repo");
-    let mut req_id = 10;
-    let mut carry = |id: orion_core::AgentId| {
-        req_id += 1;
-        (
-            req_id,
-            ClientRequest::ContinueAgentOn {
-                req_id,
-                id,
-                harness: "claude-b".into(),
-                then: None,
-            },
-        )
-    };
-    let (req, frame) = carry(idle.clone());
-    write_frame(&mut c, &frame).await.unwrap();
+    write_frame(
+        &mut c,
+        &ClientRequest::ContinueAgentOn {
+            req_id: 11,
+            id: limited.clone(),
+            harness: "claude-b".into(),
+            then: Some(CARRY_ON.into()),
+        },
+    )
+    .await
+    .unwrap();
     let events = read_events_until(&mut c, SPAWN_CHAIN_TIMEOUT, |evs| {
-        matches!(find_ack(evs, req), Some(ServerEvent::Error { .. }))
-            || (find_ack(evs, req).is_some()
-                && upserted_agent(evs, &idle)
+        matches!(find_ack(evs, 11), Some(ServerEvent::Error { .. }))
+            || (find_ack(evs, 11).is_some()
+                && upserted_agent(evs, &limited)
                     .is_some_and(|a| a.custom_harness.as_deref() == Some("claude-b")))
     })
     .await;
     assert!(
-        matches!(find_ack(&events, req), Some(ServerEvent::Ack { .. })),
+        matches!(find_ack(&events, 11), Some(ServerEvent::Ack { .. })),
         "{events:#?}"
     );
     assert_eq!(
-        std::fs::read_to_string(moved_slug.join("sid-idle.jsonl")).unwrap(),
+        std::fs::read_to_string(moved_slug.join("sid-limited.jsonl")).unwrap(),
         "{\"type\":\"user\"}\n"
     );
     assert!(moved_slug
-        .join("sid-idle/subagents/agent-1.jsonl")
+        .join("sid-limited/subagents/agent-1.jsonl")
         .is_file());
-    assert!(
-        !moved_slug.join("sid-busy.jsonl").exists(),
-        "the session mid-turn is not touched"
-    );
-    wait_runs(idle.clone(), 2).await;
-    let again = &runs(&idle)[1];
+    assert!(!moved_slug.join("sid-busy.jsonl").exists());
+    wait_runs(limited.clone(), 2).await;
+    let again = &runs(&limited)[1];
     assert!(
         again.starts_with(&format!("CFG={} ", account_b.display()))
-            && again.contains("--resume sid-idle"),
+            && again.contains("--resume sid-limited")
+            && again.contains(CARRY_ON),
         "{again}"
     );
     assert_eq!(runs(&busy).len(), 1, "its turn runs on");
-
-    // Still mid-turn: the next look waits again. Its turn over, it goes.
-    let (send, still) = plan(&agents_now(&env.sock()).await, &waiting, "claude-b");
-    assert!(send.is_empty());
-    assert_eq!(still, std::slice::from_ref(&busy));
-    hook(&busy, "Stop", r#"{"session_id":"sid-busy"}"#.into()).await;
-    read_events_until(&mut c, SLOW_TIMEOUT, |evs| {
-        status_change_at(evs, &busy, AgentStatus::Finished).is_some()
-    })
-    .await;
-    let (send, still) = plan(&agents_now(&env.sock()).await, &waiting, "claude-b");
-    assert_eq!(send, std::slice::from_ref(&busy));
-    assert!(still.is_empty());
-    let (req, frame) = carry(busy.clone());
-    write_frame(&mut c, &frame).await.unwrap();
-    let events = read_events_until(&mut c, SPAWN_CHAIN_TIMEOUT, |evs| {
-        matches!(find_ack(evs, req), Some(ServerEvent::Error { .. }))
-            || (find_ack(evs, req).is_some()
-                && upserted_agent(evs, &busy)
-                    .is_some_and(|a| a.custom_harness.as_deref() == Some("claude-b")))
-    })
-    .await;
-    assert!(
-        matches!(find_ack(&events, req), Some(ServerEvent::Ack { .. })),
-        "{events:#?}"
-    );
-    wait_runs(busy.clone(), 2).await;
-    let again = &runs(&busy)[1];
-    assert!(
-        again.starts_with(&format!("CFG={} ", account_b.display()))
-            && again.contains("--resume sid-busy"),
-        "{again}"
-    );
     let rows = agents_now(&env.sock()).await;
-    for id in [&busy, &idle] {
-        let row = rows.iter().find(|a| &a.id == id).unwrap();
-        assert_eq!(row.custom_harness.as_deref(), Some("claude-b"));
-        assert!(row.session_id.is_some());
-    }
-    let (send, still) = plan(&rows, &[busy.clone(), idle.clone()], "claude-b");
-    assert!(send.is_empty() && still.is_empty(), "both there: done");
+    let row = |id| rows.iter().find(|a| &a.id == id).unwrap();
+    assert_eq!(row(&limited).custom_harness.as_deref(), Some("claude-b"));
+    assert!(row(&limited).usage_limit.is_none(), "not sent on again");
+    assert_eq!(row(&busy).custom_harness, None);
+    assert_eq!(row(&busy).status, AgentStatus::Running);
 
     write_frame(&mut c, &ClientRequest::Shutdown).await.unwrap();
     wait_for_exit(&mut daemon);

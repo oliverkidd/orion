@@ -2253,23 +2253,13 @@ impl Config {
         out
     }
 
-    /// What the AUTOFIX agent launches on when it does not run on the pull
-    /// request's own agent: the harness the **PR autofix** SYSTEM PRESET
-    /// pins, while that is on, else the factory account — the default
-    /// agent's unless Settings › Factory names one
-    /// (`automations::account::harness`) — at the preset's model and
-    /// effort, each falling back to that harness's own default when unset
-    /// or not offered there (the harness changed since it was picked), and
-    /// the effort fitted to the model, as every launch surface does.
-    /// `(kind, custom, model, effort)`.
-    pub fn autofix_launch(
-        &self,
-        preset: &AgentPreset,
-    ) -> (AgentKind, Option<String>, Option<String>, Option<String>) {
-        let (kind, custom) = match self.autofix_pins(preset) {
-            true => (preset.kind, preset.custom_harness.clone()),
-            false => crate::automations::account::harness(self),
-        };
+    /// What the AUTOFIX agent launches on when no session ever ran on the
+    /// pull request's branch: the default agent (**New agents on**) at the
+    /// preset's model and effort, each falling back to that harness's own
+    /// default when unset or not offered there, and the effort fitted to
+    /// the model, as every launch surface does.
+    pub fn autofix_launch(&self, preset: &AgentPreset) -> crate::automations::account::Launch {
+        let (kind, custom) = self.quick_prompt_harness();
         let descriptor = self.effective_harness(kind, custom.as_deref());
         let model = picked(
             preset.model.as_deref().unwrap_or_default(),
@@ -2283,12 +2273,6 @@ impl Config {
         .or_else(|| descriptor.default_effort().map(str::to_string));
         let effort = fit_effort_in(&descriptor, model.as_deref(), effort);
         (kind, custom, model, effort)
-    }
-
-    /// Whether the **PR autofix** preset pins a harness that can launch:
-    /// then the agent runs on it, not on the pull request's own.
-    pub fn autofix_pins(&self, preset: &AgentPreset) -> bool {
-        !preset.follows_box() && self.preset_harness_usable(preset)
     }
 
     /// The Claude account the WEEK IN REVIEW is written through: `pinned`
@@ -3982,18 +3966,15 @@ mod tests {
             assert_eq!(cfg.autofix_launch(&picked).2.as_ref(), Some(model));
         }
 
-        // A harness pinned on the preset is what it runs on, while it is
-        // on; switched off, the default agent stands in.
+        // The PR fixer never runs on a harness a preset pins.
         let pinned = AgentPreset {
             kind: AgentKind::Codex,
             follow_box: Some(false),
             ..preset
         };
-        assert!(cfg.autofix_pins(&pinned));
-        assert_eq!(cfg.autofix_launch(&pinned).0, AgentKind::Codex);
-        cfg.set_harness_enabled("codex", false);
-        assert!(!cfg.autofix_pins(&pinned));
         assert_eq!(cfg.autofix_launch(&pinned).0, defaults.0);
+        cfg.quick_prompt_kind = "codex".into();
+        assert_eq!(cfg.autofix_launch(&pinned).0, AgentKind::Codex);
     }
 
     /// The autofix and week review settings an older release kept in the

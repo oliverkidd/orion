@@ -161,7 +161,7 @@ pub fn not_clean(
         return Some("Cubic has a P0 or P1 open");
     }
     let busy = app.tree.agents.iter().any(|a| {
-        !a.archived && super::router::busy(a.status) && super::works_on(app, a, project, &pr.head)
+        !a.archived && super::router::busy(a) && super::works_on(app, a, project, &pr.head)
     });
     let pending = app.autofix.watching.contains_key(&pr.url)
         || app.autofix.launches.contains_key(&pr.url)

@@ -1486,6 +1486,9 @@ pub struct Part {
     pub cost: Option<f64>,
     /// How many times it has been sent to be written ([`WRITE_TRIES`]).
     pub tries: u32,
+    /// Every account was at its limit: sent again once one resets
+    /// ([`resend_held`]).
+    pub held: bool,
 }
 
 /// The run being written: one review a project that had changes.
@@ -1860,6 +1863,7 @@ pub fn split(app: &App, scope: Scope, now: i64) -> Vec<Part> {
             secs: 0,
             cost: None,
             tries: 0,
+            held: false,
         });
     }
     parts
@@ -2206,6 +2210,11 @@ pub fn land_written(
     let Some(run) = app.week_review.run.as_mut().filter(|r| r.id == id) else {
         return;
     };
+    // Past a usage limit another account wrote it: that one is named, and
+    // the rest start on it.
+    if let Ok(reply) = &result {
+        run.account = reply.account.clone();
+    }
     let Some(part) = run.parts.get_mut(index) else {
         return;
     };
@@ -2218,6 +2227,11 @@ pub fn land_written(
                 text: finish(&reply.text, &part.material),
             };
             false
+        }
+        Err(why) if crate::automations::limit::waits(&why) => {
+            part.tries -= 1;
+            part.held = true;
+            return;
         }
         Err(why) if part.tries < WRITE_TRIES => {
             tracing::warn!(
@@ -2237,6 +2251,20 @@ pub fn land_written(
     }
     keep(app, index);
     finish_run(app);
+}
+
+/// Send again every review held back by a usage limit: an account has
+/// room.
+pub fn resend_held(app: &mut App) {
+    let Some(run) = app.week_review.run.as_mut() else {
+        return;
+    };
+    let held: Vec<usize> = (0..run.parts.len())
+        .filter(|at| std::mem::take(&mut run.parts[*at].held))
+        .collect();
+    for index in held {
+        send_write(app, index);
+    }
 }
 
 /// The run's `index`th review on disk, and its `meta.json` as far as the
@@ -3958,6 +3986,7 @@ AL Ada L · GR Grace
             .map(|text| Reply {
                 text: text.to_string(),
                 cost: Some(0.01),
+                account: Account::default(),
             })
             .map_err(str::to_string);
         land_written(app, id, part, result, 4);
@@ -4304,6 +4333,37 @@ AL Ada L · GR Grace
             land(&mut app, 0, Ok(REVIEW));
             assert!(app.week_review.run.is_none());
             assert_eq!(app.flash.as_deref(), Some("Week in review ready · ⌘J"));
+        });
+    }
+
+    /// A review refused with every account at its limit is neither failed
+    /// nor sent on repeat: it waits, a try not spent, and is sent again
+    /// once one has room.
+    #[test]
+    fn a_review_held_by_a_usage_limit_is_sent_again_after_it() {
+        pinned(|| {
+            let (mut app, _, _) = app_with_week();
+            run_now(&mut app).unwrap();
+            let part = |app: &App| {
+                let part = &app.week_review.run.as_ref().expect("still on").parts[0];
+                assert_eq!(part.state, PartState::Writing);
+                (part.held, part.tries)
+            };
+            let app = std::cell::RefCell::new(&mut app);
+            crate::automations::account::tests::with_all_held(
+                || {
+                    let app = &mut **app.borrow_mut();
+                    land(app, 0, Err("You've hit your weekly limit"));
+                    assert_eq!(part(app), (true, 0));
+                },
+                || {
+                    let app = &mut **app.borrow_mut();
+                    resend_held(app);
+                    assert_eq!(part(app), (false, 1));
+                    resend_held(app);
+                    assert_eq!(part(app), (false, 1), "once");
+                },
+            );
         });
     }
 

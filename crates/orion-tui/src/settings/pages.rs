@@ -151,7 +151,8 @@ impl Page {
     }
 
     /// What the menu says at the line's right end: whether it is on, or
-    /// connected. Nothing for an account in use: that is the normal state.
+    /// connected. Nothing for an account in use, that being the normal
+    /// state, but the one background work is set to.
     pub fn state(&self, app: &App, cfg: &Config) -> &'static str {
         let on_off = |on: bool| if on { "on" } else { "off" };
         let connected = |yes: bool| if yes { "connected" } else { "not set up" };
@@ -161,6 +162,8 @@ impl Page {
                     "off"
                 } else if matches!(sign_in(cfg, id), Some(SignIn::Out)) {
                     "signed out"
+                } else if crate::automations::account::chosen(cfg).is_some_and(|e| e.id == *id) {
+                    "background"
                 } else {
                     ""
                 }
@@ -206,7 +209,7 @@ pub enum Set {
     /// Have orion write **What it is** again.
     Rewrite,
     Cap,
-    FactoryAccount,
+    BackgroundAccount,
     LocalE2e,
     /// A row of the automation whose page it is on.
     Automation(SettingRow),
@@ -856,11 +859,7 @@ fn shortcuts(app: &App, tab: usize) -> Vec<Item> {
 fn factory(app: &App, cfg: &Config) -> Vec<Item> {
     let settings = &app.automations.settings;
     let cap = settings.cap();
-    let account = crate::automations::account::label(cfg);
-    let account = match crate::automations::account::waiting(app) {
-        0 => account,
-        n => format!("{account} · moving, {n} waiting for their turn to end"),
-    };
+    let account = crate::automations::account::shown(app, cfg);
     let row = |set, label: &str, shown: String, explain: String| {
         Item::Row(Row::new(set, label, Value::Pick(shown), explain))
     };
@@ -872,10 +871,10 @@ fn factory(app: &App, cfg: &Config) -> Vec<Item> {
             format!("At most {cap} agents work at the same time, all automations together; the PR fixer stands outside it and never waits for a place. One waiting on you holds no place, and nothing caps what waits on you."),
         ),
         row(
-            Set::FactoryAccount,
-            "Factory account",
+            Set::BackgroundAccount,
+            "Background account",
             account,
-            "The Claude account the factory's sessions, harvests and asks run on; a preset that pins one keeps it. Changing it moves every live factory session there, each once its turn ends".into(),
+            "Where background work starts: the bug fixer, feature builder, blue sky, week in review, meeting takeaways and what is learned from merged PRs. At its usage limit the others take over in the order the menu lists them. The PR fixer isn't on it: each fix runs on its branch's account".into(),
         ),
         row(
             Set::LocalE2e,
@@ -916,7 +915,11 @@ fn automation(app: &App, which: Automation) -> Vec<Item> {
                     let preset = crate::automations::preset_of(settings, which);
                     (
                         Value::Pick(format!("{} · {}", preset.name, preset.spec_label())),
-                        "What the agent is told, and what it runs on. The text is edited on the Presets page".into(),
+                        match which {
+                            Automation::PrFixer => "What the agent is told. It runs on the account of the last session on the PR's branch. The text is edited on the Presets page",
+                            _ => "What the agent is told, and what it runs on. The text is edited on the Presets page",
+                        }
+                        .into(),
                     )
                 }
                 SettingRow::ExtraSteer => (

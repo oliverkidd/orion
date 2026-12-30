@@ -225,8 +225,7 @@ impl Resolver {
     }
 
     /// One look at `key` from something that is not a screen — a picker
-    /// about to show what each account has left, the factory about to
-    /// choose one: fetched once, if its answer is older than its policy's
+    /// about to show what each account has left: fetched once, if its answer is older than its policy's
     /// `stale_after` (and nothing holds it off), whether or not anything
     /// shows it. Never a beat: once it lands it is let go.
     pub fn ask(&mut self, key: QueryKey, now: Instant) {
@@ -581,6 +580,7 @@ impl Resolver {
     /// running, or one asked for ([`ask`](Self::ask)) starts on the next
     /// step — not one a backoff or a pause holds off, which is no answer
     /// worth waiting for.
+    #[cfg(test)]
     pub fn coming(&self, key: &QueryKey, now: Instant) -> bool {
         self.flights.in_flight(key)
             || (self.once.contains(key) && self.due_at(key, now).is_some_and(|at| at <= now))
