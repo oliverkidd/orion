@@ -25,8 +25,8 @@
 //! Esc, a click outside and the HARDWIRED UNLOCK park it as a
 //! [`QuickDraft`] (`App::quick_draft`), and the next box opened at the same
 //! place — the same worktree, or a fresh one in the same project — takes it
-//! back ([`open_box`]). Nor does a window closed with the box up: the text
-//! is the SAVED DRAFT on disk as it is typed (`saved_draft`), and a fresh
+//! back ([`open_box`]), as does an empty box re-aimed there ([`re_aim`]).
+//! Nor does a window closed with the box up: the text is the SAVED DRAFT on disk as it is typed (`saved_draft`), and a fresh
 //! box at that place after a restart opens on it.
 
 use crate::agent_presets::AgentPreset;
@@ -410,7 +410,9 @@ fn put_restored(app: &mut App, restored: Option<TextInput>) {
 /// harness was chosen a moment ago, on purpose, so no parked spec
 /// overrides it the way [`open_box`]'s same-aim rule would; the place's
 /// slot is emptied all the same, the text being in this box now. An empty
-/// slot falls back to the place's SAVED DRAFT, as [`open_box`]'s does.
+/// slot falls back to the place's SAVED DRAFT, as [`open_box`]'s does. An
+/// empty box re-aimed ([`re_aim`]) comes back through here too, on the
+/// spec it had.
 pub(crate) fn open_picked_box(app: &mut App, launch: QuickLaunch) {
     let restored = match app.quick_draft.take(&launch.target) {
         Some(draft) => Some(draft.input),
@@ -418,6 +420,20 @@ pub(crate) fn open_picked_box(app: &mut App, launch: QuickLaunch) {
     };
     crate::event_loop::open_prompt(app, PromptKind::QuickPrompt(launch));
     put_restored(app, restored);
+}
+
+/// Put the box back aimed somewhere else — a WORKTREE PICKER or PROJECT
+/// PICKER row picked over it. What was typed goes along; an empty box
+/// takes the DRAFT waiting at the new place instead, its text alone, as
+/// [`open_picked_box`] does. The box always opens on the checkout under
+/// the cursor, so this is how a prompt left in a `+ new worktree` box is
+/// come back to.
+pub(crate) fn re_aim(app: &mut App, launch: QuickLaunch, text: &str) {
+    if text.trim().is_empty() {
+        open_picked_box(app, launch);
+    } else {
+        reopen(app, launch, text);
+    }
 }
 
 /// What the box calls the harness it launches: its id — `claude`, a

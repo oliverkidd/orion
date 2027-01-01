@@ -23,10 +23,11 @@
 //! other: they move inside whichever has the keys.
 //!
 //! An item ticked stays where it stood, struck through, the cursor on
-//! it — nothing moves under it; so does a group with everything in it
-//! ticked. Both stay in sight until the modal goes or the project's tab
-//! is left (`TodoView::held`), and are gone from the list after that. `⇧↑`/`⇧↓` select a run of items, and what acts on an
-//! item acts on them all — tick, `⌘P` priority, `⌥↑`/`⌥↓` move (a place
+//! it — nothing moves under it; so does a nested group with everything in
+//! it ticked. Both stay in sight until the modal goes or the project's tab
+//! is left (`TodoView::held`), and are gone from the list after that; a
+//! section stays, empty. `⇧↑`/`⇧↓` select a run of items, and what acts on
+//! an item acts on them all — tick, `⌘P` priority, `⌥↑`/`⌥↓` move (a place
 //! through the list as drawn, into a nested group and out of it), `⌥→`
 //! group them, `⌥←` take them out of their group, `⌘⌫` delete, `Enter` one agent at them all, and `⌘X`/`⌘C`
 //! cut or copy them: the clipboard has their text, and pasted back into
@@ -800,7 +801,7 @@ impl Walk<'_> {
             _ => None,
         };
         let mut placed = false;
-        for group in self.file.top_groups(self.held) {
+        for group in self.file.top_groups() {
             self.group(group, 0, false, out);
             if field == Some(Some(Child::Group(group))) {
                 placed = true;
@@ -2948,21 +2949,26 @@ fn header_spans(
     let Some(g) = file.group(group) else {
         return Vec::new();
     };
+    let counts = file.counts(group, today);
     if view.confirm_delete == Some(group) {
+        // Ticks out of sight are counted too: they leave DONE with it.
+        let what = match counts.open_total() {
+            0 => "done item",
+            _ => "item",
+        };
         return vec![
             indent(depth),
             Span::styled(
                 format!(
                     "delete {} and its {}?",
                     g.name,
-                    crate::flash::plural(file.size(group), "item")
+                    crate::flash::plural(file.size(group), what)
                 ),
                 Style::default().fg(th.err).add_modifier(Modifier::BOLD),
             ),
         ];
     }
     let top = depth == 0;
-    let counts = file.counts(group, today);
     let dim = Style::default().fg(th.dim);
     let open = Span::styled(format!("{} open", counts.open_total()), dim);
     // Everything in it ticked: struck through at the bottom, as an item is.
@@ -3524,9 +3530,9 @@ mod tests {
         assert!(parked.anchor.is_none() && parked.held.is_empty());
     }
 
-    /// A tick stays in the list — at the bottom of its group, a complete
-    /// group at the bottom of the list — only while the modal that ticked
-    /// it is up; one from before is out of it.
+    /// A tick stays in the list only while the modal that ticked it is up;
+    /// one from before is out of it. The section it was in stays either
+    /// way, with nothing in it.
     #[test]
     fn done_items_show_only_while_held() {
         use chrono::TimeZone;
@@ -3547,6 +3553,10 @@ mod tests {
             [
                 Entry::Header { group: g, depth: 0 },
                 Entry::Item { id: open, depth: 1 },
+                Entry::Header {
+                    group: done,
+                    depth: 0
+                },
                 Entry::AddRow,
             ]
         );

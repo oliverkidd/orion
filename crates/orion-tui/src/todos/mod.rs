@@ -9,8 +9,9 @@
 //! name — and `⌥←` takes them out again. Ticking an item strikes it through
 //! where it stands while the modal is up; once it goes, so does the item
 //! — kept in the file for the DONE panel (`done`) beside the lists, what
-//! was ticked today, this week, month or quarter. A group with everything
-//! in it ticked is complete, and goes the same way. The modal itself is
+//! was ticked today, this week, month or quarter. A nested group with
+//! everything in it ticked is complete, and goes the same way; a top-level
+//! one stays, empty, for what is added to it next. The modal itself is
 //! `view`.
 //!
 //! Days are local, never UTC: a tick at 11pm is that day's. "Today" is
@@ -255,9 +256,9 @@ impl TodoFile {
     }
 
     /// Items ticked more than [`DONE_KEEP_DAYS`] before `today` gone from
-    /// the file — and a group with nothing left in it after that, which
-    /// would otherwise stand empty where it was complete. True when any
-    /// went.
+    /// the file — and a nested group with nothing left in it after that,
+    /// which would otherwise stand empty where it was complete. A
+    /// top-level group stays. True when any went.
     pub fn prune_done(&mut self, today: NaiveDate) -> bool {
         let Some(cutoff) = today.checked_sub_days(chrono::Days::new(DONE_KEEP_DAYS)) else {
             return false;
@@ -274,6 +275,7 @@ impl TodoFile {
         let emptied: Vec<u64> = self
             .groups
             .iter()
+            .filter(|g| g.parent.is_some())
             .map(|g| g.id)
             .filter(|g| {
                 let mut items = self.subtree_items(*g).peekable();
@@ -330,17 +332,20 @@ impl TodoFile {
         self.items.iter().filter(move |i| groups.contains(&i.group))
     }
 
-    /// Everything in it ticked: a group with items, every one of them done
-    /// — its nested groups' too. It leaves the list once its ticks are no
-    /// longer held.
+    /// Everything in it ticked: a nested group with items, every one of
+    /// them done. It leaves the list once its ticks are no longer held. A
+    /// top-level group never is: it stays, empty, until it is deleted.
     pub fn complete(&self, group: u64) -> bool {
+        if self.parent_of(group).is_none() {
+            return false;
+        }
         let mut items = self.subtree_items(group).peekable();
         items.peek().is_some() && items.all(|i| i.done.is_some())
     }
 
     /// In the list: open, or complete with a tick in it from while the
     /// modal has been up (`held`).
-    pub fn group_shown(&self, group: u64, held: &[u64]) -> bool {
+    fn group_shown(&self, group: u64, held: &[u64]) -> bool {
         !self.complete(group) || self.subtree_items(group).any(|i| held.contains(&i.id))
     }
 
@@ -381,18 +386,10 @@ impl TodoFile {
         out
     }
 
-    /// The top-level groups as drawn, in the order they stand: the open
-    /// ones, and the complete ones with a held tick in them.
-    pub fn top_groups(&self, held: &[u64]) -> Vec<u64> {
-        self.subgroups(None)
-            .filter(|g| self.group_shown(g.id, held))
-            .map(|g| g.id)
-            .collect()
-    }
-
-    /// The top-level groups not complete, in the order they stand.
-    fn open_top_groups(&self) -> Vec<u64> {
-        self.top_groups(&[])
+    /// The top-level groups, in the order they stand — the ones with
+    /// nothing open in them too.
+    pub fn top_groups(&self) -> Vec<u64> {
+        self.subgroups(None).map(|g| g.id).collect()
     }
 
     /// `group`'s own items as drawn, its nested groups left out.
@@ -646,9 +643,9 @@ impl TodoFile {
         true
     }
 
-    /// A top-level `group` past the open top-level group beside it.
+    /// A top-level `group` past the top-level group beside it.
     fn move_top_group(&mut self, group: u64, up: bool) -> bool {
-        let tops = self.open_top_groups();
+        let tops = self.top_groups();
         let Some(here) = tops.iter().position(|g| *g == group) else {
             return false;
         };
@@ -709,7 +706,7 @@ impl TodoFile {
                     Some((parent, if up { At::Before(me) } else { At::After(me) }))
                 }
                 None => {
-                    let tops = self.open_top_groups();
+                    let tops = self.top_groups();
                     let here = tops.iter().position(|g| *g == group)?;
                     let next = if up {
                         here.checked_sub(1)
@@ -939,26 +936,30 @@ impl TodoFile {
         true
     }
 
-    /// The open top-level group right before `group`, if any.
+    /// The top-level group right before `group`, if any.
     fn top_group_before(&self, group: u64) -> Option<u64> {
-        let tops = self.open_top_groups();
+        let tops = self.top_groups();
         let here = tops.iter().position(|g| *g == group)?;
         tops.get(here.checked_sub(1)?).copied()
     }
 
     /// `⌥→` on a top-level group's header: into the one above it, at its
-    /// end — a nested group with its items in it, or, holding nothing, an
-    /// item named for it. None when there is no group above, or it holds
-    /// groups of its own (groups nest one deep). The nested group, or the
+    /// end — a nested group with its items in it, or, holding nothing open,
+    /// an item named for it, what was ticked in it going along. None when
+    /// there is no group above, or it holds groups of its own (groups nest one deep). The nested group, or the
     /// item, it became.
     pub fn section_to_group(&mut self, group: u64) -> Option<Child> {
         if self.parent_of(group).is_some() || self.subgroups(Some(group)).next().is_some() {
             return None;
         }
         let above = self.top_group_before(group)?;
-        if self.size(group) == 0 {
+        // A nested group with only ticks in it would be complete, and gone.
+        if self.open_children(group).is_empty() {
             let name = self.group(group)?.name.clone();
             let item = self.add_item(above, &name, today());
+            for ticked in self.items.iter_mut().filter(|i| i.group == group) {
+                ticked.group = above;
+            }
             self.groups.retain(|g| g.id != group);
             return Some(Child::Item(item));
         }
@@ -1392,10 +1393,10 @@ mod tests {
     }
 
     /// An item ticked more than 120 days ago leaves the file; one ticked
-    /// since, and every open one, stays. A group that held only those is
-    /// gone too, rather than standing empty; one with anything left in
-    /// it — a nested group's open items included — stays, and a nested
-    /// group stands before the next item when the one it stood before went.
+    /// since, and every open one, stays. A nested group that held only
+    /// those is gone too, rather than standing empty; a top-level one, or
+    /// one with anything left in it, stays, and a nested group stands
+    /// before the next item when the one it stood before went.
     #[test]
     fn ticks_older_than_120_days_are_pruned() {
         let today = day(30);
@@ -1418,12 +1419,16 @@ mod tests {
         let old = file.add_group(None, "Old");
         let gone = file.add_item(old, "gone", day(1));
         file.item_mut(gone).unwrap().done = Some(ago(400));
+        let old_sub = file.add_group(Some(old), "Old sub");
+        let gone = file.add_item(old_sub, "gone too", day(1));
+        file.item_mut(gone).unwrap().done = Some(ago(400));
         let empty = file.add_group(None, "Empty");
 
         assert!(file.prune_done(today));
         let left: Vec<&str> = file.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(left, ["recent", "open", "after"]);
-        assert!(file.group(old).is_none(), "held only pruned ticks");
+        assert!(file.group(old_sub).is_none(), "held only pruned ticks");
+        assert!(file.group(old).is_some(), "a top-level group stays");
         assert!(file.group(sub).is_some() && file.group(empty).is_some());
         assert_eq!(file.group(sub).unwrap().before, Some(recent));
         assert!(!file.prune_done(today), "nothing more to go");
@@ -1449,9 +1454,10 @@ mod tests {
         assert_eq!(drawn(&file, g, &[a, b]), ["a", "b", "c"]);
     }
 
-    /// A group with every item in it ticked is complete: where it stood in
-    /// the group around it — or in the list — while its ticks are held,
-    /// then out of sight. An empty group is not complete.
+    /// A nested group with every item in it ticked is complete: where it
+    /// stood in the group around it while its ticks are held, then out of
+    /// sight. An empty group is not complete, and a top-level one never
+    /// is: it stays in the list with nothing in it.
     #[test]
     fn a_complete_group_stays_put_then_goes() {
         let mut file = TodoFile::new(Path::new("/r"));
@@ -1472,8 +1478,27 @@ mod tests {
         assert_eq!(drawn(&file, top, &[]), ["b"]);
         let b = file.items.iter().find(|i| i.text == "b").unwrap().id;
         file.toggle(b, at(6, 10));
-        assert_eq!(file.top_groups(&[b]), [top, next, empty]);
-        assert_eq!(file.top_groups(&[]), [next, empty]);
+        assert!(!file.complete(top));
+        assert_eq!(file.top_groups(), [top, next, empty]);
+        assert!(drawn(&file, top, &[]).is_empty());
+        file.add_item(top, "later", day(7));
+        assert_eq!(drawn(&file, top, &[]), ["later"]);
+    }
+
+    /// A top-level group with only ticks in it, put into the one above, is
+    /// an item there — not a nested group with everything done, which
+    /// would be out of sight — and its ticks are kept.
+    #[test]
+    fn a_ticked_off_section_goes_into_the_one_above_as_an_item() {
+        let mut file = TodoFile::new(Path::new("/r"));
+        let a = file.add_group(None, "A");
+        let b = file.add_group(None, "Hiring");
+        let shipped = file.add_item(b, "shipped", day(5));
+        file.toggle(shipped, at(6, 9));
+        assert!(matches!(file.section_to_group(b), Some(Child::Item(_))));
+        assert_eq!(file.top_groups(), [a]);
+        assert_eq!(drawn(&file, a, &[]), ["Hiring"]);
+        assert_eq!(file.item(shipped).unwrap().group, a);
     }
 
     /// A header counts its nested groups' items too: the open ones at
@@ -1802,16 +1827,16 @@ mod tests {
         let b = file.add_group(None, "B");
         let c = file.add_group(None, "C");
         assert!(file.move_group(c, true));
-        assert_eq!(file.top_groups(&[]), [a, c, b]);
+        assert_eq!(file.top_groups(), [a, c, b]);
         assert!(file.move_group(a, false));
-        assert_eq!(file.top_groups(&[]), [c, a, b]);
+        assert_eq!(file.top_groups(), [c, a, b]);
         assert_eq!(file.parent_of(sub), Some(a), "its nested groups with it");
         assert!(!file.move_group(b, false));
         file.move_group(a, true);
         assert!(!file.move_group(a, true));
 
         assert!(!file.move_group(sub, true), "it stays nested");
-        assert_eq!(file.top_groups(&[]), [a, c, b]);
+        assert_eq!(file.top_groups(), [a, c, b]);
     }
 
     /// `⌥→` on one item makes it a nested group where it stood, named for

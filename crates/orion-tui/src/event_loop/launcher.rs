@@ -2723,14 +2723,14 @@ fn branch_rows(app: &App, project: &ProjectId, aimed: &QuickTarget) -> Vec<(Stri
 }
 
 /// A row of the WORKTREE PICKER: the box back, aimed at `target`, with the
-/// text it had. Only this box: the next one starts in the checkout under
-/// the grid's cursor again.
+/// text it had — or, empty, the draft waiting there. Only this box: the
+/// next one starts in the checkout under the grid's cursor again.
 pub(super) fn pick_launch_worktree(app: &mut App, target: QuickTarget, back: QuickReturn) {
     let launch = QuickLaunch {
         target,
         ..back.launch
     };
-    crate::quick_prompt::reopen(app, launch, &back.text);
+    crate::quick_prompt::re_aim(app, launch, &back.text);
 }
 
 // ---- the PROJECT PICKER ----
@@ -2788,8 +2788,8 @@ pub(super) fn click_picker_row(app: &mut App, index: usize) {
 }
 
 /// Enter in the PROJECT PICKER: the box comes back aimed at the project
-/// under the cursor, text kept, a fresh worktree as the box had it or the
-/// checkout a box aimed there lands in — that project's root branch, the
+/// under the cursor, text kept (`quick_prompt::re_aim`), a fresh worktree
+/// as the box had it or the checkout a box aimed there lands in — that project's root branch, the
 /// grid's cursor being on this one (`view::target_for`). Aiming the box is not navigation: the grid behind it stays
 /// on the project you are working in. The launch that follows is a
 /// BACKGROUND LAUNCH (`view::is_background`) — it starts the session over
@@ -2809,7 +2809,7 @@ fn pick(app: &mut App) {
         ..back.launch
     };
     if back.from_box {
-        crate::quick_prompt::reopen(app, launch, &back.text);
+        crate::quick_prompt::re_aim(app, launch, &back.text);
         return;
     }
     // No box was under the picker: this pick OPENS one, so it goes

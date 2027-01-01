@@ -32419,8 +32419,8 @@ pub(crate) mod tests {
     /// QUICK PROMPT at the same place takes it back, harness pick and all.
     /// Each place keeps its own: a box aimed somewhere else — the cursor
     /// on another worktree's band, or the WORKTREE PICKER re-aiming the
-    /// box at a fresh worktree — neither takes nor drops another place's
-    /// draft. Clearing the box and closing it is how a draft is thrown
+    /// box at a fresh worktree — neither takes nor drops the draft of the
+    /// place it left. Clearing the box and closing it is how a draft is thrown
     /// away; an empty box parks nothing.
     #[test]
     fn a_closed_quick_prompt_is_parked_and_the_next_box_takes_it_back() {
@@ -32564,6 +32564,44 @@ pub(crate) mod tests {
                 app.quick_draft.take(&feat).is_none(),
                 "an empty box parks nothing"
             );
+            assert!(out.is_empty(), "none of this launches anything: {out:?}");
+        });
+    }
+
+    /// A prompt left in a box aimed at `+ new worktree` comes back when
+    /// the next box, opened empty on the checkout under the cursor, is
+    /// aimed there again — after a restart too. A box with text of its own
+    /// keeps that text.
+    #[test]
+    fn aiming_an_empty_box_at_a_new_worktree_brings_its_draft_back() {
+        with_default_config(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(crate::saved_draft::FILE_NAME);
+            let mut out = Vec::new();
+            let mut app = restarted(&path);
+            open_quick_box(&mut app, &mut out);
+            pick_fresh_worktree(&mut app, &mut out);
+            type_into(&mut app, "Fix auth", &mut out);
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+
+            open_quick_box(&mut app, &mut out);
+            assert_eq!(box_text(&app), "", "the checkout's own box");
+            pick_fresh_worktree(&mut app, &mut out);
+            assert_eq!(box_text(&app), "Fix auth");
+            assert!(matches!(&app.overlay, Some(Overlay::Prompt(p)) if p.draft_restored));
+
+            // The window closes on it: the saved draft is what is left.
+            drop(app);
+            let mut app = restarted(&path);
+            open_quick_box(&mut app, &mut out);
+            pick_fresh_worktree(&mut app, &mut out);
+            assert_eq!(box_text(&app), "Fix auth");
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE, &mut out);
+
+            open_quick_box(&mut app, &mut out);
+            type_into(&mut app, "Something else", &mut out);
+            pick_fresh_worktree(&mut app, &mut out);
+            assert_eq!(box_text(&app), "Something else");
             assert!(out.is_empty(), "none of this launches anything: {out:?}");
         });
     }
@@ -37290,7 +37328,7 @@ pub(crate) mod tests {
             let mut app = todos_with(TWO_EMAILS);
             let names = |app: &App| -> Vec<String> {
                 let file = todo_file(app);
-                file.top_groups(&[])
+                file.top_groups()
                     .iter()
                     .map(|g| file.group(*g).unwrap().name.clone())
                     .collect()

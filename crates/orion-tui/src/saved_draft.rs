@@ -29,8 +29,9 @@
 //!   keystroke, which is the only way a window closed mid-sentence keeps
 //!   the sentence.
 //! * **Restored** — `quick_prompt::open_box` and `open_picked_box`, the
-//!   doors every fresh box comes through, fall back to the place's entry
-//!   when its DRAFT slot is empty ([`restore`]). Boxes that carry their own
+//!   doors every fresh box and every empty re-aimed one comes through,
+//!   fall back to the place's entry when its DRAFT slot is empty
+//!   ([`restore`]). Boxes that carry their own
 //!   text (a picker's round trip, a refused launch, a preset's task, a
 //!   follow-up) never come through those doors, so never take it.
 //! * **Moved** — a box re-aimed by one of its pickers (the WORKTREE

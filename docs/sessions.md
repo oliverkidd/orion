@@ -250,7 +250,8 @@ terminal window kills orion without a clean shutdown, so there is no exit hook t
 text already on disk, the next box opened at the same place after a restart starts from it, caret at its end, its
 explanation line reading `draft restored · …` until the first edit. Within one run the box you
 closed comes back the same way, with its harness and preset (`Esc` parks it), but only into a box
-at the same place. A box a picker re-aims takes its draft with it.
+at the same place. A box a picker re-aims takes its draft with it, and an
+empty one re-aimed — at `+ new worktree`, say — opens on the draft left there.
 
 Sending the box deletes the draft, and so does emptying it by hand. A launch the daemon refuses
 comes back with its text, which is the draft again. Boxes that carry their own text — a refused
@@ -1205,9 +1206,10 @@ its text is long enough to wrap: its box, its priority letter, the text, and on 
 sent at it and how many days it has carried over (`2d`). A
 nested group stands among its parent's items wherever it was put. `Space` ticks an item: it
 strikes through and drops to the bottom of its group, the next item coming up under the cursor.
-When everything in a group is ticked, the group is complete: its name struck through, `✓ done`, at
-the bottom of the group it is in (or of the list). Ticked items and complete groups stay in sight
-until the modal closes; the next time it opens they are gone from the list. Nothing unfinished goes
+When everything in a nested group is ticked, the group is complete: its name struck through,
+`✓ done`. Ticked items and complete nested groups stay in sight until the modal closes; the next
+time it opens they are gone from the list. A section stays, empty, ready for what you add to it
+next, until you delete it (`⌘⌫`). Nothing unfinished goes
 anywhere — it is simply still there tomorrow, a day older.
 
 Down the right, beside the lists, is the **DONE** panel: your ticked todos and nothing else,
